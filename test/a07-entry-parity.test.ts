@@ -65,6 +65,8 @@ async function scenario(channel: Channel, org: Organization) {
   await step("variant", editor.variant(postId, "pt-BR"))
   await step("published", editor.published("pt-BR", "filas"))
   await step("published.unknown", editor.published("pt-BR", "missing"))
+  await step("published.byId", editor.publishedById(postId, "pt-BR"))
+  await step("published.byUnknownId", editor.publishedById(randomUUID(), "pt-BR"))
   await step("regenerate", editor.regenerate(operationId, "again-1", e1, revisionId))
   await step("regenerate.staleBase", editor.regenerate(operationId, "again-2", e1, p1))
   return trace
@@ -95,7 +97,29 @@ it("A07: the editor form and the MCP tool entry produce the same outcomes and ef
     "request.denied": "access_denied", "request.sameLanguage": "invalid_input", "job": "ok", "job.byHuman": "access_denied",
     "complete.overLimit": "invalid_input", "complete": "ok", "complete.redelivery": "ok", "proposal.unknown": "not_found",
     "accept.byExecutor": "access_denied", "accept.denied": "access_denied", "accept": "ok", "accept.again": "conflict",
-    "reject.decided": "conflict", "published.unknown": "not_found", "regenerate": "ok", "regenerate.staleBase": "conflict",
+    "reject.decided": "conflict", "published.unknown": "not_found", "published.byId": "ok", "published.byUnknownId": "not_found", "regenerate": "ok", "regenerate.staleBase": "conflict",
   })
   expect(mcpEntry(service, viaMcp.editor).tools).toHaveLength(14)
+})
+
+/** A channel that adds its own rule or drops an argument must break parity (H12). */
+const mutants: Record<string, Channel> = {
+  extraRule: (svc, ctx) => ({
+    ...mcpEntryFor(svc, ctx),
+    proposal: async () => ({ ok: false, error: { code: "access_denied", message: "Channel rule", retryable: false } }),
+  }),
+  droppedArgument: (svc, ctx) => {
+    const entry = mcpEntryFor(svc, ctx)
+    return { ...entry, requestTranslation: ({ options: _ignored, ...form }) => entry.requestTranslation(form) }
+  },
+}
+
+it.each(Object.entries(mutants))("H12: the parity comparison detects a mutated channel (%s)", async (_, mutant) => {
+  const viaUi = organization(world)
+  const viaMutant = organization(world)
+  const uiTrace = await scenario(uiEntryFor, viaUi)
+  const mutantTrace = await scenario(mutant, viaMutant)
+  const ui = { trace: uiTrace, effects: await effects(viaUi) }
+  const mutated = { trace: mutantTrace, effects: await effects(viaMutant) }
+  expect(mutated).not.toEqual(ui)
 })
