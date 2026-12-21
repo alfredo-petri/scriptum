@@ -219,3 +219,39 @@ it("C08: 32 distinct valid tags fit but 33 do not", async () => {
   expect(code(await service.createPost(org.editor, { language: "en", ...fields("X", "x", { tags }) }))).toBe("invalid_input")
   unwrap(await service.createPost(org.editor, { language: "en", ...fields("X", "x", { tags: tags.slice(1) }) }))
 })
+
+it("C08: parents need the organization-wide grant, archived parents are refused and children stay", async () => {
+  const org = organization(world)
+  const principal = `actor:${org.editor.actor.id}`
+  world.policy.grant(org.id, principal, ["taxonomy.manage", "taxonomy.read"], ["en"])
+  const create = (slug: string, parentId: string | null = null) =>
+    service.createTerm(org.editor, { kind: "category", language: "en", name: slug, slug, parentId })
+  const root = unwrap(await create("root")).termId
+  expect(code(await create("denied", root))).toBe("access_denied")
+  world.policy.grant(org.id, principal, ["taxonomy.manage"], ["*"])
+  const child = unwrap(await create("child", root)).termId
+  const loose = unwrap(await create("loose")).termId
+  unwrap(await service.archiveTerm(org.editor, { termId: root }))
+  expect(code(await create("late", root))).toBe("invalid_input")
+  expect(code(await service.moveTerm(org.editor, { termId: loose, parentId: root }))).toBe("invalid_input")
+  const listed = unwrap(await service.listTerms(org.editor, { language: "en" }))
+  expect(listed.find(term => term.termId === child)).toMatchObject({ parentId: root, archived: false })
+  expect(await world.db.fresh("SELECT data FROM scriptum_events WHERE organization_id=$1 AND type='term.localized' ORDER BY position", [org.id])).toEqual([
+    { data: { termId: root, kind: "category", language: "en", slug: "root", previousSlug: null, parentId: null } },
+    { data: { termId: child, kind: "category", language: "en", slug: "child", previousSlug: null, parentId: root } },
+    { data: { termId: loose, kind: "category", language: "en", slug: "loose", previousSlug: null, parentId: null } },
+  ])
+})
+
+it("C08: term.moved carries the term and its new parent, including a move to the root", async () => {
+  const org = curator(organization(world))
+  const create = async (slug: string) => unwrap(await service.createTerm(org.editor, { kind: "category", language: "en", name: slug, slug })).termId
+  const parent = await create("parent")
+  const termId = await create("moving")
+  unwrap(await service.moveTerm(org.editor, { termId, parentId: parent }))
+  unwrap(await service.moveTerm(org.editor, { termId, parentId: null }))
+  expect(await world.db.fresh("SELECT type, post_id, data FROM scriptum_events WHERE organization_id=$1 AND type='term.moved' ORDER BY position", [org.id])).toEqual([
+    { type: "term.moved", post_id: null, data: { termId, parentId: parent } },
+    { type: "term.moved", post_id: null, data: { termId, parentId: null } },
+  ])
+})

@@ -32,6 +32,10 @@ it("C11: withdrawing one publication frees its slug and records the removed revi
     { action: "publish", revision_id: p1 }, { action: "unpublish", revision_id: p1 },
   ])
   expect(await world.db.fresh("SELECT data FROM scriptum_events WHERE post_id=$1 AND type='publication.unpublished'", [postId])).toEqual([{ data: { revisionId: p1, slug: "filas", language } }])
+  // The withdrawn revision stays published in its own history; republishing needs a new reviewed draft.
+  expect(unwrap(await service.listVariants(ctx, { postId })).find(v => v.language === language)).toMatchObject({ revisionId: p1, state: "published", publishedRevisionId: null })
+  expect(await service.publish(ctx, { postId, language, revisionId: p1, expectedPublishedRevisionId: null })).toMatchObject({ error: { code: "conflict" } })
+  expect(await service.submitForReview(ctx, { postId, language, revisionId: p1 })).toMatchObject({ error: { code: "conflict" } })
   const replacement = unwrap(await service.createPost(ctx, { language, ...content("New", "filas") }))
   await publish(replacement.postId, language, replacement.revisionId)
 })

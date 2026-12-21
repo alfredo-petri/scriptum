@@ -59,12 +59,17 @@ async function scenario(channel: (ctx: Context) => Entry, org: Organization) {
   const category = async (slug: string, parentId: string | null = null) => unwrap(await step<{ termId: string }>(slug,
     editor("create_term", { language: "en", kind: "category", name: slug, slug, parentId }))).termId
   const root = await category("root")
-  const child = await category("child", root)
-  const leaf = await category("leaf", child)
+  await step("create.parent.language", editor("create_term", { language: "en", kind: "category", name: "denied", slug: "denied", parentId: root }))
   const termId = await category("loose")
   const move = { termId, parentId: root }
   await step("move.language", editor("move_term", move))
   world.policy.grant(org.id, grant, ["taxonomy.manage"], ["*"])
+  const child = await category("child", root)
+  const leaf = await category("leaf", child)
+  const shelved = await category("shelved")
+  await step("archive.parent", editor("archive_term", { termId: shelved }))
+  await step("create.archivedParent", editor("create_term", { language: "en", kind: "category", name: "under", slug: "under", parentId: shelved }))
+  await step("move.archivedParent", editor("move_term", { termId, parentId: shelved }))
   await step("move.agent", channel({ ...org.editor, actor: { ...org.editor.actor, kind: "agent" } })("move_term", move))
   await step("move.cycle", editor("move_term", { termId: root, parentId: child }))
   await step("move.deep", editor("move_term", { termId, parentId: leaf }))
@@ -149,6 +154,7 @@ it("C06: the editor and the exported MCP tools produce the same outcomes and eff
   expect(uiTrace).toMatchObject({
     "schedule.denied": "access_denied", schedule: "ok", cancel: "ok", "ack.denied": "access_denied", ack: "ok",
     "withdraw.denied": "access_denied", withdraw: "ok",
+    "create.parent.language": "access_denied", "archive.parent": "ok", "create.archivedParent": "invalid_input", "move.archivedParent": "invalid_input",
     move: "ok", "move.language": "access_denied", "move.agent": "access_denied", "move.cycle": "invalid_input", "move.deep": "invalid_input",
     localize: "ok", archive: "ok", terms: "ok",
     "media.denied": "access_denied", "media.urlKey": "invalid_input", media: "ok", "media.again": "ok",
