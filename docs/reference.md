@@ -139,7 +139,7 @@ Keep `record` fast and non-blocking. If it throws, or returns a promise that rej
 | `metadataBytes` | 16 KiB of JSON |
 | `documentBytes` | 512 KiB of JSON (also applies to translation results) |
 | `optionsBytes` | 4 KiB of JSON |
-| `documentNodes` | 5,000 nodes, text included |
+| `documentNodes` | 5,000 nodes, text included; also the most top-level blocks per revision `compareRevisions` compares (`invalid_input` beyond, path `fromRevisionId` or `toRevisionId`) |
 | `documentDepth` | 16 levels |
 | `codeBytes` | 64 KiB per code block or diagram source |
 | `tableRows`, `tableColumns` | 200 rows, 20 cells per row |

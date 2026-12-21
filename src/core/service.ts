@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import type { z } from "zod"
-import { compareRevisions } from "./compare.ts"
+import { compareRevisions, topLevel } from "./compare.ts"
 import { checkDefinition, checkDocument, DOCUMENT_FORMAT, type BlocksDefinition } from "./blocks.ts"
 import type { DocumentFormat, OperationRecord, ProposalRecord, PublicationRecord, RevisionRecord, Store, StoreTransaction } from "./store.ts"
 import type {
@@ -847,7 +847,15 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
             ? revision
             : fail("not_found", "Revision not found in this post and language")
         }
-        return compareRevisions(await load(data.fromRevisionId), await load(data.toRevisionId))
+        const from = await load(data.fromRevisionId)
+        const to = await load(data.toRevisionId)
+        for (const [path, revision] of [["fromRevisionId", from], ["toRevisionId", to]] as const) {
+          if (topLevel(revision.document).length > limits.documentNodes) {
+            fail("invalid_input", `Comparison is limited to ${limits.documentNodes} top-level blocks per revision`,
+              [{ path, message: "Too many top-level blocks to compare" }])
+          }
+        }
+        return compareRevisions(from, to)
       })
     }),
 

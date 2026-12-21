@@ -41,7 +41,7 @@ Each command asks your [access policy](reference.md#access-policy) about specifi
 ## Compare and restore
 
 - `listVariants(context, { postId })` lists the languages you may read, each with its current revision, state, publication and translation origin with the `outdated` signal.
-- `compareRevisions(context, { postId, language, fromRevisionId, toRevisionId })` compares two revisions of the same post and language: `fields` lists changed `title`, `slug`, `excerpt`, `metadata` and `seo` in that order; `blocks` aligns top-level blocks (`unchanged`, `removed`, `added`, with the block content for changes). The result is deterministic.
+- `compareRevisions(context, { postId, language, fromRevisionId, toRevisionId })` compares two revisions of the same post and language: `fields` lists changed `title`, `slug`, `excerpt`, `metadata` and `seo` in that order; `blocks` aligns top-level blocks (`unchanged`, `removed`, `added`, with the block content for changes). The result is deterministic; memory grows linearly with the number of blocks, and revisions with more than `documentNodes` (5,000) top-level blocks — possible only in 0.2 host-format documents — are refused with `invalid_input`.
 - `restoreRevision(context, { postId, language, revisionId, expectedRevisionId })` creates a new draft with the content of an older revision, whose parent is the current one, and records `restoredFromRevisionId`. Approval is not inherited, the content is validated against today's registry (a 0.2 document may need editing first), pending proposals of that language go stale, and a translation keeps the origin of the revision you restored. Racing another edit on the same base, only one wins.
 
 Nothing is deleted: history, publications, proposals and events are kept.

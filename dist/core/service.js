@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { compareRevisions } from "./compare.js";
+import { compareRevisions, topLevel } from "./compare.js";
 import { checkDefinition, checkDocument, DOCUMENT_FORMAT } from "./blocks.js";
 import { ANY_LANGUAGE } from "./types.js";
 import { defaultLimits, digest, id, schemas, validateDocument, zodIssues } from "./validation.js";
@@ -698,7 +698,14 @@ export function createScriptum(options) {
                         ? revision
                         : fail("not_found", "Revision not found in this post and language");
                 };
-                return compareRevisions(await load(data.fromRevisionId), await load(data.toRevisionId));
+                const from = await load(data.fromRevisionId);
+                const to = await load(data.toRevisionId);
+                for (const [path, revision] of [["fromRevisionId", from], ["toRevisionId", to]]) {
+                    if (topLevel(revision.document).length > limits.documentNodes) {
+                        fail("invalid_input", `Comparison is limited to ${limits.documentNodes} top-level blocks per revision`, [{ path, message: "Too many top-level blocks to compare" }]);
+                    }
+                }
+                return compareRevisions(from, to);
             });
         }),
         restoreRevision: (ctx, raw) => command("restoreRevision", ctx, async (meter) => {
