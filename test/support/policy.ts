@@ -9,6 +9,8 @@ const principalKey = (principal: Principal) => `${principal.type}:${principal.id
 export class HostPolicy implements PolicyPort {
   private readonly grants = new Set<string>()
   readonly requests: AuthorizationRequest[] = []
+  /** When set, the authority is unreachable and every decision throws. */
+  failure: Error | undefined
 
   private readonly advance: (organizationId: string) => Promise<number>
 
@@ -31,6 +33,7 @@ export class HostPolicy implements PolicyPort {
 
   authorize(request: AuthorizationRequest) {
     this.requests.push(request)
+    if (this.failure) throw this.failure
     return this.grants.has(`${request.organizationId}|${principalKey(request.principal)}|${request.action}|${request.language}`)
   }
 }
