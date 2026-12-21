@@ -1,6 +1,6 @@
 {
   "name": "@alfredo-petri/scriptum",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Headless multilingual editorial core with translation proposals, PostgreSQL adapter and documentation MCP",
   "private": true,
   "license": "MIT",
@@ -30,7 +30,8 @@
     "docs:mcp": "node \"${MORPHIC_DIR:-../morphic}/tools/docs-mcp/server.ts\" .",
     "test:docs": "DOCS_ROOT=\"$PWD\" pnpm --dir \"${MORPHIC_DIR:-../morphic}\" test && vitest run -c vitest.docs.config.ts",
     "check:consumer": "node scripts/consumer-check.ts",
-    "check:dist": "pnpm build && git diff --exit-code -- dist && test -z \"$(git status --porcelain -- dist)\""
+    "release:version": "changeset version && node scripts/sync-version.ts",
+    "check:dist": "rm -rf dist && pnpm build && git diff --exit-code -- dist && test -z \"$(git status --porcelain -- dist)\""
   },
   "dependencies": {
     "drizzle-orm": "0.45.4",

@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto"
-import { readFileSync } from "node:fs"
 import type { z } from "zod"
-import type { OperationRecord, ProposalRecord, Store, StoreTransaction } from "./store.ts"
+import type { OperationRecord, ProposalRecord, PublicationRecord, Store, StoreTransaction } from "./store.ts"
 import type {
   AuthorizationRequest,
   BlockSchema,
@@ -34,6 +33,7 @@ import type {
   VariantView,
 } from "./types.ts"
 import { defaultLimits, digest, schemas, validateDocument, zodIssues } from "./validation.ts"
+import { packageVersion } from "./version.ts"
 
 /** Named points where tests may pause or inject faults. Do not use in production. */
 export type Checkpoint = "authorized" | "policy.locked" | "operation.before-insert" | "proposal.inserted"
@@ -68,7 +68,6 @@ export interface Scriptum {
   advancePolicyVersion(organizationId: string): Promise<number>
 }
 
-const packageVersion: string = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version
 const POLICY_ATTEMPTS = 3
 
 class Failure extends Error {
@@ -102,6 +101,7 @@ interface Meter {
 }
 
 const RETRY = Symbol("retry")
+const MOVED = Symbol("moved")
 
 export function createScriptum(options: ScriptumOptions): Scriptum {
   const { store, policy, blocks, telemetry } = options
@@ -112,14 +112,20 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
   async function command<T>(name: string, ctx: Context, work: (meter: Meter) => Promise<T>): Promise<Result<T>> {
     const started = performance.now()
     const meter: Meter = { policyAttempts: 0 }
-    const finish = (outcome: "ok" | ErrorCode) => telemetry?.record({
-      command: name,
-      outcome,
-      durationMs: Math.round(performance.now() - started),
-      policyAttempts: meter.policyAttempts,
-      packageVersion,
-      ...(meter.usage ? { usage: meter.usage } : {}),
-    })
+    const finish = (outcome: "ok" | ErrorCode) => {
+      try {
+        telemetry?.record({
+          command: name,
+          outcome,
+          durationMs: Math.round(performance.now() - started),
+          policyAttempts: meter.policyAttempts,
+          packageVersion,
+          ...(meter.usage ? { usage: meter.usage } : {}),
+        })
+      } catch {
+        // Telemetry is best effort: the command outcome is already decided and possibly committed.
+      }
+    }
     try {
       parse(input.context, ctx)
       const value = await work(meter)
@@ -152,6 +158,11 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
     if (ctx.actor.kind !== "human" || ctx.delegationId !== undefined) {
       fail("access_denied", "This action requires an explicit human decision")
     }
+  }
+
+  /** Delegated executors only read their translation job (spec 002, rules 1 and 5). */
+  function undelegated(ctx: Context) {
+    if (ctx.delegationId !== undefined) fail("access_denied", "A delegated executor may only read its translation job")
   }
 
   function executor(ctx: Context, delegatorId: string, checks: Omit<Check, "principal">[]): Check[] {
@@ -584,6 +595,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
 
     getProposal: (ctx, raw) => command("getProposal", ctx, async meter => {
       const { proposalId } = parse(input.proposalRef, raw)
+      undelegated(ctx)
       const known = await findProposal(ctx, proposalId)
       const check: Check = { principal: actor(ctx), action: "proposal.read", language: known.targetLanguage, postId: known.postId }
       return authorized(ctx, meter, [check], async tx => proposalView((await tx.getProposal(ctx.organizationId, proposalId, false))!))
@@ -591,6 +603,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
 
     getVariant: (ctx, raw) => command("getVariant", ctx, async meter => {
       const data = parse(input.variantRef, raw)
+      undelegated(ctx)
       const org = ctx.organizationId
       const check: Check = { principal: actor(ctx), action: "revision.read", language: data.language, postId: data.postId }
       return authorized(ctx, meter, [check], async tx => {
@@ -620,16 +633,10 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
 
     getPublished: (ctx, raw) => command("getPublished", ctx, async meter => {
       const lookup = parse(input.published, raw)
+      undelegated(ctx)
       const org = ctx.organizationId
-      const check: Check = {
-        principal: actor(ctx), action: "publication.read", language: lookup.language,
-        ...("postId" in lookup ? { postId: lookup.postId } : {}),
-      }
-      return authorized(ctx, meter, [check], async tx => {
-        const publication = "postId" in lookup
-          ? await tx.getPublication(org, lookup.postId, lookup.language)
-          : await tx.findPublicationBySlug(org, lookup.language, lookup.slug)
-        if (!publication) return fail("not_found", "Nothing is published for this lookup")
+      const notFound = () => fail("not_found", "Nothing is published for this lookup")
+      const view = async (tx: StoreTransaction, publication: PublicationRecord): Promise<PublishedView> => {
         const revision = (await tx.getRevision(org, publication.revisionId))!
         return {
           postId: publication.postId,
@@ -638,7 +645,29 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           publishedAt: publication.publishedAt,
           ...contentOf(revision),
         }
-      })
+      }
+      const check = (postId: string): Check => ({ principal: actor(ctx), action: "publication.read", language: lookup.language, postId })
+      if ("postId" in lookup) {
+        return authorized(ctx, meter, [check(lookup.postId)], async tx =>
+          view(tx, (await tx.getPublication(org, lookup.postId, lookup.language)) ?? notFound()))
+      }
+      // Resolve the slug, ask the policy about that post, then confirm the slug still points to it.
+      for (let attempt = 1; attempt <= POLICY_ATTEMPTS; attempt++) {
+        const found = (await read(tx => tx.findPublicationBySlug(org, lookup.language, lookup.slug))) ?? notFound()
+        let outcome: PublishedView | typeof MOVED
+        try {
+          outcome = await authorized(ctx, meter, [check(found.postId)], async tx => {
+            const publication = await tx.findPublicationBySlug(org, lookup.language, lookup.slug)
+            return publication?.postId === found.postId ? view(tx, publication) : MOVED
+          })
+        } catch (error) {
+          // A slug is guessable: an unreadable post behaves like an unknown slug.
+          if (error instanceof Failure && error.error.code === "access_denied") return notFound()
+          throw error
+        }
+        if (outcome !== MOVED) return outcome
+      }
+      return fail("unavailable", "The slug changed during the request; retry")
     }),
 
     advancePolicyVersion: organizationId => store.transaction(tx => tx.advancePolicyVersion(organizationId)),

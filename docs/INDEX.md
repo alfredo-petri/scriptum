@@ -1,6 +1,6 @@
 # Scriptum user manual
 
-Use `scriptum://docs/index` or `docs_index` to discover the manual shipped with this checkout. Version 0.2.0 ships the multilingual editorial core as a TypeScript library with a PostgreSQL adapter.
+Use `scriptum://docs/index` or `docs_index` to discover the manual shipped with this checkout. Version 0.2.1 ships the multilingual editorial core as a TypeScript library with a PostgreSQL adapter.
 
 1. [Install, migrate and run the end-to-end example](quickstart.md).
 2. [Edit, review, publish and translate content](editorial.md).

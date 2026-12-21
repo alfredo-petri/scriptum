@@ -28,6 +28,7 @@ export interface Entry {
   proposal(proposal: string): Promise<Result<unknown>>
   variant(post: string, language: string): Promise<Result<unknown>>
   published(language: string, slug: string): Promise<Result<unknown>>
+  publishedById(post: string, language: string): Promise<Result<unknown>>
 }
 
 export function uiEntry(service: Scriptum, ctx: Context) {
@@ -66,6 +67,7 @@ export function uiEntryFor(service: Scriptum, ctx: Context): Entry {
     proposal: proposalId => service.getProposal(ctx, { proposalId }),
     variant: (postId, language) => service.getVariant(ctx, { postId, language }),
     published: (language, slug) => service.getPublished(ctx, { language, slug }),
+    publishedById: (postId, language) => service.getPublished(ctx, { postId, language }),
   }
 }
 
@@ -120,7 +122,9 @@ export function mcpEntry(service: Scriptum, ctx: Context) {
     reject_proposal: args => service.rejectProposal(ctx, { proposalId: text(args.proposal_id) }),
     get_proposal: args => service.getProposal(ctx, { proposalId: text(args.proposal_id) }),
     get_variant: args => service.getVariant(ctx, { postId: text(args.post_id), language: text(args.language) }),
-    get_published: args => service.getPublished(ctx, { language: text(args.language), slug: text(args.slug) }),
+    get_published: args => service.getPublished(ctx, args.post_id === undefined
+      ? { language: text(args.language), slug: text(args.slug) }
+      : { language: text(args.language), postId: text(args.post_id) }),
   }
   return {
     tools: Object.keys(tools),
@@ -161,5 +165,6 @@ export function mcpEntryFor(service: Scriptum, ctx: Context): Entry {
     proposal: proposal_id => call({ name: "get_proposal", arguments: { proposal_id } }),
     variant: (post_id, language) => call({ name: "get_variant", arguments: { post_id, language } }),
     published: (language, slug) => call({ name: "get_published", arguments: { language, slug } }),
+    publishedById: (post_id, language) => call({ name: "get_published", arguments: { post_id, language } }),
   }
 }

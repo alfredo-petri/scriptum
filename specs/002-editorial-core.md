@@ -16,6 +16,8 @@ Aplicam-se a [constituição](../constitution.md), a [arquitetura](../aicontext/
 
 **D-003 (Alfredo, 2026-12-20):** spec e plano aprovados com a primeira opção de D01–D06 e os detalhes abaixo, sem bloqueantes de governança. As opções alternativas ficam registradas apenas como histórico.
 
+**Emendas pela [spec 003](003-editorial-content.md#decisões-aprovadas) (2026-12-20):** Q01 — aceite e rejeição recebem só `proposalId`; a proposta já congela as bases, e o aceite as reconfere sob trava, falhando com `stale`. Q19 amplia D01: além dos adaptadores de teste, a `0.3.0` exporta definições das ferramentas MCP de autoria, sem SDK nem transporte.
+
 | ID | Decisão aprovada | Impacto registrado |
 | --- | --- | --- |
 | D01 | Duas entradas de aplicação distintas (UI e MCP) sobre o mesmo serviço, sem expor transportes editoriais. | As entradas existem só como adaptadores de teste; o MCP documental segue somente leitura. |
@@ -61,7 +63,7 @@ Todos os comandos passam pelo mesmo serviço, independentemente do canal. Contex
 | `submitForReview` / `approve` | Post, idioma, revisão esperada e estado de partida | Submeter / aprovar aquela revisão: `draft → review → approved`. Registrar decisão, sem mudar a publicação. |
 | `requestTranslation` | Post, idioma e revisão de origem, idioma de destino distinto, base de destino ou ausência, versão do agente e opções de execução | Ler origem e propor no destino. Retornar a mesma operação para pedidos equivalentes. Regenerar exige intenção explícita (D04). |
 | `completeTranslation` | Operação e resultado estruturado | Executor delegado com escopos atuais. Validar resultado e bases; criar proposta pendente ou obsoleta. Em reentrega autorizada, retornar a existente no estado atual. |
-| `acceptProposal` / `rejectProposal` | Proposta pendente, bases esperadas e decisão | Decidir no destino; aceitar também exige ler a origem e editar o destino. Criar um único rascunho vinculado ou registrar rejeição sem revisão. |
+| `acceptProposal` / `rejectProposal` | Proposta pendente (só `proposalId`; emenda Q01 da [spec 003](003-editorial-content.md#decisões-aprovadas)) | Decidir no destino; aceitar também exige ler a origem e editar o destino. Criar um único rascunho vinculado ou registrar rejeição sem revisão. |
 | `publish` | Post, idioma, revisão aprovada esperada e publicação anterior esperada ou ausência | Publicar naquele idioma por comando separado. Registrar `approved → published` e trocar o ponteiro atomicamente, preservando histórico. |
 | `getProposal` / `getPublished` | ID da proposta / post ou slug e idioma | Inspecionar sob permissão editorial / ler apenas a revisão publicada no idioma, sem fallback para rascunho. |
 | `getVariant` | Post e idioma | Ler sob permissão editorial a revisão corrente, estado, publicação e, para traduções, origem e sinal `outdated` (D02). |

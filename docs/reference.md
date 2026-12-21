@@ -1,6 +1,6 @@
 # API reference
 
-Public contract of `@alfredo-petri/scriptum` v0.2.0. Everything not listed here is internal.
+Public contract of `@alfredo-petri/scriptum` v0.2.1. Everything not listed here is internal.
 
 ## Imports
 
@@ -59,6 +59,8 @@ Every command takes `(context, input)` and resolves to a `Result`. Inputs are va
 
 Errors never echo content or identifiers from other organizations. Programming errors (for example a broken store) are thrown, not returned.
 
+Inside one organization, identifiers are not secret: an existing post, proposal or operation that the actor may not use returns `access_denied`, and an unknown one returns `not_found`. Slugs are guessable, so `getPublished` by slug returns `not_found` when the policy refuses the post behind it.
+
 ## Access policy
 
 ```ts
@@ -68,7 +70,7 @@ const policy: PolicyPort = {
 }
 ```
 
-`principal` is `{ type: "actor", id, kind }`, `{ type: "executor", id }` or `{ type: "delegation", id, delegatorId, executorId }`. Actions: `post.create`, `revision.read`, `revision.edit`, `revision.submit`, `revision.approve`, `publication.publish`, `publication.read`, `source.read`, `translation.request`, `translation.complete`, `proposal.read`, `proposal.decide`. Each command asks for every action it needs, per language — for example `acceptProposal` needs `proposal.decide` and `revision.edit` on the target and `source.read` on the source. Throwing returns `unavailable` without effect.
+`principal` is `{ type: "actor", id, kind }`, `{ type: "executor", id }` or `{ type: "delegation", id, delegatorId, executorId }`. Actions: `post.create`, `revision.read`, `revision.edit`, `revision.submit`, `revision.approve`, `publication.publish`, `publication.read`, `source.read`, `translation.request`, `translation.complete`, `proposal.read`, `proposal.decide`. Each command asks for every action it needs, per language — for example `acceptProposal` needs `proposal.decide` and `revision.edit` on the target and `source.read` on the source. Throwing returns `unavailable` without effect. `postId` is set whenever the post is known; for `getPublished` by slug, Scriptum resolves the slug first and asks about that post, then checks that the slug still points to it.
 
 ## Revocation
 
@@ -81,7 +83,7 @@ From the moment step 2 commits, no write authorized under an older version can c
 
 ## Telemetry
 
-`telemetry.record(event)` is called once per command with `command`, `outcome` (`ok` or an error code), `durationMs`, `policyAttempts`, `packageVersion` and, for completions, the reported `usage`. Events never carry titles, slugs, blocks, prompts, organization or actor IDs. Forward them to OpenTelemetry or your metrics backend.
+`telemetry.record(event)` is called once per command with `command`, `outcome` (`ok` or an error code), `durationMs`, `policyAttempts`, `packageVersion` and, for completions, the reported `usage`. Events never carry titles, slugs, blocks, prompts, organization or actor IDs. Forward them to OpenTelemetry or your metrics backend. Keep `record` fast and non-blocking; if it throws, Scriptum ignores the error and returns the command result unchanged (since 0.2.1).
 
 ## Limits
 
@@ -98,4 +100,11 @@ Execution limits per request are described in the [agent guide](agents.md#limits
 
 ## Events
 
-Each write appends rows to `scriptum_events` in the same transaction: `revision.saved`, `revision.transitioned`, `publication.published`, `translation.requested`, `proposal.created` (exactly one per proposal), `proposal.accepted`, `proposal.rejected` and `proposal.staled`. Payloads hold identifiers and states only. Read them in sequence order per organization to feed your outbox.
+Each write appends rows to `scriptum_events` in the same transaction: `revision.saved`, `revision.transitioned`, `publication.published`, `translation.requested`, `proposal.created` (exactly one per proposal), `proposal.accepted`, `proposal.rejected` and `proposal.staled`. Payloads hold identifiers and states only.
+
+**Do not treat `sequence` as a safe cursor.** The sequence is assigned when a row is inserted, not when its transaction commits: a write that got a lower sequence can commit after a write with a higher one. A reader that stores “last sequence seen” and asks for anything greater can skip that event forever. Until a cursor API ships (planned for 0.3.0), read events like this:
+
+1. Keep the highest sequence you processed, but re-read from a margin before it (for example the last 1,000 sequences or the last few minutes by `created_at`).
+2. Deduplicate by `(organization_id, sequence)` and make your handlers idempotent.
+
+This is only a mitigation: a transaction that stays open longer than your margin can still commit an event that no re-read reaches. Keep Scriptum calls short (they never wait for model providers) and size the margin above your longest write transaction.

@@ -13,6 +13,8 @@ Node 26 LTS, PostgreSQL 16, 17 and 18 (CI runs 16 and 18), `pg` 8.23 or later 8.
 - Runs only when you call it — never on import or on `createScriptum`.
 - Uses one transaction and an advisory lock: concurrent deploys apply each file once, and a failure leaves no partial schema.
 - Records a checksum per file and refuses to continue if an applied file changed.
+- Refuses to run, without changes, if the database has migrations that this release does not ship (an older tag against a newer database, since 0.2.1).
+- Applies every pending file in that single transaction: locks taken by one file are held until the last one commits, and statements that cannot run in a transaction (such as `CREATE INDEX CONCURRENTLY`) are never used. Plan a maintenance window for upgrades that ship several migrations.
 - Creates tables prefixed `scriptum_`; give the connecting role `CREATE` on the target schema during migration only.
 
 Run it as a deploy step, then start the application. v0.2.0 starts from an empty database: v0.1.0 had no tables.
@@ -32,5 +34,6 @@ Wire the [telemetry port](reference.md#telemetry) to your metrics. Watch `unavai
 ## Troubleshooting
 
 - `Migration … changed after it was applied`: restore the original file from the tag you deployed.
+- `Migrations … were applied but are not shipped by this release`: you deployed an older tag against a database migrated by a newer one. Deploy the newer tag or restore the backup taken before that migration.
 - Frequent `unavailable` with `policyAttempts: 3`: something advances the policy version in a loop.
 - `invalid_input` on every save: check `languages` and the block schema passed to `createScriptum`.

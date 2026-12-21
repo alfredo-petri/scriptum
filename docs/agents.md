@@ -1,6 +1,6 @@
 # Agent integration
 
-How a translation worker interacts with Scriptum in v0.2.0, and what is still planned for configurable agents.
+How a translation worker interacts with Scriptum in v0.2.1, and what is still planned for configurable agents.
 
 ## Translation operations
 
@@ -21,7 +21,7 @@ A retry is not a regeneration. To ask for a different translation on purpose, ca
 
 ## Delegation and permissions
 
-`getTranslationJob` and `completeTranslation` require an agent context with a delegation. Scriptum asks the policy separately for the delegating human (taken from the stored operation, not from the worker), the executor and the delegation, for `source.read` on the source language and `translation.complete` on the target; all three must allow. Agents can never accept, reject, approve or publish. Skills and instructions describe how to work; they grant nothing.
+`getTranslationJob` and `completeTranslation` require an agent context with a delegation. Scriptum asks the policy separately for the delegating human (taken from the stored operation, not from the worker), the executor and the delegation, for `source.read` on the source language and `translation.complete` on the target; all three must allow. A context with a `delegationId` reads only through `getTranslationJob`: `getVariant`, `getProposal` and `getPublished` return `access_denied` for it, whatever the policy grants (since 0.2.1). Agents can never accept, reject, approve or publish. Skills and instructions describe how to work; they grant nothing.
 
 ## Limits and usage
 

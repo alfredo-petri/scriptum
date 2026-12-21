@@ -96,7 +96,7 @@ export declare const posts: import("drizzle-orm/pg-core").PgTableWithColumns<{
             generated: undefined;
         }, {}, {}>;
         createdAt: import("drizzle-orm/pg-core").PgColumn<{
-            name: "created_at";
+            name: string;
             tableName: "scriptum_posts";
             dataType: "date";
             columnType: "PgTimestamp";
@@ -379,7 +379,7 @@ export declare const revisions: import("drizzle-orm/pg-core").PgTableWithColumns
             generated: undefined;
         }, {}, {}>;
         createdAt: import("drizzle-orm/pg-core").PgColumn<{
-            name: "created_at";
+            name: string;
             tableName: "scriptum_revisions";
             dataType: "date";
             columnType: "PgTimestamp";
@@ -580,7 +580,7 @@ export declare const transitions: import("drizzle-orm/pg-core").PgTableWithColum
             generated: undefined;
         }, {}, {}>;
         createdAt: import("drizzle-orm/pg-core").PgColumn<{
-            name: "created_at";
+            name: string;
             tableName: "scriptum_transitions";
             dataType: "date";
             columnType: "PgTimestamp";
@@ -689,7 +689,7 @@ export declare const publications: import("drizzle-orm/pg-core").PgTableWithColu
             generated: undefined;
         }, {}, {}>;
         publishedAt: import("drizzle-orm/pg-core").PgColumn<{
-            name: "published_at";
+            name: string;
             tableName: "scriptum_publications";
             dataType: "date";
             columnType: "PgTimestamp";
@@ -849,7 +849,7 @@ export declare const publicationHistory: import("drizzle-orm/pg-core").PgTableWi
             generated: undefined;
         }, {}, {}>;
         publishedAt: import("drizzle-orm/pg-core").PgColumn<{
-            name: "published_at";
+            name: string;
             tableName: "scriptum_publication_history";
             dataType: "date";
             columnType: "PgTimestamp";
@@ -1168,7 +1168,7 @@ export declare const operations: import("drizzle-orm/pg-core").PgTableWithColumn
             generated: undefined;
         }, {}, {}>;
         createdAt: import("drizzle-orm/pg-core").PgColumn<{
-            name: "created_at";
+            name: string;
             tableName: "scriptum_operations";
             dataType: "date";
             columnType: "PgTimestamp";
@@ -1485,7 +1485,7 @@ export declare const proposals: import("drizzle-orm/pg-core").PgTableWithColumns
             generated: undefined;
         }, {}, {}>;
         createdAt: import("drizzle-orm/pg-core").PgColumn<{
-            name: "created_at";
+            name: string;
             tableName: "scriptum_proposals";
             dataType: "date";
             columnType: "PgTimestamp";
@@ -1596,7 +1596,7 @@ export declare const events: import("drizzle-orm/pg-core").PgTableWithColumns<{
             $type: Record<string, string | number | boolean | null>;
         }>;
         createdAt: import("drizzle-orm/pg-core").PgColumn<{
-            name: "created_at";
+            name: string;
             tableName: "scriptum_events";
             dataType: "date";
             columnType: "PgTimestamp";
@@ -1713,7 +1713,7 @@ export declare const tables: {
                 generated: undefined;
             }, {}, {}>;
             createdAt: import("drizzle-orm/pg-core").PgColumn<{
-                name: "created_at";
+                name: string;
                 tableName: "scriptum_posts";
                 dataType: "date";
                 columnType: "PgTimestamp";
@@ -1996,7 +1996,7 @@ export declare const tables: {
                 generated: undefined;
             }, {}, {}>;
             createdAt: import("drizzle-orm/pg-core").PgColumn<{
-                name: "created_at";
+                name: string;
                 tableName: "scriptum_revisions";
                 dataType: "date";
                 columnType: "PgTimestamp";
@@ -2197,7 +2197,7 @@ export declare const tables: {
                 generated: undefined;
             }, {}, {}>;
             createdAt: import("drizzle-orm/pg-core").PgColumn<{
-                name: "created_at";
+                name: string;
                 tableName: "scriptum_transitions";
                 dataType: "date";
                 columnType: "PgTimestamp";
@@ -2306,7 +2306,7 @@ export declare const tables: {
                 generated: undefined;
             }, {}, {}>;
             publishedAt: import("drizzle-orm/pg-core").PgColumn<{
-                name: "published_at";
+                name: string;
                 tableName: "scriptum_publications";
                 dataType: "date";
                 columnType: "PgTimestamp";
@@ -2466,7 +2466,7 @@ export declare const tables: {
                 generated: undefined;
             }, {}, {}>;
             publishedAt: import("drizzle-orm/pg-core").PgColumn<{
-                name: "published_at";
+                name: string;
                 tableName: "scriptum_publication_history";
                 dataType: "date";
                 columnType: "PgTimestamp";
@@ -2785,7 +2785,7 @@ export declare const tables: {
                 generated: undefined;
             }, {}, {}>;
             createdAt: import("drizzle-orm/pg-core").PgColumn<{
-                name: "created_at";
+                name: string;
                 tableName: "scriptum_operations";
                 dataType: "date";
                 columnType: "PgTimestamp";
@@ -3102,7 +3102,7 @@ export declare const tables: {
                 generated: undefined;
             }, {}, {}>;
             createdAt: import("drizzle-orm/pg-core").PgColumn<{
-                name: "created_at";
+                name: string;
                 tableName: "scriptum_proposals";
                 dataType: "date";
                 columnType: "PgTimestamp";
@@ -3213,7 +3213,7 @@ export declare const tables: {
                 $type: Record<string, string | number | boolean | null>;
             }>;
             createdAt: import("drizzle-orm/pg-core").PgColumn<{
-                name: "created_at";
+                name: string;
                 tableName: "scriptum_events";
                 dataType: "date";
                 columnType: "PgTimestamp";

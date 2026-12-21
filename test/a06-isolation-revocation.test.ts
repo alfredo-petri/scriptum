@@ -130,10 +130,13 @@ it("A06: a write holding the policy version finishes first and the revocation wa
   const revoking = world.policy.revoke(org.id, `actor:${org.editor.actor.id}`, ["publication.publish"], ["pt-BR"])
     .then(() => { revoked = true })
   // Wait until PostgreSQL reports the revocation blocked on the shared lock held by the write.
+  // Bounded on its own so a missing wait fails with a clear message, not a suite timeout (H14).
+  const deadline = Date.now() + 10_000
   for (;;) {
     const [row] = await world.db.fresh<{ n: number }>(`SELECT count(*)::int AS n FROM pg_stat_activity
       WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%scriptum_policy_versions%'`)
     if (row!.n > 0) break
+    if (Date.now() > deadline) throw new Error("The revocation never waited on the policy version held by the write")
   }
   expect(revoked).toBe(false)
   paused.release()
