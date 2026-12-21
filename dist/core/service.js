@@ -795,9 +795,10 @@ export function createScriptum(options) {
         }),
         listPublished: (ctx, raw) => command("listPublished", ctx, async (meter) => {
             const data = parse(input.listPublished, raw);
-            undelegated(ctx);
             const org = ctx.organizationId;
+            // The cursor is input: it is checked before the delegation, like every other field.
             const after = data.cursor ? decodeListingCursor(org, data.language, data.cursor) : null;
+            undelegated(ctx);
             const rows = await authorized(ctx, meter, [{ principal: actor(ctx), action: "publication.read", language: data.language }], async (tx) => {
                 const page = await tx.listPublications(org, data.language, after, data.limit);
                 return Promise.all(page.map(async (publication) => ({ publication, revision: (await tx.getRevision(org, publication.revisionId)) })));
