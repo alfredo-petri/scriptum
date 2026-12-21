@@ -239,6 +239,7 @@ Observações não bloqueantes das revisões consolidadas do [PR #3](https://git
 | P17 | Atualização a partir da 0.2.x exige parar as escritas. | Manter o aviso; a migração da S2b declara se exige parada (meta: não exigir). |
 | P18 | Harness: a contagem fixa antes de `end()` pode fechar cedo se houver remoção por ociosidade em curso. | Contar os clientes identificados (eventos `connect`/`remove`). |
 | P19 | Harness: cliente que falha ao conectar não emite `remove`; o teardown só cai no `hookTimeout`. | Timeout próprio em `close()` com mensagem clara. |
+| P20 | `runDuePublications` converte qualquer erro de um item em `unavailable` e não emite telemetria; um defeito permanente se repete a cada execução sem aparecer. Pendência da próxima fatia, sem mudar o contrato na `0.4.0`. | Telemetria por item com resultado e duração, distinguindo `internal_error` de falha transitória; teste com item que falha sempre. |
 
 ## Proposta de divisão
 

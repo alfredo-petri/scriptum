@@ -102,7 +102,7 @@ Identifiers are random UUIDs and are not secret inside one organization; slugs a
 | `getVariant`, `getPublished` by `postId`, `compareRevisions`, `getMediaUsage` | `not_found` | `access_denied` (the policy is asked before the lookup) | `access_denied` |
 | `getPublished` by slug | `not_found` | `not_found` (refusals look like unknown slugs) | `access_denied` |
 | `getProposal`, `listVariants` | `not_found` | `not_found` (resolved first); an existing proposal is `access_denied`, refused languages are left out of the list | `access_denied` |
-| `restoreRevision`, `acceptProposal` (writes) | `not_found` | `not_found` (resolved first); an existing one is `access_denied`, or `invalid_input` if its content no longer passes the registry | `access_denied` (human required) |
+| `restoreRevision`, `acceptProposal` (writes) | `not_found` | `not_found` (resolved first); an existing one is `access_denied`, or `invalid_input` if its content no longer passes the registry (details only for an actor the policy allows; `unavailable` if the policy cannot decide) | `access_denied` (human required) |
 
 `listVariants`, `listPublished`, `getMediaUsage` and the `alternates` of `getPublished` leave out what the policy refuses instead of failing.
 

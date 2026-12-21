@@ -307,7 +307,8 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       if (!(error instanceof Failure) || error.error.code !== "invalid_input") throw error
       try { await authorized(ctx, meter, checks, async () => null) }
       catch (decision) {
-        if (decision instanceof Failure) return fail("invalid_input", "Stored content is invalid")
+        // Only a refusal hides the details; an unavailable policy stays retryable.
+        if (decision instanceof Failure && decision.error.code === "access_denied") return fail("invalid_input", "Stored content is invalid")
         throw decision
       }
       throw error
@@ -829,10 +830,17 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       const org = ctx.organizationId
       const { postId, language, revisionId } = data
       const publishAt = new Date(data.publishAt)
+      // Input first, like every other field; checked again under the locks with the clock at that time.
+      const inWindow = () => {
+        const delay = publishAt.getTime() - now().getTime()
+        if (!(delay > 0 && delay <= limits.scheduleDays * 86_400_000)) {
+          fail("invalid_input", "Choose a future instant within the scheduling horizon", [{ path: "publishAt", message: "Outside the scheduling window" }])
+        }
+      }
+      inWindow()
       return authorized(ctx, meter, [{ principal: actor(ctx), action: "publication.schedule", language, postId }], async tx => {
         await lockPost(tx, org, postId, "update")
-        const delay = publishAt.getTime() - now().getTime()
-        if (!(delay > 0 && delay <= limits.scheduleDays * 86_400_000)) fail("invalid_input", "Choose a future instant within the scheduling horizon")
+        inWindow()
         await publishable(tx, org, data)
         const scheduleId = randomUUID()
         const inserted = await tx.insertSchedule({ ...data, organizationId: org, id: scheduleId, actorId: ctx.actor.id, publishAt, state: "scheduled" })
