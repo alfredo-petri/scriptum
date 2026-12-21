@@ -1,6 +1,6 @@
 # Publishing and public reads
 
-How a site serves published content per language in v0.3.0 without rebuilding, and how it keeps caches and sitemaps current.
+How a site serves published content per language in v0.4.0 without rebuilding, and how it keeps caches and sitemaps current.
 
 ## Serve one page
 
@@ -51,3 +51,11 @@ Event cursors are version 2. Cursors from pre-release builds of 0.3.0 are refuse
 ## Permissions on public reads
 
 Each read asks the policy with the reader's context. Reads that filter (`listPublished` items, `alternates`) ask per post and language with the current policy version without locking it; a revocation applies from the next read. Writes always hold the policy version (see [revocation](reference.md#revocation)).
+
+## Scheduling and withdrawal
+
+A human with `publication.schedule` calls `schedulePublication(ctx, { postId, language, revisionId, expectedPublishedRevisionId, publishAt })`. Use the approved current revision and the live revision ID (`null` for first publication). `publishAt` must be a future ISO timestamp with zone, within `limits.scheduleDays` (365 by default); an instant outside that window is `invalid_input` (path `publishAt`) before the policy is asked, and it is checked again when the schedule is written. One active schedule per post and language is allowed. Keep the returned `scheduleId` for `cancelSchedule(ctx, { scheduleId })` under the same permission. Unknown IDs return `not_found`; an existing ID in a denied language returns `access_denied` without post or language details.
+
+Run `await scriptum.runDuePublications({ limit: 50 })` from a trusted host job. The limit is 1 through `limits.pageSize` (default maximum 100). Each item rechecks `publication.publish` for the scheduling human and runs in its own transaction. No background process starts automatically. The result counts `executed`, `failed`, `skipped` and `unavailable`. A moved base, changed approval, conflicting slug or denied permission ends the schedule with `schedule.failed` and a code. Inspect and reschedule explicitly. Concurrent cancellation or another runner can win; the loser cannot publish a second time. Retry unavailable work on the next tick.
+
+After confirming withdrawal, a human with `publication.unpublish` calls `unpublish(ctx, { postId, language, expectedPublishedRevisionId })`. Only that language disappears; its slug becomes available, and revisions and publication history remain. The withdrawn revision keeps the state `published`; `listVariants` shows it with `publishedRevisionId: null`. It cannot be published or scheduled again: to bring the language back, save a new draft (for example with `restoreRevision`), submit it, approve it and publish it. On `publication.unpublished`, remove the URL from the sitemap and purge that page, listings and alternates. Invalidate affected navigation and pages on term changes. Use [taxonomy](reference.md#taxonomy) to filter listings by exact IDs.

@@ -1,6 +1,6 @@
 # API reference
 
-Public contract of `@alfredo-petri/scriptum` v0.3.0. Everything not listed here is internal.
+Public contract of `@alfredo-petri/scriptum` v0.4.0. Everything not listed here is internal.
 
 ## Imports
 
@@ -20,6 +20,8 @@ import { createAuthoringTools } from "@alfredo-petri/scriptum/mcp"              
 | `content` | one of `content`/`blocks` | [Block registry](content.md#block-registry) for Tiptap JSON documents (stored as `tiptap@1`). |
 | `blocks` | one of `content`/`blocks` | **Deprecated.** Standard Schema validator for host-format documents (0.2). With `content`, both must accept a document. |
 | `media` | to use media | [Media storage port](content.md#media) of your host. |
+| `clock` | no | `{ now(): Date }`, default system time; used for scheduling. |
+| `seoImageTypes` | no | Allowed MIME patterns for SEO images, default `["image/*"]`. |
 | `telemetry` | no | [Telemetry port](#telemetry). |
 | `limits` | no | Overrides for [limits](#limits). |
 | `checkpoint` | no | **Deprecated** test hook; wrap the `Store` port instead. Removed in a later minor release. |
@@ -30,7 +32,7 @@ Registry schemas (`attrs`, demo `props`) must accept stored values unchanged: ke
 
 ## Commands
 
-Every command takes `(context, input)` and resolves to a `Result`. Inputs are validated on the server; unknown properties are rejected. Commands that create a revision or a proposal return its `mediaKeys`: the registered keys used by the document and SEO, sorted. Content fields are `title`, `slug`, `excerpt`, `metadata`, `document` and optional `seo` ([SEO](content.md#seo)).
+Every command takes `(context, input)` and resolves to a `Result`. Inputs are validated on the server; unknown properties are rejected. Commands that create a revision or a proposal return its `mediaKeys`: the registered keys used by the document and SEO, sorted. Content fields are `title`, `slug`, `excerpt`, `metadata`, `document` and optional `terms` ([taxonomy](#taxonomy)) and `seo` ([SEO](content.md#seo)).
 
 | Command | Input | Success value |
 | --- | --- | --- |
@@ -38,6 +40,15 @@ Every command takes `(context, input)` and resolves to a `Result`. Inputs are va
 | `saveDraft` | `postId`, `language`, `expectedRevisionId` or `null`, content fields | `{ revisionId, mediaKeys }` |
 | `submitForReview`, `approve` | `postId`, `language`, `revisionId` | `{ revisionId, state }` |
 | `publish` | `postId`, `language`, `revisionId`, `expectedPublishedRevisionId` or `null` | `{ revisionId }` |
+| `schedulePublication` | same as `publish`, plus `publishAt` with time zone | `{ scheduleId }` |
+| `cancelSchedule` | `scheduleId` | `{ scheduleId }` |
+| `unpublish` | `postId`, `language`, `expectedPublishedRevisionId` (required UUID) | `{ revisionId }` removed |
+| `acknowledgeSource` | `postId`, `language`, `expectedRevisionId`, `sourceRevisionId` | `{ revisionId, mediaKeys }` of a new draft |
+| `createTerm` | `kind`, `parentId?`, `language`, `name`, `slug`, `description?` | `{ termId }` |
+| `localizeTerm` | `termId`, `language`, `name`, `slug`, `description?` | `{ termId, previousSlug }` |
+| `moveTerm` | `termId`, `parentId` or `null` | `{ termId }` |
+| `archiveTerm` | `termId` | `{ termId, archived }` |
+| `listTerms` | `language`, `kind?`, `scope?` | localized [terms](#taxonomy) |
 | `restoreRevision` | `postId`, `language`, `revisionId` (older), `expectedRevisionId` (current) | `{ revisionId, mediaKeys }` of the new draft |
 | `compareRevisions` | `postId`, `language`, `fromRevisionId`, `toRevisionId` | `{ fields, blocks }` ([comparison](editorial.md#compare-and-restore)) |
 | `listVariants` | `postId` | languages you may read with revision, state, publication and `translation` |
@@ -49,12 +60,12 @@ Every command takes `(context, input)` and resolves to a `Result`. Inputs are va
 | `rejectProposal` | `proposalId` | `{ proposalId }` |
 | `getProposal` | `proposalId` | proposal, bases, result, usage and decision |
 | `getVariant` | `postId`, `language` | current revision, state, content, `publishedRevisionId`, `translation` |
-| `getPublished` | `postId` or `slug`, plus `language` | published content, `seo`, `mediaKeys`, `alternates`, `publishedAt`, `firstPublishedAt` |
-| `listPublished` | `language`, `cursor?`, `limit?` (1–100, default 20) | `{ items, cursor }` ([publishing](publishing.md#list-publications)) |
+| `getPublished` | `postId` or `slug`, plus `language` | published content, `terms`, `taxonomy`, `seo`, `mediaKeys`, `alternates`, `publishedAt`, `firstPublishedAt` |
+| `listPublished` | `language`, `category?`, `tag?`, `cursor?`, `limit?` (1–100, default 20) | `{ items, cursor }` ([publishing](publishing.md#list-publications)) |
 | `registerMedia` | `key` | `{ key, mimeType, bytes, width?, height?, created }` |
 | `getMediaUsage` | `key` | `{ key, revisions, publications }` in languages you may read |
 
-Host calls without a context (not commands, not MCP tools): `scriptum.advancePolicyVersion(organizationId)` ([revocation](#revocation)) and `scriptum.listEvents({ organizationId, after, limit? })` ([events](#events)).
+Host calls without a context (not commands, not MCP tools): `scriptum.runDuePublications({ limit })` ([scheduling](publishing.md#scheduling-and-withdrawal)),  `scriptum.advancePolicyVersion(organizationId)` ([revocation](#revocation)) and `scriptum.listEvents({ organizationId, after, limit? })` ([events](#events)).
 
 ## Results and errors
 
@@ -91,7 +102,7 @@ Identifiers are random UUIDs and are not secret inside one organization; slugs a
 | `getVariant`, `getPublished` by `postId`, `compareRevisions`, `getMediaUsage` | `not_found` | `access_denied` (the policy is asked before the lookup) | `access_denied` |
 | `getPublished` by slug | `not_found` | `not_found` (refusals look like unknown slugs) | `access_denied` |
 | `getProposal`, `listVariants` | `not_found` | `not_found` (resolved first); an existing proposal is `access_denied`, refused languages are left out of the list | `access_denied` |
-| `restoreRevision`, `acceptProposal` (writes) | `not_found` | `not_found` (resolved first); an existing one is `access_denied`, or `invalid_input` if its content no longer passes the registry | `access_denied` (human required) |
+| `restoreRevision`, `acceptProposal` (writes) | `not_found` | `not_found` (resolved first); an existing one is `access_denied`, or `invalid_input` if its content no longer passes the registry (details only for an actor the policy allows; `unavailable` if the policy cannot decide) | `access_denied` (human required) |
 
 `listVariants`, `listPublished`, `getMediaUsage` and the `alternates` of `getPublished` leave out what the policy refuses instead of failing.
 
@@ -104,7 +115,7 @@ const policy: PolicyPort = {
 }
 ```
 
-`principal` is `{ type: "actor", id, kind }`, `{ type: "executor", id }` or `{ type: "delegation", id, delegatorId, executorId }`. Actions: `post.create`, `revision.read`, `revision.edit`, `revision.submit`, `revision.approve`, `publication.publish`, `publication.read`, `source.read`, `translation.request`, `translation.complete`, `proposal.read`, `proposal.decide`, `media.register` and `media.read`. Each command asks for every action it needs, per language — for example `acceptProposal` needs `proposal.decide` and `revision.edit` on the target and `source.read` on the source; `restoreRevision` needs `revision.edit`; `compareRevisions` and `listVariants` need `revision.read`.
+`principal` is `{ type: "actor", id, kind }`, `{ type: "executor", id }` or `{ type: "delegation", id, delegatorId, executorId }`. Actions: `post.create`, `revision.read`, `revision.edit`, `revision.submit`, `revision.approve`, `publication.publish`, `publication.read`, `source.read`, `translation.request`, `translation.complete`, `proposal.read`, `proposal.decide`, `media.register`, `media.read`, `taxonomy.read`, `taxonomy.manage`, `publication.schedule` and `publication.unpublish`. Each command asks for every action it needs, per language — for example `acceptProposal` needs `proposal.decide` and `revision.edit` on the target and `source.read` on the source; `restoreRevision` needs `revision.edit`; `compareRevisions` and `listVariants` need `revision.read`.
 
 Media belongs to the organization, not to a language: `media.register` and `media.read` are asked with the sentinel `language: "*"`, which is never an enabled language. A policy that compares the language with a list denies it unless you add `*`.
 
@@ -142,6 +153,8 @@ Keep `record` fast and non-blocking. If it throws, or returns a promise that rej
 | `documentNodes` | 5,000 nodes, text included; also the most top-level blocks per revision `compareRevisions` compares (`invalid_input` beyond, path `fromRevisionId` or `toRevisionId`) |
 | `documentDepth` | 16 levels |
 | `codeBytes` | 64 KiB per code block or diagram source |
+| `scheduleDays` | 365 days |
+| `termCategories`, `termTags`, `termDepth` | 8, 32, 3 (absolute depth ceiling) |
 | `tableRows`, `tableColumns` | 200 rows, 20 cells per row |
 | `alt` | 1,000 characters |
 | `seoTitle`, `seoDescription`, `canonicalPath` | 300, 1,000 and 2,000 characters |
@@ -152,7 +165,7 @@ Execution limits per request are described in the [agent guide](agents.md#limits
 
 ## Events
 
-Each write appends events in the same transaction: `revision.saved` (with `restoredFromRevisionId` when restoring), `revision.transitioned`, `publication.published` (`revisionId`, `previousRevisionId`, `language`, `slug`, `previousSlug`), `translation.requested`, `proposal.created` (exactly one per proposal), `proposal.accepted`, `proposal.rejected`, `proposal.staled` and `media.registered` (`key`). Payloads hold identifiers, languages, public slugs, media keys and states only.
+Each write appends events in the same transaction: `revision.saved` (with `restoredFromRevisionId` when restoring), `revision.transitioned`, `publication.published` (`revisionId`, `previousRevisionId`, `language`, `slug`, `previousSlug`), `translation.requested`, `proposal.created` (exactly one per proposal), `proposal.accepted`, `proposal.rejected`, `proposal.staled` and `media.registered` (`key`). Also watch `publication.unpublished`, `schedule.created`, `schedule.cancelled`, `schedule.executed`, `schedule.failed`, `term.localized`, `term.moved` and `term.archived`. Payloads hold identifiers, languages, public slugs, media keys and states only.
 
 Read them with `listEvents({ organizationId, after, limit })`, passing back the `cursor` of the previous page (`null` the first time). Each committed event is delivered exactly once, in delivery order, even when transactions commit out of order. See [publishing](publishing.md#events-for-caches-and-sitemaps) for cache invalidation, cursor storage and restores.
 
@@ -160,9 +173,19 @@ Read them with `listEvents({ organizationId, after, limit })`, passing back the 
 
 ## Authoring MCP tools
 
-`createAuthoringTools(scriptum, { languages, limits? })` returns one definition per context command — `name`, `title`, `description`, `inputSchema` (JSON Schema of the same input), `annotations` and `call(context, args)` — to mount on your own MCP server. Scriptum ships no MCP SDK and no transport: authenticate the session in your host, build the trusted `Context`, and never take it from tool arguments. Host calls (`listEvents`, `advancePolicyVersion`, `migrate`) are not tools. Pass the same `languages` and `limits` as to `createScriptum` so schemas match server validation.
+`createAuthoringTools(scriptum, { languages, limits? })` returns one definition per context command — `name`, `title`, `description`, `inputSchema` (JSON Schema of the same input), `annotations` and `call(context, args)` — to mount on your own MCP server. Scriptum ships no MCP SDK and no transport: authenticate the session in your host, build the trusted `Context`, and never take it from tool arguments. Host calls (`runDuePublications`, `listEvents`, `advancePolicyVersion`, `migrate`) are not tools. Pass the same `languages` and `limits` as to `createScriptum` so schemas match server validation.
 
 ```ts
 const tools = createAuthoringTools(scriptum, { languages: ["en", "pt-BR"] })
 server.registerTools(tools.map(tool => ({ ...tool, handler: (args, session) => tool.call(contextFrom(session), args) })))
 ```
+
+## Taxonomy
+
+`createTerm(ctx, { kind, parentId?, language, name, slug, description? })` returns a stable `termId`. Pass the trusted context first, as for all editor commands. `localizeTerm` takes `termId` and the localized fields. Slugs are unique per organization, kind and language. Both require a human with `taxonomy.manage` in that language. Creating a category with `parentId` also requires `taxonomy.manage` in `*`, because placing a term in the tree affects every language. The parent must be an active category. Tags are flat. Creation emits `term.localized` with `termId`, `kind`, `language`, `slug`, `previousSlug: null` and `parentId` (`null` at the root); later localizations omit `parentId`.
+
+`moveTerm(ctx, { termId, parentId })` moves a category and its subtree (`null` means root). Only a human with `taxonomy.manage` in `*` can move it. Cycles, archived parents and trees deeper than three levels are rejected; `termDepth` can lower that ceiling. Success emits `term.moved` with `termId` and `parentId`. `archiveTerm(ctx, { termId })` requires the same grant and prevents new assignments and new children without rewriting history; existing children keep their parent. Watch `term.localized`, `term.moved` and `term.archived` to refresh navigation.
+
+Assign ordered IDs in `terms: { categories, tags }` on each revision (defaults: empty arrays, up to 8 categories and 32 tags). `getPublished` includes the IDs and the localized `taxonomy`. `listPublished` intersects exact `category` and `tag` IDs; keep the same filters when paging. Older cursors work only without filters. `listTerms(ctx, { language, kind?, scope? })` defaults to `editorial` (`taxonomy.read`); `public` requires `publication.read` for the language and returns only localized terms used by readable publications.
+
+Authoring tools: `create_term`, `localize_term`, `move_term`, `archive_term`, `list_terms`. Mount them with the same trusted context as the UI.

@@ -1,5 +1,12 @@
 # Compatibility
 
+## 0.4.0
+
+- Localized categories and tags, immutable revision assignments, exact public filters, scheduled publication, translation acknowledgement and language-specific withdrawal. All nine new editor commands have MCP tools; the due runner is host-only.
+- Apply `0003_taxonomy_schedules.sql` before deploying. Writers on 0.3.0 may stay online, but a 0.3.0 instance that migrates on start-up is refused after the migration; **stop 0.2.x writers before migrating**. See [operations](operations.md#upgrading-to-040). Custom store implementations must implement the new transaction primitives and persist revision terms and proposal keys.
+- Review `taxonomy.manage`, `taxonomy.read`, `publication.schedule` and `publication.unpublish` before upgrading: permissive policies grant them immediately. Move, archive and creating a category under a parent require the organization-wide `*` language. Archived categories accept no new children. A withdrawn revision stays `published`; republishing needs a new draft, review and approval.
+- Stored-content validation details require authorization. Media types match case-insensitively, SEO accepts `seoImageTypes`, and canonical paths reject control characters. New proposals retain original media keys on replay; older proposals without a snapshot use the current registry. Existing unfiltered listing cursors remain valid without filters.
+
 ## 0.3.0
 
 Adds editorial content: Tiptap documents validated by a block registry (`content`), media registered by key through your storage port, typed SEO per revision, `listVariants`, `compareRevisions`, `restoreRevision`, `listPublished`, `registerMedia`, `getMediaUsage`, `listEvents` with a gap-free cursor, and authoring MCP tool definitions in `@alfredo-petri/scriptum/mcp`. Migration `0002_editorial_content.sql` is required.

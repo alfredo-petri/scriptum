@@ -1,6 +1,6 @@
 # 003 — Conteúdo editorial (S2)
 
-**Situação: aprovada (Alfredo, 2026-12-20)** com a recomendação de cada dúvida Q01–Q23 e a divisão S2-0 → `0.2.1`, S2a → `0.3.0`, S2b → `0.4.0`; ver [decisões aprovadas](#decisões-aprovadas). Base: `main` em `d872948` (tag [v0.2.0](../CHANGELOG.md), [spec 002](002-editorial-core.md) entregue). Cada parte tem PR próprio; S2a e S2b só começam depois do merge da `0.2.1`. **S2a implementada para `0.3.0`** (C01–C07, C13, H05, H06b, H10 e P01–P08; migração `0002_editorial_content.sql`; regressões em `test/c0*.test.ts`, `test/h06b-*.test.ts`, `test/p01-*.test.ts`). **S2-0 implementada para `0.2.1`** (H01–H04, H06a, H07–H09, H11–H16), com regressões em `test/h*.test.ts`, `test/a07-entry-parity.test.ts` e `test/a06-isolation-revocation.test.ts`. Aplicam-se a [constituição](../constitution.md), a [arquitetura](../aicontext/arquitetura.md), o [fluxo de desenvolvimento](../aicontext/desenvolvimento.md) e as decisões da spec 002. Merge commit, tag e Release seguem após revisão independente sem bloqueantes e CI verde.
+**Situação: aprovada (Alfredo, 2026-12-20)** com a recomendação de cada dúvida Q01–Q23 e a divisão S2-0 → `0.2.1`, S2a → `0.3.0`, S2b → `0.4.0`; ver [decisões aprovadas](#decisões-aprovadas). Base: `main` em `d872948` (tag [v0.2.0](../CHANGELOG.md), [spec 002](002-editorial-core.md) entregue). Cada parte tem PR próprio; S2a e S2b só começam depois do merge da `0.2.1`. **S2b implementada para `0.4.0`** (C08–C13, P09–P19, `0003_taxonomy_schedules.sql`; testes `c08`–`c11`, matriz `c06`, `p09` e `p18`). **S2a implementada para `0.3.0`** (C01–C07, C13, H05, H06b, H10 e P01–P08; migração `0002_editorial_content.sql`; regressões em `test/c0*.test.ts`, `test/h06b-*.test.ts`, `test/p01-*.test.ts`). **S2-0 implementada para `0.2.1`** (H01–H04, H06a, H07–H09, H11–H16), com regressões em `test/h*.test.ts`, `test/a07-entry-parity.test.ts` e `test/a06-isolation-revocation.test.ts`. Aplicam-se a [constituição](../constitution.md), a [arquitetura](../aicontext/arquitetura.md), o [fluxo de desenvolvimento](../aicontext/desenvolvimento.md) e as decisões da spec 002. Merge commit, tag e Release seguem após revisão independente sem bloqueantes e CI verde.
 
 ## Objetivo
 
@@ -79,7 +79,7 @@ Contexto **Editorial**, com o núcleo da 0.2 como base. Agregados e consistênci
 
 ### R3. Taxonomia (S2b)
 
-- `createTerm`, `localizeTerm` (nome, slug, descrição por idioma), `archiveTerm`; categorias com pai opcional, sem ciclos, profundidade padrão 3; tags planas.
+- `createTerm`, `localizeTerm` (nome, slug, descrição por idioma), `archiveTerm`; categorias com pai opcional, sem ciclos, profundidade máxima 3; tags planas.
 - Atribuição de termos na revisão (`terms: { categories, tags }` nos campos de conteúdo), validada contra termos ativos da organização (Q13).
 - Leitura pública lista só termos com localização no idioma e usados por publicações nesse idioma.
 
@@ -116,7 +116,7 @@ Contexto **Editorial**, com o núcleo da 0.2 como base. Agregados e consistênci
   - **Exatamente uma vez:** quem avança só com o cursor devolvido não pula nem repete evento confirmado; reler do mesmo cursor devolve a mesma página.
   - **Restauração:** depois de `pg_dump`/`pg_restore` (inclusive em outro cluster) e do procedimento em `operations.md`, cursores salvos continuam válidos ou são recusados com erro explícito e reinício documentado; nunca entrega silenciosa com lacuna.
   - **Semântica do PostgreSQL** ([documentação oficial, 9.27.8](https://www.postgresql.org/docs/18/functions-info.html#FUNCTIONS-PG-SNAPSHOT)): `pg_current_xact_id()` atribui o ID na primeira escrita da transação (aqui, no `lockPolicyVersion`, bem antes do `INSERT` do evento); `pg_snapshot_xmin` é o menor ID ainda ativo; `xid8` não dá a volta “durante a vida de uma instalação”, mas pertence à instalação: o dump grava os números antigos e o cluster restaurado tem contador próprio. Ordenar por `sequence` pula eventos (C05); guardar cursor por `xid8` absoluto não resiste à restauração.
-- Catálogo versionado de eventos para invalidação e sitemap: `publication.published` (post, idioma, revisão, anterior, slug, slug anterior), `publication.unpublished` (se Q17), `schedule.created|cancelled|executed|failed`, `term.localized|archived`, `media.registered`. Só identificadores, idiomas, slugs públicos, chaves de mídia (R2) e estados.
+- Catálogo versionado de eventos para invalidação e sitemap: `publication.published` (post, idioma, revisão, anterior, slug, slug anterior), `publication.unpublished` (se Q17), `schedule.created|cancelled|executed|failed`, `term.localized|moved|archived`, `media.registered`. Só identificadores, idiomas, slugs públicos, chaves de mídia (R2) e estados.
 
 ### R9. Paridade UI × MCP
 
@@ -142,11 +142,12 @@ Mesmas regras da spec 002: contexto confiável separado do payload, validação 
 | `getPublished` (estendido) | S2a | humano ou agente | `publication.read` (+ `postId`, H03) | `seo`, `alternates`, `mediaKeys`. |
 | `listPublished` | S2a (filtros de termo na S2b) | humano ou agente | `publication.read` | Só publicações; paginação estável. |
 | `listEvents` | S2a | host (sem contexto) | — | Contrato do cursor (R8). |
-| `createTerm` / `localizeTerm` / `archiveTerm` | S2b | humano | `taxonomy.manage` | Slug único por organização, tipo e idioma; arquivar não apaga. |
+| `createTerm` / `localizeTerm` / `archiveTerm` | S2b | humano | `taxonomy.manage`; `createTerm` com `parentId` também no idioma `*` (emenda aprovada) e `archiveTerm` no idioma `*` | Slug único por organização, tipo e idioma; arquivar não apaga. Criação emite `term.localized` com `parentId` (`null` na raiz). Pai arquivado é recusado na criação (emenda aprovada); filhas existentes permanecem. |
+| `moveTerm(ctx, { termId, parentId })` (emenda aprovada) | S2b | somente humano | `taxonomy.manage` no idioma `*` | Move categoria e subárvore, `null` para raiz. Recusa ciclos, pai arquivado (emenda aprovada) e profundidade acima de três mesmo com configuração maior. Emite `term.moved` com `termId` e `parentId`. |
 | `listTerms` | S2b | humano ou agente | `taxonomy.read` / `publication.read` no modo público | — |
 | `schedulePublication` / `cancelSchedule` | S2b | humano | `publication.schedule` | Revisão aprovada e corrente; um ativo por post e idioma; oráculo do cancelamento pela Q03. |
 | `runDuePublications` | S2b | host (sem contexto) | reautoriza quem agendou: `publication.publish` | Mesmo efeito de `publish`, ou `failed` sem efeito. |
-| `unpublish` | S2b, se Q17 | humano | `publication.unpublish` | Publicação esperada; remove o ponteiro, histórico preservado, slug liberado. |
+| `unpublish` | S2b, se Q17 | humano | `publication.unpublish` | Publicação esperada; remove o ponteiro, histórico preservado, slug liberado. A revisão retirada continua no estado `published` (emenda aprovada); republicar exige novo rascunho, revisão e aprovação. |
 | `acknowledgeSource` | S2b, se Q15 | humano | `revision.edit` | Ver Q15. |
 
 ### Portas
@@ -199,7 +200,7 @@ Todos contra PostgreSQL real (16 e 18 na CI), conexões independentes e barreira
 2. **Parte 0** (H01–H16): para cada correção, teste vermelho pelo motivo certo → correção → refatoração. Itens de autorização primeiro: H02 (leituras delegadas fora da tarefa) e H03 (contorno da política pelo slug), nessa ordem; H04 segue a opção aprovada na Q03.
 3. **S2a — primeiro teste: C01.** O vermelho válido é a asserção (nó não registrado aceito ou `seo` ausente na leitura pública), com o harness já passando o registro e um `blocks` permissivo; `TypeError`, import ou conexão não contam. Depois C02–C07, um por vez.
 4. **S2b:** C08–C12 na mesma disciplina.
-5. **Regra de travas:** todo comando adquire as travas na ordem política (compartilhada) → post → agendamento ou proposta → linha de entrega de eventos (Q18), e **nenhum comando adquire trava depois de inserir o primeiro evento**: eventos são as últimas escritas da transação, antes do commit. Isso mantém curto o trecho serializado da Q18 (a) e evita impasse. Comandos da 0.2 que hoje inserem evento antes de outra escrita que trava linhas (`saveDraft` e `acceptProposal`, antes de `staleDependentProposals`) são reordenados, com teste.
+5. **Regra de travas:** todo comando adquire as travas na ordem política (compartilhada) → post → agendamento ou proposta → taxonomia da organização (quando o comando altera ou atribui termos) → linha de entrega de eventos (Q18). Comandos de taxonomia não travam post: política → taxonomia → eventos, e **nenhum comando adquire trava depois de inserir o primeiro evento**: eventos são as últimas escritas da transação, antes do commit. Isso mantém curto o trecho serializado da Q18 (a) e evita impasse. Comandos da 0.2 que hoje inserem evento antes de outra escrita que trava linhas (`saveDraft` e `acceptProposal`, antes de `staleDependentProposals`) são reordenados, com teste.
 6. **Arquitetura:** domínio em `src/core` (registro de blocos e validação estrutural em módulo próprio), portas novas em `types.ts`, primitivas transacionais em `StoreTransaction`, SQL só no adapter. Chamadas a portas externas (`stat`, política) fora da transação; travas na ordem política → post → agendamento.
 7. **CI:** jobs existentes mantidos (PostgreSQL 16 e 18, documental separado, consumidor); `check:dist` com limpeza (H11); teste de atualização a partir de 0.2.0; restauração do C05 contra um segundo servidor descartável.
 8. **Changesets e versão (Q22):** nota em inglês por PR; `pnpm exec changeset version`; data na entrada do `CHANGELOG` (H15); `dist/` versionado; tag `vX.Y.Z` após revisão e CI (D-009), sem registro público.
@@ -220,6 +221,25 @@ Observações não bloqueantes da revisão consolidada do [PR #2](https://github
 | P06 | A paridade H08 não compara expressões de CHECK fora de listas `IN`, trata predicados de índice parcial como booleanos e reduz colunas de expressão. | Comparar expressões normalizadas (Drizzle renderizado × `pg_get_constraintdef`/`pg_get_indexdef`), com prova de mutação. |
 | P07 | Commits intermediários da 0.2.1 deixaram `dist/` defasado. | Regra no fluxo: todo commit que muda `src/` inclui o `dist/` reconstruído; a S2a segue isso. |
 | P08 | Não houve arquivo `.changeset` no histórico da 0.2.1. | Regra no fluxo: o Changeset entra em commit próprio antes de `pnpm release:version`. |
+
+## Pendências da revisão da 0.3.0 (entram na S2b, 0.4.0)
+
+Observações não bloqueantes das revisões consolidadas do [PR #3](https://github.com/alfredo-petri/scriptum/pull/3#issuecomment-7904028758) e do [PR #4](https://github.com/alfredo-petri/scriptum/pull/4#issuecomment-7904195477). Cada correção de comportamento entra com teste de regressão vermelho primeiro.
+
+| ID | Observação | Ação na S2b |
+| --- | --- | --- |
+| P09 | `restoreRevision` e `acceptProposal` validam o conteúdo antes da política; quem não pode editar recebe `issues` com caminhos e tipos de nó. | Antes da decisão da política, devolver `invalid_input` sem `issues` detalhados; os detalhes só depois de autorizar. Teste com ator recusado. |
+| P10 | Comparação de MIME sensível a maiúsculas (`image/PNG` × `image/png`). | Correção: normalizar para minúsculas no registro e na comparação, com regressão. |
+| P11 | MIME da imagem de SEO fixo em `image/*`, enquanto a R2 pede tipos configuráveis por capacidade. | Opção `seoImageTypes` (padrão `image/*`), documentada e testada. |
+| P12 | `seo.canonicalPath` aceita caracteres de controle. | Correção: recusar caracteres de controle, como `isSafeHref`, com regressão. |
+| P13 | O teste de migração não verifica os IDs dos eventos anteriores à 0.3.0. | Teste: IDs não nulos e únicos após `0002`. |
+| P14 | `compareRevisions` calcula a diferença dentro da transação que trava a política. | Carregar as revisões sob a trava e comparar depois do commit; teste que não há trava durante o cálculo. |
+| P15 | Na reentrega de `completeTranslation`, `mediaKeys` é recalculado com o registro atual. | Correção: gravar as chaves com a proposta e devolver as gravadas; regressão com registro alterado entre as entregas. |
+| P16 | Serialização por organização das escritas de eventos (Q18 opção a). | Documentar no `operations.md` como monitorar (telemetria por comando, espera de trava no contador). |
+| P17 | Atualização a partir da 0.2.x exige parar as escritas. | Manter o aviso; a migração da S2b declara se exige parada (meta: não exigir). |
+| P18 | Harness: a contagem fixa antes de `end()` pode fechar cedo se houver remoção por ociosidade em curso. | Contar os clientes identificados (eventos `connect`/`remove`). |
+| P19 | Harness: cliente que falha ao conectar não emite `remove`; o teardown só cai no `hookTimeout`. | Timeout próprio em `close()` com mensagem clara. |
+| P20 | `runDuePublications` converte qualquer erro de um item em `unavailable` e não emite telemetria; um defeito permanente se repete a cada execução sem aparecer. Pendência da próxima fatia, sem mudar o contrato na `0.4.0`. | Telemetria por item com resultado e duração, distinguindo `internal_error` de falha transitória; teste com item que falha sempre. |
 
 ## Proposta de divisão
 

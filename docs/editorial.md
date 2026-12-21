@@ -1,6 +1,6 @@
 # Editorial workflow
 
-How posts, language variants, revisions and publications behave in v0.3.0. Document bodies, media and SEO are described in [content](content.md); public reads and events in [publishing](publishing.md). Commands are listed in the [reference](reference.md#commands); the [quickstart](quickstart.md) runs the whole flow.
+How posts, language variants, revisions and publications behave in v0.4.0. Document bodies, media and SEO are described in [content](content.md); public reads and events in [publishing](publishing.md). Commands are listed in the [reference](reference.md#commands); the [quickstart](quickstart.md) runs the whole flow.
 
 ## Storage and identity
 
@@ -41,11 +41,17 @@ Each command asks your [access policy](reference.md#access-policy) about specifi
 ## Compare and restore
 
 - `listVariants(context, { postId })` lists the languages you may read, each with its current revision, state, publication and translation origin with the `outdated` signal.
-- `compareRevisions(context, { postId, language, fromRevisionId, toRevisionId })` compares two revisions of the same post and language: `fields` lists changed `title`, `slug`, `excerpt`, `metadata` and `seo` in that order; `blocks` aligns top-level blocks (`unchanged`, `removed`, `added`, with the block content for changes). The result is deterministic; memory grows linearly with the number of blocks, and revisions with more than `documentNodes` (5,000) top-level blocks — possible only in 0.2 host-format documents — are refused with `invalid_input`.
+- `compareRevisions(context, { postId, language, fromRevisionId, toRevisionId })` compares two revisions of the same post and language: `fields` lists changed `title`, `slug`, `excerpt`, `metadata`, `seo` and `terms` in that order; `blocks` aligns top-level blocks (`unchanged`, `removed`, `added`, with the block content for changes). The result is deterministic; memory grows linearly with the number of blocks, and revisions with more than `documentNodes` (5,000) top-level blocks — possible only in 0.2 host-format documents — are refused with `invalid_input`.
 - `restoreRevision(context, { postId, language, revisionId, expectedRevisionId })` creates a new draft with the content of an older revision, whose parent is the current one, and records `restoredFromRevisionId`. Approval is not inherited, the content is validated against today's registry (a 0.2 document may need editing first), pending proposals of that language go stale, and a translation keeps the origin of the revision you restored. Racing another edit on the same base, only one wins.
 
 Nothing is deleted: history, publications, proposals and events are kept.
 
 ## Not in this release
 
-Taxonomy, scheduling, unpublishing and resolving the outdated signal without retranslating are planned for 0.4.0. The editor UI and an HTTP server stay in your host; authoring MCP tool definitions ship in `@alfredo-petri/scriptum/mcp` ([reference](reference.md#authoring-mcp-tools)).
+The editor UI and an HTTP server stay in your host; authoring MCP tool definitions ship in `@alfredo-petri/scriptum/mcp` ([reference](reference.md#authoring-mcp-tools)).
+
+## Acknowledge a source change
+
+When a human reviewer decides the existing translation still matches the changed original, call `acknowledgeSource(ctx, { postId, language, expectedRevisionId, sourceRevisionId })` with the translation revision and the current source revision from `listVariants`. This requires `revision.edit` on the translation. A stale pair or a translation that is already current returns `conflict`. The new draft keeps the content and points to the reviewed source. `outdated` clears for that draft; the live translation stays unchanged until review, approval and publication. A later source edit raises the signal again.
+
+Restoring, acknowledging and accepting validate assignments against active terms and current limits. Invalid stored documents return no detailed validation issues to a caller without the required grants.

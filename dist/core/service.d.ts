@@ -1,6 +1,6 @@
 import { type BlocksDefinition } from "./blocks.ts";
 import type { Store } from "./store.ts";
-import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, Limits, OperationView, PolicyPort, ProposalView, ListEventsInput, ListPublishedInput, EventPage, CompareInput, MediaStoragePort, MediaUsage, RestoreInput, RevisionComparison, VariantSummary, MediaView, PublishedLookup, PublishedPage, PublishedView, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
+import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, Limits, OperationView, PolicyPort, ProposalView, ListEventsInput, ListPublishedInput, EventPage, CompareInput, MediaStoragePort, MediaUsage, AcknowledgeInput, RestoreInput, RevisionComparison, VariantSummary, MediaView, PublishedLookup, PublishedPage, PublishedView, CreateTermInput, EditorialTermView, ListTermsInput, LocalizeTermInput, TermView, ClockPort, DueReport, ScheduleInput, UnpublishInput, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
 /**
  * Named points where tests may pause or inject faults. Do not use in production.
  * @deprecated Since 0.3.0; wrap the `Store` port instead. Removed in a later minor release.
@@ -19,7 +19,11 @@ export interface ScriptumOptions {
      * @deprecated Prefer `content`; kept for documents in the host format.
      */
     blocks?: BlockSchema;
-    /** Host media storage; required to register media and to store documents that reference it. */
+    /** MIME patterns for SEO images, default image/*. */
+    seoImageTypes?: readonly string[];
+    /** Scheduling clock; defaults to system time. */
+    clock?: ClockPort;
+    /** Host media storage for registration. */
     media?: MediaStoragePort;
     /** Languages enabled by the host (BCP 47). */
     languages: string[];
@@ -47,6 +51,20 @@ export interface Scriptum {
         revisionId: string;
         state: RevisionState;
     }>>;
+    unpublish(ctx: Context, input: UnpublishInput): Promise<Result<{
+        revisionId: string;
+    }>>;
+    schedulePublication(ctx: Context, input: ScheduleInput): Promise<Result<{
+        scheduleId: string;
+    }>>;
+    cancelSchedule(ctx: Context, input: {
+        scheduleId: string;
+    }): Promise<Result<{
+        scheduleId: string;
+    }>>;
+    runDuePublications(input: {
+        limit: number;
+    }): Promise<Result<DueReport>>;
     publish(ctx: Context, input: PublishInput): Promise<Result<{
         revisionId: string;
     }>>;
@@ -83,7 +101,11 @@ export interface Scriptum {
     }): Promise<Result<VariantSummary[]>>;
     /** Field and block differences between two revisions of the same post and language. */
     compareRevisions(ctx: Context, input: CompareInput): Promise<Result<RevisionComparison>>;
-    /** New draft with the content of an older revision of the same language; approval is not inherited. */
+    /** New draft with the current translation and a new source revision. */
+    acknowledgeSource(ctx: Context, input: AcknowledgeInput): Promise<Result<{
+        revisionId: string;
+        mediaKeys: string[];
+    }>>;
     restoreRevision(ctx: Context, input: RestoreInput): Promise<Result<{
         revisionId: string;
         mediaKeys: string[];
@@ -92,6 +114,31 @@ export interface Scriptum {
     getMediaUsage(ctx: Context, input: {
         key: string;
     }): Promise<Result<MediaUsage>>;
+    /** Creates a category or tag with its first localization. */
+    createTerm(ctx: Context, input: CreateTermInput): Promise<Result<{
+        termId: string;
+    }>>;
+    /** Adds or replaces the name, slug and description of a term in one language. */
+    localizeTerm(ctx: Context, input: LocalizeTermInput): Promise<Result<{
+        termId: string;
+        previousSlug: string | null;
+    }>>;
+    /** Moves a category under another one (or to the root); cycles and trees deeper than `termDepth` are refused. */
+    moveTerm(ctx: Context, input: {
+        termId: string;
+        parentId: string | null;
+    }): Promise<Result<{
+        termId: string;
+    }>>;
+    /** Stops new assignments; revisions and publications that use the term keep it. Nothing is deleted. */
+    archiveTerm(ctx: Context, input: {
+        termId: string;
+    }): Promise<Result<{
+        termId: string;
+        archived: boolean;
+    }>>;
+    /** Localized terms of a language: every term (`editorial`) or only those used by publications (`public`). */
+    listTerms(ctx: Context, input: ListTermsInput): Promise<Result<(TermView | EditorialTermView)[]>>;
     /** Registers a key from the host storage so documents can reference it. */
     registerMedia(ctx: Context, input: {
         key: string;

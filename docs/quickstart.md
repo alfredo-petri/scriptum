@@ -12,7 +12,7 @@ Node 26 LTS, pnpm 11 and PostgreSQL 16, 17 or 18. The host supplies authenticati
 mkdir my-cms && cd my-cms
 pnpm init
 pnpm pkg set type=module
-pnpm add github:alfredo-petri/scriptum#v0.3.0 pg@^8.23.1 zod@^4
+pnpm add github:alfredo-petri/scriptum#v0.4.0 pg@^8.23.1 zod@^4
 ```
 
 The tag ships compiled JavaScript, type declarations and SQL migrations, so installation runs no build scripts. Pin a tag; never depend on a branch.
@@ -26,7 +26,7 @@ import pg from "pg"
 import { migrate } from "@alfredo-petri/scriptum/postgres"
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })
-console.log(await migrate(pool)) // { applied: ["0001_editorial_core.sql", "0002_editorial_content.sql"] } the first time, then { applied: [] }
+console.log(await migrate(pool)) // { applied: ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql"] } the first time, then { applied: [] }
 await pool.end()
 ```
 
@@ -51,11 +51,15 @@ const content = defineBlocks({
 })
 // Allow an explicit list, so actions added by future releases stay denied until you review them.
 const allowed = new Set<PolicyAction>([
+  "taxonomy.manage", "publication.schedule",
   "post.create", "revision.read", "revision.edit", "revision.submit", "revision.approve", "publication.publish",
   "publication.read", "source.read", "translation.request", "translation.complete", "proposal.read", "proposal.decide",
 ])
 const policy: PolicyPort = { authorize: ({ action }) => allowed.has(action) }
-const scriptum = createScriptum({ store: createPostgresStore({ pool }), policy, content, languages: ["en", "pt-BR"] })
+// A controllable clock for this example only. Omit clock in production to use system time.
+let instant = Date.now()
+const clock = { now: () => new Date(instant) }
+const scriptum = createScriptum({ clock, store: createPostgresStore({ pool }), policy, content, languages: ["en", "pt-BR"] })
 
 function ok<T>(result: Result<T>): T {
   if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
@@ -65,7 +69,9 @@ const doc = (text: string) => ({ type: "doc", content: [{ type: "paragraph", con
 const editor: Context = { organizationId: "acme", actor: { id: "ana", kind: "human" } }
 const worker: Context = { organizationId: "acme", actor: { id: "translator", kind: "agent" }, delegationId: "ana-translator" }
 
-// 1. Write the English original.
+// 1. Create a tag, localize it and write the English original.
+const { termId } = ok(await scriptum.createTerm(editor, { kind: "tag", language: "en", name: "Queues", slug: "queues" }))
+ok(await scriptum.localizeTerm(editor, { termId, language: "pt-BR", name: "Filas", slug: "filas" }))
 const { postId, revisionId: source } = ok(await scriptum.createPost(editor, {
   language: "en", title: "Queues", slug: "queues", excerpt: "Why queues matter", metadata: {}, document: doc("Queues decouple work."),
 }))
@@ -82,29 +88,34 @@ console.log("same operation:", ok(await scriptum.requestTranslation(editor, requ
 const job = ok(await scriptum.getTranslationJob(worker, { operationId }))
 const { proposalId, state } = ok(await scriptum.completeTranslation(worker, {
   operationId,
-  result: { title: "Filas", slug: "filas", excerpt: "Por que filas importam", metadata: {}, document: doc(`(pt-BR) ${job.source.title}`) },
+  result: { terms: { categories: [], tags: [termId] }, title: "Filas", slug: "filas", excerpt: "Por que filas importam", metadata: {}, document: doc(`(pt-BR) ${job.source.title}`) },
   usage: { inputTokens: 40, outputTokens: 45, costMicros: 120, durationMs: 800 },
 }))
 console.log("proposal:", state)
 
-// 4. A human accepts (draft only), reviews, approves and publishes the translation.
+// 4. A human accepts (draft only), reviews, approves and schedules the translation.
 const { revisionId } = ok(await scriptum.acceptProposal(editor, { proposalId }))
 const ref = { postId, language: "pt-BR", revisionId }
 ok(await scriptum.submitForReview(editor, ref))
 ok(await scriptum.approve(editor, ref))
-ok(await scriptum.publish(editor, { ...ref, expectedPublishedRevisionId: null }))
+ok(await scriptum.schedulePublication(editor, {
+  ...ref, expectedPublishedRevisionId: null, publishAt: new Date(instant + 60_000).toISOString(),
+}))
+instant += 60_000
+const run = ok(await scriptum.runDuePublications({ limit: 10 }))
 
 const page = ok(await scriptum.getPublished(editor, { slug: "filas", language: "pt-BR" }))
+console.log("scheduled:", run.executed, "term:", page.taxonomy[0].slug)
 console.log("published:", page.title, page.revisionId === revisionId)
 
 // 5. Public listing per language, and the events your cache and sitemap jobs consume.
-const listed = ok(await scriptum.listPublished(editor, { language: "pt-BR" }))
+const listed = ok(await scriptum.listPublished(editor, { language: "pt-BR", tag: termId }))
 const events = ok(await scriptum.listEvents({ organizationId: "acme", after: null }))
 console.log("listed:", listed.items.length, "published events:", events.events.filter(event => event.type === "publication.published").length)
 await pool.end()
 ```
 
-Expected output: `same operation: true`, `proposal: pending`, `published: Filas true` and `listed: 1 published events: 1`. The English original stays an unpublished draft: readers never get a fallback language.
+Expected output: `same operation: true`, `proposal: pending`, `scheduled: 1 term: filas`, `published: Filas true` and `listed: 1 published events: 1`. The English original stays an unpublished draft: readers never get a fallback language.
 
 ## Next steps
 

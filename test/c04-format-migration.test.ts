@@ -147,9 +147,12 @@ it("C04: a 0.2.1 database with data upgrades in place, refusing orphans first, a
   expect(await db.fresh("SELECT to_regclass('scriptum_media') IS NULL AS absent")).toEqual([{ absent: true }])
 
   await db.fresh("DELETE FROM scriptum_publication_history WHERE slug = 'ghost'")
-  expect(await migrate(db.pool())).toEqual({ applied: ["0002_editorial_content.sql"] })
+  expect(await migrate(db.pool())).toEqual({ applied: ["0002_editorial_content.sql", "0003_taxonomy_schedules.sql"] })
   expect(await db.fresh(`SELECT to_char(first_published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS first FROM scriptum_publications`))
     .toEqual([{ first: "2026-01-01T00:00:00.654321" }])
+  const migrated = await db.fresh<{ id: string }>("SELECT id FROM scriptum_events")
+  expect(new Set(migrated.map(row => row.id)).size).toBe(5)
+  for (const row of migrated) expect(row.id).toMatch(/^[\da-f-]{36}$/)
   expect(await db.fresh("SELECT organization_id, string_agg(position::text, ',' ORDER BY sequence) AS positions FROM scriptum_events GROUP BY 1 ORDER BY 1"))
     .toEqual([{ organization_id: a, positions: "1,2,3" }, { organization_id: b, positions: "1,2" }])
   expect(await db.fresh("SELECT document_format, seo FROM scriptum_revisions WHERE id = $1", [r1])).toEqual([{ document_format: "host", seo: {} }])

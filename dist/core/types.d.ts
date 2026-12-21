@@ -36,7 +36,7 @@ export type Result<T> = {
 export type RevisionState = "draft" | "review" | "approved" | "published";
 export type ProposalState = "pending" | "accepted" | "rejected" | "stale";
 export type OperationStatus = "requested" | "completed";
-export type PolicyAction = "post.create" | "revision.read" | "revision.edit" | "revision.submit" | "revision.approve" | "publication.publish" | "publication.read" | "source.read" | "translation.request" | "translation.complete" | "proposal.read" | "proposal.decide" | "media.register" | "media.read";
+export type PolicyAction = "post.create" | "revision.read" | "revision.edit" | "revision.submit" | "revision.approve" | "publication.unpublish" | "publication.schedule" | "publication.publish" | "publication.read" | "source.read" | "translation.request" | "translation.complete" | "proposal.read" | "proposal.decide" | "media.register" | "media.read" | "taxonomy.manage" | "taxonomy.read";
 /** Language sent to the policy for organization-wide resources such as media; never an enabled language. */
 export declare const ANY_LANGUAGE = "*";
 export type Principal = {
@@ -114,6 +114,13 @@ export interface Limits {
     seoDescription: number;
     canonicalPath: number;
     mediaPerRevision: number;
+    /** Maximum scheduling horizon in days. */
+    scheduleDays: number;
+    /** Categories and tags per revision. */
+    termCategories: number;
+    termTags: number;
+    /** May lower the absolute ceiling of three levels. */
+    termDepth: number;
     /** Rows and cells per row of a `table` capability node. */
     tableRows: number;
     tableColumns: number;
@@ -141,6 +148,13 @@ export interface Content {
     document: JsonValue;
     /** Optional on input (defaults to `{ noindex: false }`); always present on reads. */
     seo?: SeoInput;
+    /** Term IDs assigned to this revision, in order. Optional on input (none); always present on reads. */
+    terms?: TermAssignment;
+}
+export type TermKind = "category" | "tag";
+export interface TermAssignment {
+    categories: string[];
+    tags: string[];
 }
 export interface CreatePostInput extends Content {
     language: string;
@@ -156,6 +170,17 @@ export interface RevisionRef {
     language: string;
     revisionId: string;
 }
+export interface ClockPort {
+    now(): Date;
+}
+export type UnpublishInput = Omit<PublishInput, "revisionId" | "expectedPublishedRevisionId"> & {
+    expectedPublishedRevisionId: string;
+};
+export interface ScheduleInput extends PublishInput {
+    publishAt: string;
+}
+export type DueOutcome = "executed" | "failed" | "skipped" | "unavailable";
+export type DueReport = Record<DueOutcome, number>;
 export interface PublishInput extends RevisionRef {
     /** Currently published revision in this language, or null when nothing is published. */
     expectedPublishedRevisionId: string | null;
@@ -279,9 +304,21 @@ export interface PublishedView extends Content {
     mediaKeys: string[];
     /** Other languages of the same post with a publication the actor may read. */
     alternates: PublishedAlternate[];
+    terms: TermAssignment;
+    /** Assigned terms localized in this language (categories first, then tags); terms without a localization are left out. */
+    taxonomy: {
+        termId: string;
+        kind: TermKind;
+        name: string;
+        slug: string;
+    }[];
 }
 export interface ListPublishedInput {
     language: string;
+    /** Only publications whose revision has this category (exact term, not its descendants). */
+    category?: string;
+    /** Only publications whose revision has this tag. */
+    tag?: string;
     /** Opaque cursor from a previous page, or omitted for the first page. */
     cursor?: string | null;
     limit?: number;
@@ -362,9 +399,9 @@ export interface CompareInput {
 export interface RevisionComparison {
     fromRevisionId: string;
     toRevisionId: string;
-    /** Changed fields in a fixed order: title, slug, excerpt, metadata, seo. */
+    /** Changed fields in a fixed order: title, slug, excerpt, metadata, seo, terms. */
     fields: {
-        field: "title" | "slug" | "excerpt" | "metadata" | "seo";
+        field: "title" | "slug" | "excerpt" | "metadata" | "seo" | "terms";
         from: JsonValue;
         to: JsonValue;
     }[];
@@ -385,6 +422,12 @@ export interface RevisionComparison {
         block: JsonValue;
     })[];
 }
+export interface AcknowledgeInput {
+    postId: string;
+    language: string;
+    expectedRevisionId: string;
+    sourceRevisionId: string;
+}
 export interface RestoreInput {
     postId: string;
     language: string;
@@ -399,4 +442,37 @@ export interface VariantSummary {
     state: RevisionState;
     publishedRevisionId: string | null;
     translation: VariantView["translation"];
+}
+export interface CreateTermInput {
+    kind: TermKind;
+    /** Categories only; the tree is at most `termDepth` levels deep. */
+    parentId?: string | null;
+    language: string;
+    name: string;
+    slug: string;
+    description?: string;
+}
+export interface LocalizeTermInput {
+    termId: string;
+    language: string;
+    name: string;
+    slug: string;
+    description?: string;
+}
+export interface TermView {
+    termId: string;
+    kind: TermKind;
+    name: string;
+    slug: string;
+    parentId: string | null;
+}
+export interface EditorialTermView extends TermView {
+    description: string;
+    archived: boolean;
+}
+export interface ListTermsInput {
+    language: string;
+    kind?: TermKind;
+    /** `editorial` (default) lists every localized term under `taxonomy.read`; `public` only terms used by publications, under `publication.read`. */
+    scope?: "editorial" | "public";
 }

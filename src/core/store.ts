@@ -7,8 +7,11 @@ import type {
   ProposalState,
   MediaInfo,
   MediaUsage,
+  PublishInput,
   RevisionState,
   Seo,
+  TermAssignment,
+  TermKind,
   TranslationUsage,
 } from "./types.ts"
 
@@ -27,6 +30,26 @@ export interface RevisionRecord extends Content {
   documentFormat: DocumentFormat
   seo: Seo
   restoredFromRevisionId: string | null
+  /** Stored with the revision (`insertRevision`) and immutable like the rest of its content. */
+  terms: TermAssignment
+}
+
+export interface TermRecord {
+  id: string
+  kind: TermKind
+  parentId: string | null
+  archived: boolean
+}
+
+export interface TermLocalizationRecord {
+  termId: string
+  kind: TermKind
+  language: string
+  name: string
+  slug: string
+  description: string
+  parentId: string | null
+  archived: boolean
 }
 
 export interface MediaRecord extends MediaInfo {
@@ -81,10 +104,19 @@ export interface ProposalRecord {
   agentVersion: string
   executorId: string
   state: ProposalState
+  mediaKeys: string[] | null
   result: Content
   usage: TranslationUsage
   decidedBy: string | null
   acceptedRevisionId: string | null
+}
+
+export interface ScheduleRecord extends PublishInput {
+  id: string
+  organizationId: string
+  actorId: string
+  publishAt: Date
+  state: "scheduled" | "executed" | "cancelled" | "failed"
 }
 
 export interface PublicationRecord {
@@ -131,6 +163,11 @@ export interface StoreTransaction {
     actorId: string
   }): Promise<void>
 
+  removePublication(org: string, publication: PublicationRecord, actorId: string): Promise<void>
+  listDue(now: Date, limit: number): Promise<ScheduleRecord[]>
+  getSchedule(org: string, id: string, lock: "read" | "update" | "skip"): Promise<ScheduleRecord | null>
+  insertSchedule(row: ScheduleRecord): Promise<boolean>
+  finishSchedule(org: string, id: string, state: Exclude<ScheduleRecord["state"], "scheduled">, failureCode: string | null): Promise<void>
   getPublication(organizationId: string, postId: string, language: string): Promise<PublicationRecord | null>
   findPublicationBySlug(organizationId: string, language: string, slug: string): Promise<PublicationRecord | null>
   /** Returns false when the slug is already published by another post in the same language. */
@@ -166,11 +203,30 @@ export interface StoreTransaction {
   getMediaUsage(organizationId: string, key: string): Promise<Omit<MediaUsage, "key">>
 
   listPostPublications(organizationId: string, postId: string): Promise<PublicationRecord[]>
+  /** Serializes taxonomy changes of an organization (tree shape and slugs) until commit. */
+  lockTaxonomy(organizationId: string): Promise<void>
+  insertTerm(organizationId: string, term: TermRecord & { createdBy: string }): Promise<void>
+  getTerms(organizationId: string, termIds: string[]): Promise<TermRecord[]>
+  /** IDs from the term up to its root, the term first. */
+  termAncestors(organizationId: string, termId: string): Promise<string[]>
+  /** Levels below the term (0 for a leaf). */
+  termHeight(organizationId: string, termId: string): Promise<number>
+  setTermParent(organizationId: string, termId: string, parentId: string | null): Promise<void>
+  archiveTerm(organizationId: string, termId: string): Promise<boolean>
+  /**
+   * Inserts or replaces the localization. Returns null when the slug is taken in the organization, kind and
+   * language, otherwise the previous slug (null when the localization is new).
+   */
+  setTermLocalization(organizationId: string, localization: Omit<TermLocalizationRecord, "parentId" | "archived">): Promise<{ previousSlug: string | null } | null>
+  getTermLocalizations(organizationId: string, termIds: string[], language: string): Promise<TermLocalizationRecord[]>
+  /** Localized terms of the language; with `publishedOnly`, include publishing post IDs for per-post policy filtering. */
+  listTermLocalizations(organizationId: string, language: string, kind: TermKind | null, publishedOnly: boolean): Promise<(TermLocalizationRecord & { postIds: string[] })[]>
+
   /**
    * Publications in a language, newest first by first publication, after an exclusive keyset position.
    * `listingKey` is the exact first-publication instant (ISO 8601, microseconds) to build the next position.
    */
-  listPublications(organizationId: string, language: string, after: { firstPublishedAt: string; postId: string } | null, limit: number): Promise<(PublicationRecord & { listingKey: string })[]>
+  listPublications(organizationId: string, language: string, after: { firstPublishedAt: string; postId: string } | null, limit: number, filters?: Partial<Record<TermKind, string | undefined>>): Promise<(PublicationRecord & { listingKey: string })[]>
 }
 
 export interface Store {

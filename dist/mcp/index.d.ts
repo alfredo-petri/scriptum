@@ -30,6 +30,6 @@ export interface AuthoringToolsOptions {
 }
 /**
  * Definitions of the authoring tools over the editorial commands. Host-only calls (`listEvents`,
- * `advancePolicyVersion`, `migrate`) are not tools: they have no user context.
+ * `runDuePublications`, `advancePolicyVersion`, `migrate`) are not tools: they have no user context.
  */
 export declare function createAuthoringTools(scriptum: Scriptum, options: AuthoringToolsOptions): AuthoringTool[];

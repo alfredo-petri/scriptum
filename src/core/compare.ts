@@ -2,7 +2,7 @@ import type { JsonValue, RevisionComparison } from "./types.ts"
 import type { RevisionRecord } from "./store.ts"
 import { canonical } from "./validation.ts"
 
-const FIELDS = ["title", "slug", "excerpt", "metadata", "seo"] as const
+const FIELDS = ["title", "slug", "excerpt", "metadata", "seo", "terms"] as const
 
 /** Top-level blocks: `content` of a Tiptap document, `blocks` of a host document, or the whole document. */
 export function topLevel(document: JsonValue): JsonValue[] {
@@ -79,8 +79,8 @@ function solve(a: Int32Array, aLo: number, aHi: number, b: Int32Array, bLo: numb
 export function compareRevisions(from: RevisionRecord, to: RevisionRecord): RevisionComparison {
   const fields: RevisionComparison["fields"] = []
   for (const field of FIELDS) {
-    const before = (field === "seo" ? stripUndefined(from.seo) : from[field]) as JsonValue
-    const after = (field === "seo" ? stripUndefined(to.seo) : to[field]) as JsonValue
+    const before = (field === "seo" || field === "terms" ? stripUndefined(from[field]) : from[field]) as JsonValue
+    const after = (field === "seo" || field === "terms" ? stripUndefined(to[field]) : to[field]) as JsonValue
     if (canonical(before) !== canonical(after)) fields.push({ field, from: before, to: after })
   }
   const a = topLevel(from.document)
