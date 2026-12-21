@@ -1,6 +1,6 @@
 # Content: documents, blocks, media and SEO
 
-How Scriptum stores the body of a revision in v0.3.0: Tiptap JSON validated by blocks you register, media referenced by key, and search metadata per language. Commands are in the [reference](reference.md#commands).
+How Scriptum stores the body of a revision in v0.4.0: Tiptap JSON validated by blocks you register, media referenced by key, and search metadata per language. Commands are in the [reference](reference.md#commands).
 
 ## Document format
 
@@ -125,8 +125,8 @@ Each revision has an optional `seo` object, translated and reviewed with the con
 | Field | Rule |
 | --- | --- |
 | `title`, `description` | Up to 300 and 1,000 characters. |
-| `canonicalPath` | Site path starting with a single `/`; never an absolute or protocol-relative URL. |
+| `canonicalPath` | Site path starting with a single `/`, without control characters; never an absolute or protocol-relative URL. |
 | `noindex` | Boolean, `false` by default. |
-| `imageMediaKey` | Registered image key for social previews. |
+| `imageMediaKey` | Registered key for social previews; `seoImageTypes` defaults to `["image/*"]`. MIME matches ignore case; new registrations use lowercase. |
 
 `getPublished` returns `seo` and `alternates` — the other languages of the same post that have a publication you may read, with their slugs — to build `hreflang` links. There is never a fallback to drafts or to another language.

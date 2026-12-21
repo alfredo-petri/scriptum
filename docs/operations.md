@@ -19,11 +19,30 @@ Node 26 LTS, PostgreSQL 16, 17 and 18 (CI runs 16 and 18), `pg` 8.23 or later 8.
 
 Run it as a deploy step, then start the application. v0.2.0 starts from an empty database: v0.1.0 had no tables.
 
+### Upgrading to 0.4.0
+
+From 0.3.0, back up and apply `0003_taxonomy_schedules.sql` before deploying the new code. It adds taxonomy, immutable revision links, schedules, a history action (existing rows default to `publish`) and nullable proposal media keys. No writer shutdown is required for 0.3.0, though PostgreSQL may briefly block writes during DDL. Finish rolling out before enabling new features: old clients do not preserve assignments in new drafts. From **0.2.x stop all writers first** as below, apply both pending migrations with the 0.4.0 migrator, then start only upgraded writers. Review permissions before enabling traffic.
+
+Use a trusted cron or worker to [run due publications](publishing.md#scheduling-and-withdrawal) regularly. Keep clocks synchronized. Alert on `unavailable`, repeated failures and the age of the oldest due schedule. If a batch fills, continue in bounded batches; back off on outages.
+
+### Event counter contention
+
+Writers for one organization serialize from the first event until commit. Track p95 and p99 of command `durationMs` and outcomes in host telemetry. During spikes, sample waiting sessions and their blockers:
+
+```sql
+SELECT pid, wait_event, pg_blocking_pids(pid) AS blockers, now() - query_start AS elapsed
+FROM pg_stat_activity
+WHERE datname = current_database() AND wait_event_type = 'Lock'
+  AND query ILIKE '%scriptum_event_positions%';
+```
+
+Inspect blocker transaction age, shorten long transactions and stagger bursts of writes for busy organizations. Never reset the counter to clear contention.
+
 ### Upgrading to 0.3.0
 
 `0002_editorial_content.sql` adds the document format, SEO and restore columns, media tables, the publication listing order and per-organization event positions, and the publication history → post foreign key. It numbers existing events per organization in sequence order and fills `first_published_at` from the publication history. It refuses, without changes, a database whose publication history has rows without a post (only possible through manual SQL): fix or delete those rows and migrate again.
 
-**Deploy order.** After this migration every event needs a delivery position, which only 0.3.0 assigns. A 0.2.x instance that writes after the migration commits fails with a `NOT NULL` violation on `position` and its write is rolled back. Upgrade with writes stopped:
+**Deploy order.** After this migration every event needs a delivery position, which 0.3.0 and later assign. A 0.2.x instance that writes after the migration commits fails with a `NOT NULL` violation on `position` and its write is rolled back. Upgrade with writes stopped:
 
 1. Stop 0.2.x writers (or enter maintenance mode); reads can continue.
 2. Back up, then run `migrate(pool)` from the 0.3.0 tag.
