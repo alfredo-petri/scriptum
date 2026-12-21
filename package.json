@@ -1,12 +1,48 @@
 {
   "name": "@alfredo-petri/scriptum",
   "version": "0.1.0",
+  "description": "Headless multilingual editorial core with translation proposals, PostgreSQL adapter and documentation MCP",
   "private": true,
   "license": "MIT",
+  "type": "module",
   "packageManager": "pnpm@11.8.0",
-  "engines": { "node": ">=26" },
+  "engines": {
+    "node": ">=26"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./postgres": {
+      "types": "./dist/postgres/index.d.ts",
+      "default": "./dist/postgres/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "migrations"
+  ],
   "scripts": {
-    "docs:mcp": "node ../morphic/tools/docs-mcp/server.ts .",
-    "test": "DOCS_ROOT=\"$PWD\" pnpm --dir ../morphic test"
+    "build": "tsc -p tsconfig.build.json",
+    "type-check": "tsc --noEmit",
+    "test": "vitest run",
+    "docs:mcp": "node \"${MORPHIC_DIR:-../morphic}/tools/docs-mcp/server.ts\" .",
+    "test:docs": "DOCS_ROOT=\"$PWD\" pnpm --dir \"${MORPHIC_DIR:-../morphic}\" test"
+  },
+  "dependencies": {
+    "drizzle-orm": "0.45.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@changesets/cli": "3.2.0",
+    "@types/node": "26.6.12",
+    "@types/pg": "8.23.1",
+    "pg": "8.23.1",
+    "typescript": "6.0.3",
+    "vitest": "4.1.12"
+  },
+  "peerDependencies": {
+    "pg": "^8.23.1"
   }
 }
