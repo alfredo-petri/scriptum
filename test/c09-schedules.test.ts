@@ -108,3 +108,23 @@ it("C09: a rolled-back event leaves this schedule retryable and does not roll ba
   expect(await b.states()).toEqual([{ state: "executed", failure_code: null }])
   expect(unwrap(await a.one.runDuePublications({ limit: 2 })).executed).toBe(1)
 })
+
+it("C09: an instant outside the window is invalid_input before the policy or the post is consulted", async () => {
+  const { one, ctx, args, org } = await fixture()
+  const outsider = { ...ctx, actor: { ...ctx.actor, id: `outsider-${randomUUID()}` } }
+  const before = world.policy.requests.length
+  for (const publishAt of [new Date(now - 1).toISOString(), new Date(now + 366 * 86_400_000).toISOString()]) {
+    for (const [who, input] of [[outsider, args], [ctx, { ...args, postId: randomUUID() }]] as const) {
+      expect(await one.schedulePublication(who, { ...input, publishAt })).toMatchObject({ error: { code: "invalid_input" } })
+    }
+  }
+  expect(world.policy.requests.length).toBe(before)
+  expect(await world.db.fresh("SELECT 1 FROM scriptum_schedules WHERE organization_id=$1", [org.id])).toEqual([])
+})
+
+it("C09: the window is checked again inside the transaction with the clock at lock time", async () => {
+  const { one, ctx, args, states } = await fixture()
+  world.hooks["policy.locked"] = () => { delete world.hooks["policy.locked"]; now += 2000 }
+  expect(await one.schedulePublication(ctx, args)).toMatchObject({ error: { code: "invalid_input" } })
+  expect(await states()).toEqual([])
+})

@@ -85,3 +85,15 @@ it("P15: redelivery uses the original proposal keys after the registry changes",
   const replay = unwrap(await createScriptum(options).completeTranslation(org.executor, input))
   expect(replay).toMatchObject({ created: false, mediaKeys: ["a"] })
 })
+
+it("P09: a policy outage while deciding on invalid stored content is unavailable and retryable", async () => {
+  const { ctx, postId, revisionId, proposal, options } = await setup()
+  const { proposalId } = await proposal()
+  const strict = createScriptum({ ...options, blocks })
+  world.policy.failure = new Error("authority down")
+  try {
+    for (const result of [await strict.restoreRevision(ctx, { postId, language: "en", revisionId, expectedRevisionId: revisionId }), await strict.acceptProposal(ctx, { proposalId })]) {
+      expect(result).toMatchObject({ ok: false, error: { code: "unavailable", retryable: true } })
+    }
+  } finally { world.policy.failure = undefined }
+})
