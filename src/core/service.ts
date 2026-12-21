@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import type { z } from "zod"
-import type { OperationRecord, ProposalRecord, Store, StoreTransaction } from "./store.ts"
+import type { OperationRecord, ProposalRecord, PublicationRecord, Store, StoreTransaction } from "./store.ts"
 import type {
   AuthorizationRequest,
   BlockSchema,
@@ -102,6 +102,7 @@ interface Meter {
 }
 
 const RETRY = Symbol("retry")
+const MOVED = Symbol("moved")
 
 export function createScriptum(options: ScriptumOptions): Scriptum {
   const { store, policy, blocks, telemetry } = options
@@ -629,15 +630,8 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       const lookup = parse(input.published, raw)
       undelegated(ctx)
       const org = ctx.organizationId
-      const check: Check = {
-        principal: actor(ctx), action: "publication.read", language: lookup.language,
-        ...("postId" in lookup ? { postId: lookup.postId } : {}),
-      }
-      return authorized(ctx, meter, [check], async tx => {
-        const publication = "postId" in lookup
-          ? await tx.getPublication(org, lookup.postId, lookup.language)
-          : await tx.findPublicationBySlug(org, lookup.language, lookup.slug)
-        if (!publication) return fail("not_found", "Nothing is published for this lookup")
+      const notFound = () => fail("not_found", "Nothing is published for this lookup")
+      const view = async (tx: StoreTransaction, publication: PublicationRecord): Promise<PublishedView> => {
         const revision = (await tx.getRevision(org, publication.revisionId))!
         return {
           postId: publication.postId,
@@ -646,7 +640,29 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           publishedAt: publication.publishedAt,
           ...contentOf(revision),
         }
-      })
+      }
+      const check = (postId: string): Check => ({ principal: actor(ctx), action: "publication.read", language: lookup.language, postId })
+      if ("postId" in lookup) {
+        return authorized(ctx, meter, [check(lookup.postId)], async tx =>
+          view(tx, (await tx.getPublication(org, lookup.postId, lookup.language)) ?? notFound()))
+      }
+      // Resolve the slug, ask the policy about that post, then confirm the slug still points to it.
+      for (let attempt = 1; attempt <= POLICY_ATTEMPTS; attempt++) {
+        const found = (await read(tx => tx.findPublicationBySlug(org, lookup.language, lookup.slug))) ?? notFound()
+        let outcome: PublishedView | typeof MOVED
+        try {
+          outcome = await authorized(ctx, meter, [check(found.postId)], async tx => {
+            const publication = await tx.findPublicationBySlug(org, lookup.language, lookup.slug)
+            return publication?.postId === found.postId ? view(tx, publication) : MOVED
+          })
+        } catch (error) {
+          // A slug is guessable: an unreadable post behaves like an unknown slug.
+          if (error instanceof Failure && error.error.code === "access_denied") return notFound()
+          throw error
+        }
+        if (outcome !== MOVED) return outcome
+      }
+      return fail("unavailable", "The slug changed during the request; retry")
     }),
 
     advancePolicyVersion: organizationId => store.transaction(tx => tx.advancePolicyVersion(organizationId)),

@@ -59,6 +59,8 @@ Every command takes `(context, input)` and resolves to a `Result`. Inputs are va
 
 Errors never echo content or identifiers from other organizations. Programming errors (for example a broken store) are thrown, not returned.
 
+Inside one organization, identifiers are not secret: an existing post, proposal or operation that the actor may not use returns `access_denied`, and an unknown one returns `not_found`. Slugs are guessable, so `getPublished` by slug returns `not_found` when the policy refuses the post behind it.
+
 ## Access policy
 
 ```ts
@@ -68,7 +70,7 @@ const policy: PolicyPort = {
 }
 ```
 
-`principal` is `{ type: "actor", id, kind }`, `{ type: "executor", id }` or `{ type: "delegation", id, delegatorId, executorId }`. Actions: `post.create`, `revision.read`, `revision.edit`, `revision.submit`, `revision.approve`, `publication.publish`, `publication.read`, `source.read`, `translation.request`, `translation.complete`, `proposal.read`, `proposal.decide`. Each command asks for every action it needs, per language — for example `acceptProposal` needs `proposal.decide` and `revision.edit` on the target and `source.read` on the source. Throwing returns `unavailable` without effect.
+`principal` is `{ type: "actor", id, kind }`, `{ type: "executor", id }` or `{ type: "delegation", id, delegatorId, executorId }`. Actions: `post.create`, `revision.read`, `revision.edit`, `revision.submit`, `revision.approve`, `publication.publish`, `publication.read`, `source.read`, `translation.request`, `translation.complete`, `proposal.read`, `proposal.decide`. Each command asks for every action it needs, per language — for example `acceptProposal` needs `proposal.decide` and `revision.edit` on the target and `source.read` on the source. Throwing returns `unavailable` without effect. `postId` is set whenever the post is known; for `getPublished` by slug, Scriptum resolves the slug first and asks about that post, then checks that the slug still points to it.
 
 ## Revocation
 
