@@ -362,3 +362,40 @@ export interface MediaView extends MediaInfo {
   key: string
   created: boolean
 }
+
+export interface CompareInput {
+  postId: string
+  language: string
+  fromRevisionId: string
+  toRevisionId: string
+}
+
+export interface RevisionComparison {
+  fromRevisionId: string
+  toRevisionId: string
+  /** Changed fields in a fixed order: title, slug, excerpt, metadata, seo. */
+  fields: { field: "title" | "slug" | "excerpt" | "metadata" | "seo"; from: JsonValue; to: JsonValue }[]
+  /** Top-level blocks aligned by a longest common subsequence; changed blocks carry their content. */
+  blocks: (
+    | { change: "unchanged"; fromIndex: number; toIndex: number }
+    | { change: "removed"; fromIndex: number; toIndex: null; block: JsonValue }
+    | { change: "added"; fromIndex: null; toIndex: number; block: JsonValue }
+  )[]
+}
+
+export interface RestoreInput {
+  postId: string
+  language: string
+  /** Older revision of the same post and language whose content becomes a new draft. */
+  revisionId: string
+  /** Current revision in this language, as read by the caller. */
+  expectedRevisionId: string
+}
+
+export interface VariantSummary {
+  language: string
+  revisionId: string
+  state: RevisionState
+  publishedRevisionId: string | null
+  translation: VariantView["translation"]
+}

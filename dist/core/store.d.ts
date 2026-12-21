@@ -92,6 +92,8 @@ export interface StoreTransaction {
     /** Exclusive (`update`) or shared lock on the post row; false when absent. */
     lockPost(organizationId: string, postId: string, mode: "update" | "share"): Promise<boolean>;
     getVariant(organizationId: string, postId: string, language: string): Promise<VariantRecord | null>;
+    /** Every language of a post, ordered by language. */
+    listVariants(organizationId: string, postId: string): Promise<VariantRecord[]>;
     getRevision(organizationId: string, revisionId: string): Promise<RevisionRecord | null>;
     insertRevision(organizationId: string, revision: RevisionRecord): Promise<void>;
     setCurrentRevision(organizationId: string, postId: string, language: string, revisionId: string): Promise<void>;

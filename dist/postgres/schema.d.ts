@@ -400,7 +400,7 @@ export declare const revisions: import("drizzle-orm/pg-core").PgTableWithColumns
             tableName: "scriptum_revisions";
             dataType: "string";
             columnType: "PgText";
-            data: "tiptap@1" | "host";
+            data: "host" | "tiptap@1";
             driverParam: string;
             notNull: true;
             hasDefault: true;
@@ -2346,7 +2346,7 @@ export declare const tables: {
                 tableName: "scriptum_revisions";
                 dataType: "string";
                 columnType: "PgText";
-                data: "tiptap@1" | "host";
+                data: "host" | "tiptap@1";
                 driverParam: string;
                 notNull: true;
                 hasDefault: true;

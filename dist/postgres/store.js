@@ -114,6 +114,17 @@ function transactionPrimitives(tx) {
                 .where(and(eq(variants.organizationId, organizationId), eq(variants.postId, postId), eq(variants.language, language)));
             return row ? { postId, language, ...row } : null;
         },
+        async listVariants(organizationId, postId) {
+            const rows = await tx.select({
+                language: variants.language,
+                currentRevisionId: variants.currentRevisionId,
+                publishedRevisionId: publications.revisionId,
+            }).from(variants)
+                .leftJoin(publications, and(eq(publications.organizationId, variants.organizationId), eq(publications.postId, variants.postId), eq(publications.language, variants.language)))
+                .where(and(eq(variants.organizationId, organizationId), eq(variants.postId, postId)))
+                .orderBy(asc(variants.language));
+            return rows.map(row => ({ postId, ...row }));
+        },
         async getRevision(organizationId, revisionId) {
             const [row] = await tx.select().from(revisions)
                 .where(and(eq(revisions.organizationId, organizationId), eq(revisions.id, revisionId)));

@@ -141,6 +141,21 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
         postId: z.ZodUUID;
         language: z.ZodString;
     }, z.core.$strict>;
+    postRef: z.ZodObject<{
+        postId: z.ZodUUID;
+    }, z.core.$strict>;
+    compare: z.ZodObject<{
+        postId: z.ZodUUID;
+        language: z.ZodString;
+        fromRevisionId: z.ZodUUID;
+        toRevisionId: z.ZodUUID;
+    }, z.core.$strict>;
+    restore: z.ZodObject<{
+        postId: z.ZodUUID;
+        language: z.ZodString;
+        revisionId: z.ZodUUID;
+        expectedRevisionId: z.ZodUUID;
+    }, z.core.$strict>;
     published: z.ZodUnion<readonly [z.ZodObject<{
         postId: z.ZodUUID;
         language: z.ZodString;

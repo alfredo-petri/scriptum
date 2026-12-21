@@ -64,7 +64,7 @@ it("C03: comparing two revisions is deterministic, by field and by top-level blo
   expect(diff.blocks.map(block => [block.change, block.fromIndex, block.toIndex])).toEqual([
     ["unchanged", 0, 0], ["removed", 1, null], ["added", null, 1], ["unchanged", 2, 2],
   ])
-  expect(diff.blocks[1]!.block).toEqual(codeBlock("ts", "a()"))
+  expect(diff.blocks[1]).toMatchObject({ change: "removed", block: codeBlock("ts", "a()") })
   expect(unwrap(await two.compareRevisions(org.editor, input))).toEqual(diff)
 
   const other = unwrap(await one.createPost(org.editor, { language: "en", ...fields("Other", "other", v1) }))
@@ -98,7 +98,7 @@ it("C03: restoring creates a new draft from an older revision, without approval,
 
   const other = organization(world)
   expect(code(await one.restoreRevision(other.editor, { postId, language: "en", revisionId: e1, expectedRevisionId: e3 }))).toBe("not_found")
-  expect(code(await one.restoreRevision(org.editor, { postId, language: "pt-BR", revisionId: e1, expectedRevisionId: null }))).toBe("not_found")
+  expect(code(await one.restoreRevision(org.editor, { postId, language: "pt-BR", revisionId: e1, expectedRevisionId: e3 }))).toBe("not_found")
   expect(code(await one.restoreRevision(org.executor, { postId, language: "en", revisionId: e1, expectedRevisionId: e3 }))).toBe("access_denied")
 })
 

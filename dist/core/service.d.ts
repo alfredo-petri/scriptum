@@ -1,6 +1,6 @@
 import { type BlocksDefinition } from "./blocks.ts";
 import type { Store } from "./store.ts";
-import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, Limits, OperationView, PolicyPort, ProposalView, ListEventsInput, ListPublishedInput, EventPage, MediaStoragePort, MediaUsage, MediaView, PublishedLookup, PublishedPage, PublishedView, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
+import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, Limits, OperationView, PolicyPort, ProposalView, ListEventsInput, ListPublishedInput, EventPage, CompareInput, MediaStoragePort, MediaUsage, RestoreInput, RevisionComparison, VariantSummary, MediaView, PublishedLookup, PublishedPage, PublishedView, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
 /** Named points where tests may pause or inject faults. Do not use in production. */
 export type Checkpoint = "authorized" | "policy.locked" | "operation.before-insert" | "proposal.inserted";
 export interface ScriptumOptions {
@@ -69,6 +69,16 @@ export interface Scriptum {
     getPublished(ctx: Context, input: PublishedLookup): Promise<Result<PublishedView>>;
     /** Lists publications in one language, newest first publication first, with a stable cursor. */
     listPublished(ctx: Context, input: ListPublishedInput): Promise<Result<PublishedPage>>;
+    /** Every language of a post the actor may read, with state, publication and translation origin. */
+    listVariants(ctx: Context, input: {
+        postId: string;
+    }): Promise<Result<VariantSummary[]>>;
+    /** Field and block differences between two revisions of the same post and language. */
+    compareRevisions(ctx: Context, input: CompareInput): Promise<Result<RevisionComparison>>;
+    /** New draft with the content of an older revision of the same language; approval is not inherited. */
+    restoreRevision(ctx: Context, input: RestoreInput): Promise<Result<{
+        revisionId: string;
+    }>>;
     /** Revisions and publications that reference a media key, limited to languages the actor may read. */
     getMediaUsage(ctx: Context, input: {
         key: string;

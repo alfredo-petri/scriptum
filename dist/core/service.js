@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { compareRevisions } from "./compare.js";
 import { checkDefinition, checkDocument, DOCUMENT_FORMAT } from "./blocks.js";
 import { ANY_LANGUAGE } from "./types.js";
 import { defaultLimits, digest, id, schemas, validateDocument, zodIssues } from "./validation.js";
@@ -201,6 +202,18 @@ export function createScriptum(options) {
         return fail("unavailable", "Access policy changed during the request; retry");
     }
     const read = (work) => store.transaction(work);
+    /** Origin of a translated revision and whether its source moved on (D02: a signal only). */
+    async function translationOf(tx, org, revision) {
+        if (!revision.translatedFromLanguage || !revision.translatedFromRevisionId)
+            return null;
+        const currentSource = await currentRevisionId(tx, org, revision.postId, revision.translatedFromLanguage);
+        return {
+            sourceLanguage: revision.translatedFromLanguage,
+            sourceRevisionId: revision.translatedFromRevisionId,
+            currentSourceRevisionId: currentSource,
+            outdated: currentSource !== revision.translatedFromRevisionId,
+        };
+    }
     /** Per-item policy decisions for reads that filter instead of failing (alternates, listings). */
     async function decide(ctx, checks) {
         if (checks.length === 0)
@@ -623,16 +636,7 @@ export function createScriptum(options) {
             return authorized(ctx, meter, [check], async (tx) => {
                 const variant = (await tx.getVariant(org, data.postId, data.language)) ?? fail("not_found", "Variant not found");
                 const revision = (await tx.getRevision(org, variant.currentRevisionId));
-                let translation = null;
-                if (revision.translatedFromLanguage && revision.translatedFromRevisionId) {
-                    const currentSource = await currentRevisionId(tx, org, data.postId, revision.translatedFromLanguage);
-                    translation = {
-                        sourceLanguage: revision.translatedFromLanguage,
-                        sourceRevisionId: revision.translatedFromRevisionId,
-                        currentSourceRevisionId: currentSource,
-                        outdated: currentSource !== revision.translatedFromRevisionId,
-                    };
-                }
+                const translation = await translationOf(tx, org, revision);
                 return {
                     postId: data.postId,
                     language: data.language,
@@ -642,6 +646,81 @@ export function createScriptum(options) {
                     publishedRevisionId: variant.publishedRevisionId,
                     translation,
                 };
+            });
+        }),
+        listVariants: (ctx, raw) => command("listVariants", ctx, async (meter) => {
+            const { postId } = parse(input.postRef, raw);
+            undelegated(ctx);
+            const org = ctx.organizationId;
+            meter.policyAttempts = 1;
+            const variants = await read(async (tx) => {
+                if (!(await tx.lockPost(org, postId, "share")))
+                    fail("not_found", "Post not found");
+                return Promise.all((await tx.listVariants(org, postId)).map(async (variant) => {
+                    const revision = (await tx.getRevision(org, variant.currentRevisionId));
+                    return {
+                        language: variant.language,
+                        revisionId: revision.id,
+                        state: revision.state,
+                        publishedRevisionId: variant.publishedRevisionId,
+                        translation: await translationOf(tx, org, revision),
+                    };
+                }));
+            });
+            const allowed = await decide(ctx, variants.map(variant => ({
+                principal: actor(ctx), action: "revision.read", language: variant.language, postId,
+            })));
+            return variants.filter((_, index) => allowed[index]);
+        }),
+        compareRevisions: (ctx, raw) => command("compareRevisions", ctx, async (meter) => {
+            const data = parse(input.compare, raw);
+            undelegated(ctx);
+            const org = ctx.organizationId;
+            const check = { principal: actor(ctx), action: "revision.read", language: data.language, postId: data.postId };
+            return authorized(ctx, meter, [check], async (tx) => {
+                const load = async (revisionId) => {
+                    const revision = await tx.getRevision(org, revisionId);
+                    return revision && revision.postId === data.postId && revision.language === data.language
+                        ? revision
+                        : fail("not_found", "Revision not found in this post and language");
+                };
+                return compareRevisions(await load(data.fromRevisionId), await load(data.toRevisionId));
+            });
+        }),
+        restoreRevision: (ctx, raw) => command("restoreRevision", ctx, async (meter) => {
+            const data = parse(input.restore, raw);
+            human(ctx);
+            const org = ctx.organizationId;
+            // Revision content is immutable, so it can be read and validated before the write transaction.
+            const source = await read(tx => tx.getRevision(org, data.revisionId));
+            if (!source || source.postId !== data.postId || source.language !== data.language) {
+                return fail("not_found", "Revision not found in this post and language");
+            }
+            const restored = contentOf(source);
+            const checked = await validContent(restored);
+            const check = { principal: actor(ctx), action: "revision.edit", language: data.language, postId: data.postId };
+            return authorized(ctx, meter, [check], async (tx) => {
+                await lockPost(tx, org, data.postId, "update");
+                if ((await currentRevisionId(tx, org, data.postId, data.language)) !== data.expectedRevisionId) {
+                    fail("conflict", "The revision changed since it was read; compare and resubmit");
+                }
+                const revisionId = randomUUID();
+                await tx.insertRevision(org, {
+                    id: revisionId, postId: data.postId, language: data.language, state: "draft",
+                    parentRevisionId: data.expectedRevisionId, authorId: ctx.actor.id, ...restored,
+                    translatedFromLanguage: source.translatedFromLanguage, translatedFromRevisionId: source.translatedFromRevisionId,
+                    proposalId: null, documentFormat: checked.format, restoredFromRevisionId: source.id,
+                });
+                await attachMedia(tx, org, revisionId, checked);
+                await tx.setCurrentRevision(org, data.postId, data.language, revisionId);
+                await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
+                const staled = await staleDependents(tx, org, data.postId, data.language);
+                await tx.insertEvent(org, {
+                    type: "revision.saved", postId: data.postId,
+                    data: { revisionId, language: data.language, restoredFromRevisionId: source.id },
+                });
+                await staledEvents(tx, org, data.postId, data.language, staled);
+                return { revisionId };
             });
         }),
         getPublished: (ctx, raw) => command("getPublished", ctx, async (meter) => {

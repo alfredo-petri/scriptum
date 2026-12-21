@@ -116,6 +116,9 @@ export function schemas(limits, languages) {
         proposalRef: z.object({ proposalId: id }).strict(),
         operationRef: z.object({ operationId: id }).strict(),
         variantRef: z.object({ postId: id, language }).strict(),
+        postRef: z.object({ postId: id }).strict(),
+        compare: z.object({ postId: id, language, fromRevisionId: id, toRevisionId: id }).strict(),
+        restore: z.object({ postId: id, language, revisionId: id, expectedRevisionId: id }).strict(),
         published: z.union([
             z.object({ postId: id, language }).strict(),
             z.object({ slug: z.string().min(1).max(limits.slug), language }).strict(),
