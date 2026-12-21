@@ -172,6 +172,50 @@ it("P20: item telemetry policyAttempts counts real policy retries", async () => 
   expect(itemEvents(world.telemetry)[0]).toMatchObject({ outcome: "ok", policyAttempts: 2 })
 })
 
+it("P20: failed access_denied item telemetry keeps the terminal code distinct from internal_error", async () => {
+  const a = await dueFixture({ offset: 1000, title: "Alpha", slug: "alpha" })
+  await world.policy.revoke(a.org.id, a.principal, ["publication.publish"], ["en"])
+  now += 2000
+  world.telemetry.length = 0
+  const report = unwrap(await world.instances[0]!.runDuePublications({ limit: 1 }))
+  expect(report).toEqual({ executed: 0, failed: 1, skipped: 0, unavailable: 0 })
+  expect(await a.states()).toEqual([{ state: "failed", failure_code: "access_denied" }])
+  const item = itemEvents(world.telemetry)[0]
+  expect(item).toMatchObject({ command: "runDuePublications.item", outcome: "access_denied", policyAttempts: 1 })
+  expect(invocationEvents(world.telemetry)).toEqual([expect.objectContaining({ outcome: "ok" })])
+})
+
+it("P20: failed conflict item telemetry keeps the terminal code distinct from internal_error", async () => {
+  const a = await dueFixture({ offset: 1000, title: "Alpha", slug: "alpha" })
+  unwrap(await a.one.saveDraft(a.ctx, {
+    postId: a.postId, language: "en", expectedRevisionId: a.revisionId, ...content("Changed", "changed"),
+  }))
+  now += 2000
+  world.telemetry.length = 0
+  const report = unwrap(await world.instances[0]!.runDuePublications({ limit: 1 }))
+  expect(report).toEqual({ executed: 0, failed: 1, skipped: 0, unavailable: 0 })
+  expect(await a.states()).toEqual([{ state: "failed", failure_code: "conflict" }])
+  const item = itemEvents(world.telemetry)[0]
+  expect(item).toMatchObject({ command: "runDuePublications.item", outcome: "conflict", policyAttempts: 1 })
+  expect(invocationEvents(world.telemetry)).toEqual([expect.objectContaining({ outcome: "ok" })])
+})
+
+it("P20: skipped item telemetry is ok and advances past a concurrently cancelled schedule", async () => {
+  const a = await dueFixture({ offset: 1000, title: "Alpha", slug: "alpha" })
+  now += 2000
+  world.telemetry.length = 0
+  world.hooks["authorized"] = async () => {
+    delete world.hooks["authorized"]
+    await world.db.fresh("UPDATE scriptum_schedules SET state='cancelled' WHERE organization_id=$1 AND id=$2", [a.org.id, a.scheduleId])
+  }
+  const report = unwrap(await world.instances[0]!.runDuePublications({ limit: 1 }))
+  expect(report).toEqual({ executed: 0, failed: 0, skipped: 1, unavailable: 0 })
+  expect(await a.states()).toEqual([{ state: "cancelled", failure_code: null }])
+  const item = itemEvents(world.telemetry)[0]
+  expect(item).toMatchObject({ command: "runDuePublications.item", outcome: "ok", policyAttempts: 1 })
+  expect(invocationEvents(world.telemetry)).toEqual([expect.objectContaining({ outcome: "ok" })])
+})
+
 it("P20: invalid input emits one invocation event and never lists", async () => {
   let listed = 0
   const events: TelemetryEvent[] = []
