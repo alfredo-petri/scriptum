@@ -7,10 +7,34 @@ export type Pause = "authorized" | "policy.locked" | "operation.before-insert" |
  * Wraps a store so tests can stop at named points without a hook in the public API.
  * `authorized` fires when the write transaction starts to lock the policy version, after the policy decided.
  */
-export function pausingStore(store: Store, pause: (name: Pause) => void | Promise<void>): Store {
+export function pausingStore(
+  store: Store,
+  pause: (name: Pause) => void | Promise<void>,
+  onLockAfterEvent: (method: string) => void = () => {},
+): Store {
   return {
-    transaction: work => store.transaction(tx => work(wrap(tx, pause))),
+    transaction: work => store.transaction(tx => work(watch(wrap(tx, pause), onLockAfterEvent))),
   }
+}
+
+/** Methods that never lock or write rows. Anything else after the first event breaks the lock rule. */
+const lockFree = (method: string, args: unknown[]) =>
+  method === "insertEvent" || method.startsWith("list") || method.startsWith("find") || method === "readPolicyVersion"
+  || (method.startsWith("get") && !((method === "getOperation" || method === "getProposal") && args[2] === true))
+
+/** Reports calls that may take locks after the transaction appended its first event (spec 003, lock rule). */
+function watch(tx: StoreTransaction, report: (method: string) => void): StoreTransaction {
+  let evented = false
+  const watched = {} as Record<string, unknown>
+  for (const [method, fn] of Object.entries(tx) as [string, (...args: unknown[]) => Promise<unknown>][]) {
+    watched[method] = async (...args: unknown[]) => {
+      if (evented && !lockFree(method, args)) report(method)
+      const result = await fn(...args)
+      if (method === "insertEvent") evented = true
+      return result
+    }
+  }
+  return watched as unknown as StoreTransaction
 }
 
 function wrap(tx: StoreTransaction, pause: (name: Pause) => void | Promise<void>): StoreTransaction {

@@ -6,11 +6,15 @@ import type { TestProject } from "vitest/node"
 declare module "vitest" {
   export interface ProvidedContext {
     adminUrl: string
+    /** Container running the test server, for tools that must match its version (pg_dump); empty if unknown. */
+    postgresContainer: string
   }
 }
 
+export const dockerContext = () => process.env.SCRIPTUM_DOCKER_CONTEXT ?? "rootless"
+
 const docker = (...args: string[]) =>
-  execFileSync("docker", ["--context", process.env.SCRIPTUM_DOCKER_CONTEXT ?? "rootless", ...args], {
+  execFileSync("docker", ["--context", dockerContext(), ...args], {
     encoding: "utf8",
   }).trim()
 
@@ -37,6 +41,7 @@ export default async function setup(project: TestProject) {
   if (external) {
     await waitForServer(external)
     project.provide("adminUrl", external)
+    project.provide("postgresContainer", process.env.SCRIPTUM_TEST_POSTGRES_CONTAINER ?? "")
     return
   }
   const password = randomBytes(18).toString("hex")
@@ -53,6 +58,7 @@ export default async function setup(project: TestProject) {
     const url = `postgres://postgres:${password}@127.0.0.1:${port}/postgres`
     await waitForServer(url)
     project.provide("adminUrl", url)
+    project.provide("postgresContainer", id)
   } catch (error) {
     docker("rm", "--force", id)
     throw error

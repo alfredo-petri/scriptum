@@ -50,6 +50,8 @@ export interface World {
   instances: Scriptum[]
   hooks: Partial<Record<Pause, (instance: number) => void | Promise<void>>>
   telemetry: TelemetryEvent[]
+  /** Store calls that could take locks after a transaction appended its first event. */
+  lockViolations: string[]
   close(): Promise<void>
 }
 
@@ -66,11 +68,12 @@ export async function createWorld(instanceCount = 2, extra: WorldOptions = {}): 
   }
   const hooks: World["hooks"] = {}
   const telemetry: TelemetryEvent[] = []
+  const lockViolations: string[] = []
   const instances: Scriptum[] = []
   const policy = new HostPolicy(organizationId => instances[0]!.advancePolicyVersion(organizationId))
   for (let index = 0; index < instanceCount; index++) {
     instances.push(createScriptum({
-      store: pausingStore(createPostgresStore({ pool: db.pool() }), name => hooks[name]?.(index)),
+      store: pausingStore(createPostgresStore({ pool: db.pool() }), name => hooks[name]?.(index), method => { lockViolations.push(method) }),
       policy,
       blocks,
       languages: ["en", "pt-BR", "es"],
@@ -78,7 +81,7 @@ export async function createWorld(instanceCount = 2, extra: WorldOptions = {}): 
       ...extra,
     }))
   }
-  return { db, policy, instances, hooks, telemetry, close: () => db.drop() }
+  return { db, policy, instances, hooks, telemetry, lockViolations, close: () => db.drop() }
 }
 
 export interface Organization {
