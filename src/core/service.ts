@@ -154,6 +154,11 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
     }
   }
 
+  /** Delegated executors only read their translation job (spec 002, rules 1 and 5). */
+  function undelegated(ctx: Context) {
+    if (ctx.delegationId !== undefined) fail("access_denied", "A delegated executor may only read its translation job")
+  }
+
   function executor(ctx: Context, delegatorId: string, checks: Omit<Check, "principal">[]): Check[] {
     if (ctx.actor.kind !== "agent" || ctx.delegationId === undefined) fail("access_denied", "A delegated executor is required")
     const principals: Principal[] = [
@@ -584,6 +589,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
 
     getProposal: (ctx, raw) => command("getProposal", ctx, async meter => {
       const { proposalId } = parse(input.proposalRef, raw)
+      undelegated(ctx)
       const known = await findProposal(ctx, proposalId)
       const check: Check = { principal: actor(ctx), action: "proposal.read", language: known.targetLanguage, postId: known.postId }
       return authorized(ctx, meter, [check], async tx => proposalView((await tx.getProposal(ctx.organizationId, proposalId, false))!))
@@ -591,6 +597,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
 
     getVariant: (ctx, raw) => command("getVariant", ctx, async meter => {
       const data = parse(input.variantRef, raw)
+      undelegated(ctx)
       const org = ctx.organizationId
       const check: Check = { principal: actor(ctx), action: "revision.read", language: data.language, postId: data.postId }
       return authorized(ctx, meter, [check], async tx => {
@@ -620,6 +627,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
 
     getPublished: (ctx, raw) => command("getPublished", ctx, async meter => {
       const lookup = parse(input.published, raw)
+      undelegated(ctx)
       const org = ctx.organizationId
       const check: Check = {
         principal: actor(ctx), action: "publication.read", language: lookup.language,
