@@ -308,3 +308,118 @@ Histórico das opções avaliadas; as escolhas estão em [decisões aprovadas](#
 | Q21 | SEO | (a) campo `seo` tipado no conteúdo, traduzido junto; (b) manter em `metadata` livre | (a) amplia `Content` | Não | (a) |
 | Q22 | Versões | (a) `0.2.1`, `0.3.0` (S2a), `0.4.0` (S2b); (b) S2 inteira em `0.3.0` | (b) PR muito grande | Não | (a) |
 | Q23 | Limites e ações de política propostos (inclusive o sentinela `*`) | Aprovar os padrões e nomes acima ou ajustar | Mudar depois quebra políticas e dados | Não | Aprovar como estão |
+
+## Adendo P20 — contrato proposto para `runDuePublications` na `0.4.1` (não implementado)
+
+**Situação:** proposta de contrato para governança dupla; aguarda liberação explícita antes de qualquer código. Cobre **exclusivamente** o item 1 da [issue #6](https://github.com/alfredo-petri/scriptum/issues/6) e não altera as decisões aprovadas desta spec nem os contratos das specs 004/005; as duas apenas dependem desta patch e adotam o mesmo padrão de lotes limitados, rotação justa e telemetria por item. Sem migração, sem tabela nova, sem dependência nova e sem mudar `DueOutcome`, `DueReport` ou a chamada antiga. O texto abaixo é a fonte única proposta para a revisão; a implementação só começa depois da aprovação.
+
+### Compatibilidade estrita do legado
+
+- `runDuePublications(input: { limit: number }): Promise<Result<DueReport>>`, `DueOutcome` (`executed | failed | skipped | unavailable`) e `DueReport` (`Record<DueOutcome, number>`) permanecem **inalterados** em tipo, forma, validação (`limit` inteiro de 1 a `limits.pageSize`), seleção e ordem atuais (`listDue`, `publish_at, id`) e efeitos. Não há overload novo nem campo novo em `DueReport`.
+- Cada item continua em uma transação própria, com a mesma ordem de travas (`política` → `post` → `agendamento` com `FOR UPDATE SKIP LOCKED`), o mesmo `schedule.failed` para `access_denied`/`conflict`, e o mesmo comportamento de cancelamento concorrente e reentrega.
+- A única mudança observável no legado é a correção do P20: telemetria por item (abaixo) e contenção de exceção inesperada por item. Uma exceção inesperada em um item já era contida antes (o `catch` antigo somava qualquer erro em `unavailable`); agora continua sem abortar o lote, é registrada em telemetria como `internal_error` e, para preservar a forma e a contagem documentada antiga, o `DueReport` legado continua somando-a em `unavailable`. O relatório detalhado a conta separadamente em `internal_error`.
+- Falha ao listar segue a H06b: `invalid_input` e falha transitória mantêm o `Result` de erro (`unavailable`, `retryable: true`) e não processam itens; erro inesperado ao listar registra telemetria `internal_error` e é relançado ao chamador. Antes o relançamento não emitia telemetria.
+
+### Novo método explícito, sem overload
+
+Para não alterar o tipo existente de `runDuePublications` nem quebrar implementações de `Scriptum`, a rotação e o relatório detalhado ficam em uma capacidade nova:
+
+```ts
+export type DueItemResult = DueOutcome | "internal_error"
+
+export interface DueDetailedInput {
+  limit: number
+  /** Opcional e explícito: `cursor: null` inicia um ciclo; passe de volta o cursor devolvido. */
+  rotation?: { cursor: string | null }
+}
+
+export interface DueItemReport {
+  result: DueItemResult
+  durationMs: number
+  policyAttempts: number
+  /** Só quando `result === "failed"`; o código já ficou no agendamento e no evento. */
+  failureCode?: "access_denied" | "conflict"
+}
+
+export interface DueDetailedReport extends DueReport {
+  /** Separado de `unavailable`; não conta em `unavailable`. */
+  internal_error: number
+  /** Igual a `items.length`, no máximo `limit`. */
+  examined: number
+  /** Na ordem de exame; nunca contém IDs, organização, idioma, slug, título nem conteúdo. */
+  items: DueItemReport[]
+  /** Presente apenas quando `rotation` foi pedido. */
+  rotation?: { cursor: string | null; cycleComplete: boolean }
+}
+
+export interface DueRunner {
+  runDuePublicationsDetailed(input: DueDetailedInput): Promise<Result<DueDetailedReport>>
+}
+```
+
+`createScriptum(options)` passa a retornar `Scriptum & DueRunner` (interseção aditiva; `Scriptum` continua dono da chamada antiga). `DueRunner` é exportado em `src/index.ts`. Assim consumidores antigos, dublês e wrappers tipados como `Scriptum` seguem compilando sem o método novo; quem usa `const scriptum = createScriptum(...)` já o recebe, e quem anota `Scriptum` pode usar `Scriptum & DueRunner`. Sem `rotation`, o método detalhado usa a seleção legada (`listDue`, ordem `publish_at, id`, mesmos `limit` examinados) e funciona em qualquer `Store` atual. Com `rotation`, usa a ordem total e a precisão do banco descritas abaixo; sem suporte do store, falha explicitamente com `invalid_input` antes de examinar qualquer item (como a porta de mídia ausente), sem tocar agendamento nem cursor. O relatório detalhado tem `executed`, `failed`, `skipped`, `unavailable` (só transitória/retentável), `internal_error` (separado), `examined` e `items`; a soma dos cinco contadores é `examined`. O `DueReport` legado continua com quatro chaves e soma `internal_error` em `unavailable`.
+
+### Ordem total, precisão real e cursor de rotação
+
+- **Ordem total:** `(publish_at, organization_id, id)` crescente, entre todas as organizações (a chamada não tem `organizationId`). Incluir `organization_id` garante ordem total mesmo com o mesmo `id` em organizações diferentes, já que a PK de `scriptum_schedules` é `(organization_id, id)` e `id` não é global.
+- **Precisão:** `publish_at` é `timestamptz` com microssegundos no PostgreSQL. O cursor e a paginação **não** passam a posição por `Date` do JavaScript (que perderia microssegundos). O adapter devolve a posição exata do banco como texto canônico UTC `YYYY-MM-DDTHH:MM:SS.ffffffZ` (por exemplo `to_char(... AT TIME ZONE 'UTC', ...)`), e a consulta seguinte compara a tupla no SQL com cast de volta para `timestamptz`, `text` e `uuid`. O relógio injetado (`ClockPort.now()`) continua definindo o corte `publish_at <= now()` com a precisão de `Date` já existente; a precisão de microssegundos vale para ordenar e retomar as linhas vencidas.
+- **Cursor opaco e versionado:** token próprio da biblioteca (`k: "due"`, versão, última posição `(publish_at exato, organizationId, id)`). Malformado, de versão desconhecida, timestamp fora do formato canônico de seis casas, organização vazia/longa ou `id` inválido → `invalid_input` (path `rotation.cursor`), antes de listar ou autorizar qualquer item. Como a chamada cruza organizações, o cursor é posicional e não é vinculado a uma organização; só tem sentido no mesmo banco/implantação e deve ser guardado pelo host por implantação. Ele não entra em telemetria, eventos ou logs.
+- **Limite de examinados:** `limit` continua 1..`limits.pageSize` e conta **itens examinados** (linhas selecionadas para o lote), não tentativas de política nem chamadas de telemetria. O adapter busca `limit + 1` para saber se há mais linhas depois da última examinada, sem examinar a linha extra.
+- **Avanço inclusive em erro:** o próximo cursor é sempre derivado da última linha examinada do lote, independentemente de o item ter terminado `executed`, `failed`, `skipped`, `unavailable` ou `internal_error`. Um item sempre falho deixa de segurar o início do lote: o próximo lote começa depois dele; o ciclo seguinte volta a vê-lo se ainda estiver `scheduled`.
+- **Fim de ciclo:** `hasMore === false` (lote vazio, parcial ou exatamente cheio sem linha seguinte no mesmo instantâneo da consulta) devolve `rotation.cursor: null` e `cycleComplete: true`; o host persiste `null` e a chamada seguinte recomeça do início, revendo inclusive o que falhou. Com `hasMore === true`, devolve o cursor da última examinada e `cycleComplete: false`. `limit` não é ultrapassado e `rotation.cursor` só é `null` no início/fim de ciclo.
+- **Concorrência e retomada entre instâncias:** o serviço não guarda cursor em memória. Qualquer instância, com o mesmo `Store`/banco e o cursor devolvido, retoma do mesmo ponto. Duas instâncias com o mesmo cursor podem examinar a mesma página (o `SKIP LOCKED` e o estado já finalizado impedem publicação/evento duplicados e viram `skipped`), então o host deve serializar a persistência do cursor (único dono ou compare-and-swap) para justiça e economia. Se o host perder o cursor ou uma instância cair antes de persistir, repetir do cursor antigo só reexamina linhas — efeitos continuam idempotentes e nenhum agendamento vencido é pulado. Se a listagem falhar, o host mantém o cursor anterior; nenhum item foi examinado.
+
+### Porta do store (customizados não presumidos)
+
+A rotação precisa de uma primitiva **opcional** nova em `StoreTransaction`; o adapter PostgreSQL a implementa com SQL e a indexação existente, sem migração. `listDue` permanece intocada para legado e detalhado sem rotação:
+
+```ts
+export interface DueCursorPosition {
+  /** Texto canônico UTC do PostgreSQL, seis casas fracionárias. */
+  publishAt: string
+  organizationId: string
+  id: string
+}
+export interface DuePageRow extends ScheduleRecord {
+  /** Mesma posição exata de `publish_at` vinda do banco. */
+  dueKey: string
+}
+export interface DuePage {
+  rows: DuePageRow[]
+  hasMore: boolean
+}
+// StoreTransaction:
+listDuePage?(now: Date, after: DueCursorPosition | null, limit: number): Promise<DuePage>
+```
+
+`Store`/`StoreTransaction` não ganham método obrigatório: quem implementa store próprio continua suportando legado e detalhado sem rotação; só quem pedir `rotation` precisa implementar `listDuePage` (contrato: ordem total acima, texto exato sem arredondar por `Date`, `hasMore` correto com `limit + 1`). Sem `listDuePage`, `runDuePublicationsDetailed` com `rotation` retorna `invalid_input` sem examinar itens. O adapter PostgreSQL é a evidência de contrato; nenhum outro store é presumido.
+
+### Telemetria por item (isolada, sem IDs nem conteúdo)
+
+- **Por item:** um evento por item examinado, `command: "runDuePublications.item"`, com `outcome` do tipo existente: `"ok"` para `executed`, `skipped` e `failed`; `"unavailable"` para falha transitória/retentável; `"internal_error"` para exceção inesperada (distinto de `unavailable`). Campo opcional novo em `TelemetryEvent`: `due?: { result: DueItemResult; failureCode?: "access_denied" | "conflict" }`, presente só nesses eventos; `result` é o resultado específico e `failureCode` só existe em `failed`. Também leva `durationMs` do item, `policyAttempts` (tentativas de decisão de política do item, 1..3; 0 se falhar antes de perguntar), `packageVersion`. Nunca leva IDs de organização, post, agendamento ou ator, idioma, slug, título, conteúdo, chave de mídia, mensagem de erro nem cursor.
+- **Por invocação:** um evento `command: "runDuePublications"` com `outcome` `"ok"` (lote concluído, mesmo com itens falhos), `invalid_input`, `unavailable` ou `internal_error`, `durationMs` total, `policyAttempts: 0` e `packageVersion`; nunca leva `due`, IDs ou conteúdo. Na falha inesperada de listagem ele é emitido e a exceção é relançada (H06b). `runDuePublicationsDetailed` usa os mesmos nomes de comando e campos, sem distinguir modo por ID/cursor.
+- **Isolamento:** cada `telemetry.record` é chamado separadamente, dentro de `try/catch` com rejeição assíncrona contida, como na H06a/P03; falha ou rejeição da telemetria de um item não muda resultado, cursor ou banco e não impede os eventos seguintes nem o lote. A telemetria do item é emitida depois da tentativa (confirmada ou revertida) e antes de seguir para o próximo; ela nunca é fonte de verdade de estado e nenhum evento é emitido para item não examinado.
+
+### Encaixe em patch e pontos de governança
+
+- **Sem migração e sem quebra:** `migrations/` e o esquema Drizzle não mudam; não há novo `ErrorCode`, nova ação de política, novo evento de domínio nem ampliação de `DueOutcome`, `DueReport` ou `TelemetryEvent["outcome"]`. A chamada antiga, o relatório legado, a ordem legada, `Scriptum`, `Store` e stores customizados existentes seguem válidos. `dist/` só entra no commit de implementação, com o Changeset e a nota em inglês.
+- **Ponto de atenção 1 — precedente de patch:** a `0.2.1` foi declarada "sem adições de API" e a Q05 adiou para minor um novo valor de `outcome` porque ampliava tipo público. Aqui há superfície pública nova e aditiva (`DueRunner`, `runDuePublicationsDetailed`, `DueDetailedReport`, `DueItemReport`, `DueCursorPosition`, `DuePageRow`, `DuePage`, campo opcional `due` em `TelemetryEvent` e método opcional `listDuePage` em `StoreTransaction`), ainda que opt-in e sem quebrar tipo existente. As specs 004/005 já tratam a `0.4.1` como patch com o item 1, mas a forma exata precisa de aprovação explícita da governança como adição compatível; se a regra "patch sem adição de API" prevalecer, só a contenção e a telemetria com campos já existentes (sem `due`) caberiam na patch, e rotação, relatório detalhado e o campo `due` iriam para a próxima minor (o que exigiria ajustar 004/005).
+- **Ponto de atenção 2 — volume de telemetria:** `runDuePublications` antes não emitia nenhum evento; passa a emitir um evento de invocação e um por item. É mudança comportamental documentada (painéis e contagem de eventos), não quebra de tipo.
+- **Ponto de atenção 3 — interseção na fábrica:** `createScriptum` muda o tipo de retorno de `Scriptum` para `Scriptum & DueRunner`. É atribuível a `Scriptum` e mantém dublês antigos válidos, mas quem extrai explicitamente o tipo de retorno ou documenta a assinatura do factory verá a interseção; a alternativa de método obrigatório em `Scriptum` quebraria dublês em patch e foi descartada.
+
+### Plano TDD com PostgreSQL real, consumidores e operação
+
+1. **Legado primeiro (vermelho pelo motivo certo):** preservar C09 e fixar `DueReport` com exatamente quatro chaves, ordem e contagens antigas. Com `Store` real e deficiência injetada via porta (sem simular concorrência), um item que lança erro de programação é contido, aparece como `internal_error` na telemetria por item e em `unavailable` no legado; no detalhado, `unavailable: 0` e `internal_error: 1`; o item seguinte do lote roda. Erro transitório (código de conexão/`08*`/`53*`/`57P*` ou `Failure` `unavailable`) e indisponibilidade da política viram `unavailable` retentável, não `internal_error`. `failed` terminal (`access_denied`/`conflict`), `skipped` concorrente e `policyAttempts` 1..3 também são assertados. Falha ao listar: transitória devolve `unavailable`; `TypeError` inesperado registra `internal_error` na invocação e é relançado (H06b). Telemetria que lança/rejeita em um item não altera lote, cursor, banco nem eventos seguintes; varredura serializada dos eventos não encontra IDs, slugs, títulos, conteúdo, chaves ou cursor; `packageVersion` confere com o manifesto e `durationMs >= 0`.
+2. **Precisão e ordem total no PostgreSQL real:** semear `scriptum_schedules` com `publish_at` separados por microssegundos dentro do mesmo milissegundo (valores que `Date` colapsaria) e, numa segunda prova, o mesmo `id` em duas organizações com o mesmo instante; usar o adapter PostgreSQL, conexões independentes e relógio injetado, sem espera real. Com `limit: 1`, percorrer o ciclo inteiro por páginas sucessivas e provar ordem `(publish_at, organization_id, id)`, nenhuma linha pulada ou repetida, `hasMore`/`cycleComplete` corretos, `cursor: null` no início e no fim, e o ciclo seguinte revendo o que ficou `scheduled`.
+3. **Rotação justa e avanço em erro:** item sempre falho (erro inesperado) no início da ordem, `limit: 1`: a primeira chamada termina com `internal_error: 1` e cursor além dele; a segunda publica o item seguinte; ao dar a volta, o falho é revisto. O mesmo com `failed`, `skipped` e `unavailable`; `limit` nunca excede examinados; item que falha não impede os demais nem prende o lote. Cursor malformado/de versão desconhecida/timestamp impreciso/organização ou UUID inválidos → `invalid_input` sem lista, política ou efeito. Store customizado sem `listDuePage` → `invalid_input` explícito na rotação, e legado/detalhado sem rotação continuam funcionando.
+4. **Instâncias e falhas de fronteira:** duas instâncias (pools independentes) retomam o mesmo cursor em sequência; duas com o mesmo cursor em paralelo com barreira continuam sem duplicar publicação/evento (`SKIP LOCKED`/estado), e o cursor devolvido é consistente; repetir um cursor antigo depois de outro runner avançar só produz `skipped`/reconhecimento, sem novo efeito; cancelamento concorrente continua com uma única transição vencedora; `world.lockViolations` vazio; queda entre processar e persistir cursor é coberta repetindo o cursor antigo.
+5. **Consumidores e manual:** `scripts/consumer-check.ts` e o quickstart continuam executando a chamada antiga `{ limit }` e produzindo o mesmo exemplo; MCP de autoria não ganha ferramenta (chamadas do host fora de R9); paridade A07/C06/C12 não muda. Na implementação, atualizar `docs/publishing.md`, `docs/reference.md` (assinaturas, tipos, telemetria, ordem/precisão, `limit`, cursor e suporte de store), `docs/operations.md` (persistência do cursor pelo host, alertas, rollout), `docs/releases.md` e `CHANGELOG` via Changeset; `pnpm type-check`, `pnpm build`, `pnpm test` (PostgreSQL 16 e 18), `pnpm check:dist`, `pnpm check:consumer` e `pnpm test:docs` (100% do manual via MCP).
+6. **Operação:** o host cria o cursor em `null`, chama `runDuePublicationsDetailed({ limit, rotation: { cursor } })`, persiste atomicamente `report.rotation.cursor` (mesmo `null` de fim de ciclo) e, em falha de listagem ou queda, mantém o cursor anterior. Agendar por cron/worker com um único dono ou lease; não iniciar dois jobs com o mesmo cursor sem serialização. Alertar por `runDuePublications.item` com `outcome`/`due.result` `internal_error` e `unavailable`, `runDuePublications` com erro de listagem, e pelos eventos `schedule.failed`/idade do agendamento mais antigo vencido; como a telemetria não tem IDs, a investigação de um item usa `failure_code` e eventos no banco, não a telemetria. Não há backoff nem tentativas persistidas: a rotação garante justiça do lote e o ciclo seguinte revê o que segue `scheduled`; um item com defeito permanente continua sendo tentado uma vez por ciclo e precisa de correção operacional. A atualização `0.4.0 → 0.4.1` não para escritores nem roda `migrate`; rollback para `0.4.0` ignora o cursor guardado pelo host.
+
+### Limitações declaradas
+
+- O cursor é estado do host (sem tabela/migração): perdê-lo ou não serializá-lo pode causar reexame, nunca publicação duplicada; o cursor é posicional e não vinculado a banco/organização.
+- O corte `publish_at <= now()` continua com precisão de milissegundos do `ClockPort`; microssegundos são preservados na ordem e na retomada.
+- Rotação exige `listDuePage` no store; apenas o adapter PostgreSQL o implementa nesta entrega, e stores customizados sem ele recebem erro explícito apenas no modo de rotação.
+- Sem backoff por agendamento, sem contadores de tentativas persistidos, sem novas métricas de conteúdo/IDs; telemetria agregada por item não identifica o agendamento.
+- A aprovação de governança sobre o precedente de adição aditiva de API em patch (Ponto de atenção 1) é pré-requisito para implementar a rotação/relatório detalhado na `0.4.1`.
