@@ -9,6 +9,7 @@
 | Projetar publicações, traduções, agentes ou adapters | [Arquitetura](arquitetura.md) | Domínios e decisões |
 | Alterar a fundação ou o leitor | [Spec 001](../specs/001-foundation.md) | Aceite e sequência |
 | Alterar o núcleo editorial | [Spec 002](../specs/002-editorial-core.md) | Aprovada (D-003): identidade, revisões, propostas, idempotência e aceite |
+| Planejar conteúdo, mídia, taxonomia, agendamento ou leitura pública | [Spec 003](../specs/003-editorial-content.md) | Proposta, aguardando aprovação: endurecimento da 0.2 e S2 |
 | Orientar consumidores | [Manual](../docs/INDEX.md) | Uso e contrato público |
 | Conferir compatibilidade | [Histórico](../CHANGELOG.md) | Versões entregues |
 | Entender o produto | [README](../README.md) | Escopo atual e início rápido |
