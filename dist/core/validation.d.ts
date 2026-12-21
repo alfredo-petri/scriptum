@@ -19,6 +19,10 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
             noindex: z.ZodDefault<z.ZodBoolean>;
             imageMediaKey: z.ZodOptional<z.ZodString>;
         }, z.core.$strict>>;
+        terms: z.ZodDefault<z.ZodObject<{
+            categories: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+            tags: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+        }, z.core.$strict>>;
     }, z.core.$strict>;
     mediaKey: z.ZodString;
     media: z.ZodObject<{
@@ -32,6 +36,8 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
     }, z.core.$strip>;
     listPublished: z.ZodObject<{
         language: z.ZodString;
+        category: z.ZodOptional<z.ZodUUID>;
+        tag: z.ZodOptional<z.ZodUUID>;
         cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
         limit: z.ZodDefault<z.ZodNumber>;
     }, z.core.$strict>;
@@ -53,6 +59,10 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
             noindex: z.ZodDefault<z.ZodBoolean>;
             imageMediaKey: z.ZodOptional<z.ZodString>;
         }, z.core.$strict>>;
+        terms: z.ZodDefault<z.ZodObject<{
+            categories: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+            tags: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+        }, z.core.$strict>>;
         language: z.ZodString;
     }, z.core.$strict>;
     saveDraft: z.ZodObject<{
@@ -67,6 +77,10 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
             canonicalPath: z.ZodOptional<z.ZodString>;
             noindex: z.ZodDefault<z.ZodBoolean>;
             imageMediaKey: z.ZodOptional<z.ZodString>;
+        }, z.core.$strict>>;
+        terms: z.ZodDefault<z.ZodObject<{
+            categories: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+            tags: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
         }, z.core.$strict>>;
         postId: z.ZodUUID;
         language: z.ZodString;
@@ -123,6 +137,10 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
                 noindex: z.ZodDefault<z.ZodBoolean>;
                 imageMediaKey: z.ZodOptional<z.ZodString>;
             }, z.core.$strict>>;
+            terms: z.ZodDefault<z.ZodObject<{
+                categories: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+                tags: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+            }, z.core.$strict>>;
         }, z.core.$strict>;
         usage: z.ZodObject<{
             inputTokens: z.ZodNumber;
@@ -143,6 +161,42 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
     }, z.core.$strict>;
     postRef: z.ZodObject<{
         postId: z.ZodUUID;
+    }, z.core.$strict>;
+    createTerm: z.ZodObject<{
+        kind: z.ZodEnum<{
+            category: "category";
+            tag: "tag";
+        }>;
+        parentId: z.ZodOptional<z.ZodNullable<z.ZodUUID>>;
+        language: z.ZodString;
+        name: z.ZodString;
+        slug: z.ZodString;
+        description: z.ZodDefault<z.ZodString>;
+    }, z.core.$strict>;
+    localizeTerm: z.ZodObject<{
+        termId: z.ZodUUID;
+        language: z.ZodString;
+        name: z.ZodString;
+        slug: z.ZodString;
+        description: z.ZodDefault<z.ZodString>;
+    }, z.core.$strict>;
+    termRef: z.ZodObject<{
+        termId: z.ZodUUID;
+    }, z.core.$strict>;
+    moveTerm: z.ZodObject<{
+        termId: z.ZodUUID;
+        parentId: z.ZodNullable<z.ZodUUID>;
+    }, z.core.$strict>;
+    listTerms: z.ZodObject<{
+        language: z.ZodString;
+        kind: z.ZodOptional<z.ZodEnum<{
+            category: "category";
+            tag: "tag";
+        }>>;
+        scope: z.ZodDefault<z.ZodEnum<{
+            editorial: "editorial";
+            public: "public";
+        }>>;
     }, z.core.$strict>;
     compare: z.ZodObject<{
         postId: z.ZodUUID;

@@ -147,7 +147,7 @@ it("C04: a 0.2.1 database with data upgrades in place, refusing orphans first, a
   expect(await db.fresh("SELECT to_regclass('scriptum_media') IS NULL AS absent")).toEqual([{ absent: true }])
 
   await db.fresh("DELETE FROM scriptum_publication_history WHERE slug = 'ghost'")
-  expect(await migrate(db.pool())).toEqual({ applied: ["0002_editorial_content.sql"] })
+  expect(await migrate(db.pool())).toEqual({ applied: ["0002_editorial_content.sql", "0003_taxonomy_schedules.sql"] })
   expect(await db.fresh(`SELECT to_char(first_published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS first FROM scriptum_publications`))
     .toEqual([{ first: "2026-01-01T00:00:00.654321" }])
   expect(await db.fresh("SELECT organization_id, string_agg(position::text, ',' ORDER BY sequence) AS positions FROM scriptum_events GROUP BY 1 ORDER BY 1"))

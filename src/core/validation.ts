@@ -18,6 +18,9 @@ export const defaultLimits: Limits = {
   seoDescription: 1_000,
   canonicalPath: 2_000,
   mediaPerRevision: 200,
+  termCategories: 8,
+  termTags: 32,
+  termDepth: 3,
   tableRows: 200,
   tableColumns: 20,
   pageSize: 100,
@@ -55,6 +58,12 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     metadata: jsonObject.refine(value => bytes(value) <= limits.metadataBytes, "Metadata is too large"),
     document: json.refine(value => bytes(value) <= limits.documentBytes, "Document is too large"),
     seo: seo.default({ noindex: false }),
+    terms: z.object({
+      categories: z.array(id).max(limits.termCategories).default([]),
+      tags: z.array(id).max(limits.termTags).default([]),
+    }).strict()
+      .refine(value => new Set([...value.categories, ...value.tags]).size === value.categories.length + value.tags.length, "Assign each term once")
+      .default({ categories: [], tags: [] }),
   }).strict()
   const positive = z.number().int().positive()
   const agent = z.object({
@@ -77,6 +86,8 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     }),
     listPublished: z.object({
       language,
+      category: id.optional(),
+      tag: id.optional(),
       cursor: cursor.nullable().optional(),
       limit: z.number().int().min(1).max(limits.pageSize).default(20),
     }).strict(),
@@ -126,6 +137,28 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     operationRef: z.object({ operationId: id }).strict(),
     variantRef: z.object({ postId: id, language }).strict(),
     postRef: z.object({ postId: id }).strict(),
+    createTerm: z.object({
+      kind: z.enum(["category", "tag"]),
+      parentId: id.nullable().optional(),
+      language,
+      name: z.string().trim().min(1).max(limits.title),
+      slug: z.string().max(limits.slug).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Use lowercase letters, digits and hyphens"),
+      description: z.string().max(limits.excerpt).default(""),
+    }).strict(),
+    localizeTerm: z.object({
+      termId: id,
+      language,
+      name: z.string().trim().min(1).max(limits.title),
+      slug: z.string().max(limits.slug).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Use lowercase letters, digits and hyphens"),
+      description: z.string().max(limits.excerpt).default(""),
+    }).strict(),
+    termRef: z.object({ termId: id }).strict(),
+    moveTerm: z.object({ termId: id, parentId: id.nullable() }).strict(),
+    listTerms: z.object({
+      language,
+      kind: z.enum(["category", "tag"]).optional(),
+      scope: z.enum(["editorial", "public"]).default("editorial"),
+    }).strict(),
     compare: z.object({ postId: id, language, fromRevisionId: id, toRevisionId: id }).strict(),
     restore: z.object({ postId: id, language, revisionId: id, expectedRevisionId: id }).strict(),
     published: z.union([

@@ -7,7 +7,7 @@ const dialect = new PgDialect()
 /** Renders a Drizzle default the way PostgreSQL prints it back (`'x'::text`, `'{}'::jsonb`, `0`). */
 const render = (value: unknown, type: string) => {
   if (is(value, SQL)) return dialect.sqlToQuery(value).sql
-  if (typeof value === "number") return String(value)
+  if (typeof value === "number" || typeof value === "boolean") return String(value)
   const literal = typeof value === "string" ? value : JSON.stringify(value)
   return `'${literal.replaceAll("'", "''")}'::${type}`
 }

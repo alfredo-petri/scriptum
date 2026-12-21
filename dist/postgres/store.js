@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gt, inArray, lt, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { eventPositions, events, media, operations, policyVersions, posts, proposals, publicationHistory, publications, revisionMedia, revisions, transitions, variants, } from "./schema.js";
+import { eventPositions, events, media, operations, policyVersions, posts, proposals, publicationHistory, publications, revisionMedia, revisionTerms, revisions, termLocalizations, terms, transitions, variants, } from "./schema.js";
 function isUniqueViolation(error, constraint) {
     for (let current = error; current; current = current.cause) {
         const candidate = current;
@@ -9,7 +9,7 @@ function isUniqueViolation(error, constraint) {
     }
     return false;
 }
-const toRevision = (row) => ({
+const toRevision = (row, terms) => ({
     id: row.id,
     postId: row.postId,
     language: row.language,
@@ -27,6 +27,7 @@ const toRevision = (row) => ({
     documentFormat: row.documentFormat,
     seo: { noindex: false, ...row.seo },
     restoredFromRevisionId: row.restoredFromRevisionId,
+    terms,
 });
 const toPublication = (row) => ({
     postId: row.postId,
@@ -43,6 +44,16 @@ const toMedia = (row) => ({
     ...(row.width === null ? {} : { width: row.width }),
     ...(row.height === null ? {} : { height: row.height }),
     createdBy: row.createdBy,
+});
+const toLocalization = (loc, term) => ({
+    termId: loc.termId,
+    kind: loc.kind,
+    language: loc.language,
+    name: loc.name,
+    slug: loc.slug,
+    description: loc.description,
+    parentId: term.parentId,
+    archived: term.archived,
 });
 const toOperation = (row) => ({
     id: row.id,
@@ -128,10 +139,24 @@ function transactionPrimitives(tx) {
         async getRevision(organizationId, revisionId) {
             const [row] = await tx.select().from(revisions)
                 .where(and(eq(revisions.organizationId, organizationId), eq(revisions.id, revisionId)));
-            return row ? toRevision(row) : null;
+            if (!row)
+                return null;
+            const assigned = await tx.select({ termId: revisionTerms.termId, kind: revisionTerms.kind }).from(revisionTerms)
+                .where(and(eq(revisionTerms.organizationId, organizationId), eq(revisionTerms.revisionId, revisionId)))
+                .orderBy(asc(revisionTerms.ordinal));
+            return toRevision(row, {
+                categories: assigned.filter(term => term.kind === "category").map(term => term.termId),
+                tags: assigned.filter(term => term.kind === "tag").map(term => term.termId),
+            });
         },
-        async insertRevision(organizationId, revision) {
+        async insertRevision(organizationId, { terms: assigned, ...revision }) {
             await tx.insert(revisions).values({ organizationId, ...revision });
+            const rows = [
+                ...assigned.categories.map(termId => ({ termId, kind: "category" })),
+                ...assigned.tags.map(termId => ({ termId, kind: "tag" })),
+            ].map((term, ordinal) => ({ organizationId, revisionId: revision.id, ...term, ordinal }));
+            if (rows.length > 0)
+                await tx.insert(revisionTerms).values(rows);
         },
         async setCurrentRevision(organizationId, postId, language, revisionId) {
             await tx.insert(variants).values({ organizationId, postId, language, currentRevisionId: revisionId })
@@ -283,10 +308,88 @@ function transactionPrimitives(tx) {
                 .orderBy(asc(publications.language));
             return rows.map(toPublication);
         },
-        async listPublications(organizationId, language, after, limit) {
+        async lockTaxonomy(organizationId) {
+            await tx.execute(sql `SELECT pg_advisory_xact_lock(hashtextextended(${`scriptum.taxonomy:${organizationId}`}, 0))`);
+        },
+        async insertTerm(organizationId, term) {
+            await tx.insert(terms).values({ organizationId, id: term.id, kind: term.kind, parentId: term.parentId, archived: term.archived, createdBy: term.createdBy });
+        },
+        async getTerms(organizationId, termIds) {
+            if (termIds.length === 0)
+                return [];
+            const rows = await tx.select().from(terms).where(and(eq(terms.organizationId, organizationId), inArray(terms.id, termIds)));
+            return rows.map(row => ({ id: row.id, kind: row.kind, parentId: row.parentId, archived: row.archived }));
+        },
+        async termAncestors(organizationId, termId) {
+            const result = await tx.execute(sql `
+        WITH RECURSIVE chain(id, parent_id, depth) AS (
+          SELECT id, parent_id, 0 FROM scriptum_terms WHERE organization_id = ${organizationId} AND id = ${termId}
+          UNION ALL
+          SELECT t.id, t.parent_id, c.depth + 1 FROM scriptum_terms t JOIN chain c ON t.organization_id = ${organizationId} AND t.id = c.parent_id
+          WHERE c.depth < 64
+        ) SELECT id FROM chain ORDER BY depth`);
+            return result.rows.map(row => row.id);
+        },
+        async termHeight(organizationId, termId) {
+            const result = await tx.execute(sql `
+        WITH RECURSIVE below(id, depth) AS (
+          SELECT id, 0 FROM scriptum_terms WHERE organization_id = ${organizationId} AND id = ${termId}
+          UNION ALL
+          SELECT t.id, b.depth + 1 FROM scriptum_terms t JOIN below b ON t.organization_id = ${organizationId} AND t.parent_id = b.id
+          WHERE b.depth < 64
+        ) SELECT coalesce(max(depth), 0)::int AS height FROM below`);
+            return result.rows[0]?.height ?? 0;
+        },
+        async setTermParent(organizationId, termId, parentId) {
+            await tx.update(terms).set({ parentId }).where(and(eq(terms.organizationId, organizationId), eq(terms.id, termId)));
+        },
+        async archiveTerm(organizationId, termId) {
+            const rows = await tx.update(terms).set({ archived: true })
+                .where(and(eq(terms.organizationId, organizationId), eq(terms.id, termId), eq(terms.archived, false)))
+                .returning({ id: terms.id });
+            return rows.length === 1;
+        },
+        async setTermLocalization(organizationId, localization) {
+            const [before] = await tx.select({ slug: termLocalizations.slug }).from(termLocalizations).where(and(eq(termLocalizations.organizationId, organizationId), eq(termLocalizations.termId, localization.termId), eq(termLocalizations.language, localization.language)));
+            try {
+                await tx.transaction(async (savepoint) => {
+                    await savepoint.insert(termLocalizations).values({ organizationId, ...localization })
+                        .onConflictDoUpdate({
+                        target: [termLocalizations.organizationId, termLocalizations.termId, termLocalizations.language],
+                        set: { name: localization.name, slug: localization.slug, description: localization.description, updatedAt: sql `clock_timestamp()` },
+                    });
+                });
+            }
+            catch (error) {
+                if (isUniqueViolation(error, "scriptum_term_localizations_slug_key"))
+                    return null;
+                throw error;
+            }
+            return { previousSlug: before?.slug ?? null };
+        },
+        async getTermLocalizations(organizationId, termIds, language) {
+            if (termIds.length === 0)
+                return [];
+            const rows = await tx.select({ loc: termLocalizations, term: terms }).from(termLocalizations)
+                .innerJoin(terms, and(eq(terms.organizationId, termLocalizations.organizationId), eq(terms.id, termLocalizations.termId)))
+                .where(and(eq(termLocalizations.organizationId, organizationId), eq(termLocalizations.language, language), inArray(termLocalizations.termId, termIds)));
+            return rows.map(({ loc, term }) => toLocalization(loc, term));
+        },
+        async listTermLocalizations(organizationId, language, kind, publishedOnly) {
+            const used = sql `EXISTS (SELECT 1 FROM scriptum_revision_terms rt JOIN scriptum_publications p
+        ON p.organization_id = rt.organization_id AND p.revision_id = rt.revision_id
+        WHERE rt.organization_id = ${organizationId} AND rt.term_id = ${termLocalizations.termId} AND p.language = ${language})`;
+            const rows = await tx.select({ loc: termLocalizations, term: terms }).from(termLocalizations)
+                .innerJoin(terms, and(eq(terms.organizationId, termLocalizations.organizationId), eq(terms.id, termLocalizations.termId)))
+                .where(and(eq(termLocalizations.organizationId, organizationId), eq(termLocalizations.language, language), kind ? eq(termLocalizations.kind, kind) : undefined, publishedOnly ? used : undefined))
+                .orderBy(asc(termLocalizations.kind), asc(termLocalizations.slug));
+            return rows.map(({ loc, term }) => toLocalization(loc, term));
+        },
+        async listPublications(organizationId, language, after, limit, termIds = []) {
             // Microsecond-exact key: JavaScript dates would truncate it and break the keyset.
             const exact = sql `to_char(${publications.firstPublishedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
-            const rows = await tx.select({ row: publications, key: exact }).from(publications).where(and(eq(publications.organizationId, organizationId), eq(publications.language, language), after ? or(lt(publications.firstPublishedAt, sql `${after.firstPublishedAt}::timestamptz`), and(eq(publications.firstPublishedAt, sql `${after.firstPublishedAt}::timestamptz`), lt(publications.postId, after.postId))) : undefined)).orderBy(desc(publications.firstPublishedAt), desc(publications.postId)).limit(limit);
+            const rows = await tx.select({ row: publications, key: exact }).from(publications).where(and(eq(publications.organizationId, organizationId), eq(publications.language, language), ...termIds.map(termId => sql `EXISTS (SELECT 1 FROM scriptum_revision_terms rt
+          WHERE rt.organization_id = ${publications.organizationId} AND rt.revision_id = ${publications.revisionId} AND rt.term_id = ${termId})`), after ? or(lt(publications.firstPublishedAt, sql `${after.firstPublishedAt}::timestamptz`), and(eq(publications.firstPublishedAt, sql `${after.firstPublishedAt}::timestamptz`), lt(publications.postId, after.postId))) : undefined)).orderBy(desc(publications.firstPublishedAt), desc(publications.postId)).limit(limit);
             return rows.map(({ row, key }) => ({ ...toPublication(row), listingKey: key }));
         },
     };

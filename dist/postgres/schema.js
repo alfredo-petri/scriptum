@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, check, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, primaryKey, smallint, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 /** Mirrors `migrations/`, including constraint names; the parity test compares both against the database. */
 const organizationId = () => text("organization_id").notNull();
 const createdAt = (name) => timestamp(name, { withTimezone: true }).notNull().default(sql `clock_timestamp()`);
@@ -182,6 +182,47 @@ export const revisionMedia = pgTable("scriptum_revision_media", {
     foreignKey({ name: "scriptum_revision_media_organization_id_media_key_fkey", columns: [table.organizationId, table.mediaKey], foreignColumns: [media.organizationId, media.key] }),
     index("scriptum_revision_media_by_key").on(table.organizationId, table.mediaKey),
 ]);
+const termKind = (name) => text(name, { enum: ["category", "tag"] }).notNull();
+export const terms = pgTable("scriptum_terms", {
+    organizationId: organizationId(),
+    id: uuid("id").notNull(),
+    kind: termKind("kind"),
+    parentId: uuid("parent_id"),
+    archived: boolean("archived").notNull().default(false),
+    createdBy: text("created_by").notNull(),
+    createdAt: createdAt("created_at"),
+}, table => [primaryKey({ columns: [table.organizationId, table.id] }),
+    foreignKey({ name: "scriptum_terms_organization_id_parent_id_fkey", columns: [table.organizationId, table.parentId], foreignColumns: [table.organizationId, table.id] }),
+    check("scriptum_terms_kind_check", sql `kind IN ('category', 'tag')`),
+    check("scriptum_terms_parent_check", sql `parent_id IS NULL OR parent_id <> id`),
+]);
+export const termLocalizations = pgTable("scriptum_term_localizations", {
+    organizationId: organizationId(),
+    termId: uuid("term_id").notNull(),
+    kind: termKind("kind"),
+    language: text("language").notNull(),
+    name: text("name").notNull(),
+    slug: text("slug").notNull(),
+    description: text("description").notNull().default(""),
+    updatedAt: createdAt("updated_at"),
+}, table => [primaryKey({ columns: [table.organizationId, table.termId, table.language] }),
+    unique("scriptum_term_localizations_slug_key").on(table.organizationId, table.kind, table.language, table.slug),
+    foreignKey({ name: "scriptum_term_localizations_organization_id_term_id_fkey", columns: [table.organizationId, table.termId], foreignColumns: [terms.organizationId, terms.id] }),
+    check("scriptum_term_localizations_kind_check", sql `kind IN ('category', 'tag')`),
+]);
+export const revisionTerms = pgTable("scriptum_revision_terms", {
+    organizationId: organizationId(),
+    revisionId: uuid("revision_id").notNull(),
+    termId: uuid("term_id").notNull(),
+    kind: termKind("kind"),
+    ordinal: smallint("ordinal").notNull(),
+}, table => [primaryKey({ columns: [table.organizationId, table.revisionId, table.termId] }),
+    foreignKey({ name: "scriptum_revision_terms_organization_id_revision_id_fkey", columns: [table.organizationId, table.revisionId], foreignColumns: [revisions.organizationId, revisions.id] }),
+    foreignKey({ name: "scriptum_revision_terms_organization_id_term_id_fkey", columns: [table.organizationId, table.termId], foreignColumns: [terms.organizationId, terms.id] }),
+    check("scriptum_revision_terms_kind_check", sql `kind IN ('category', 'tag')`),
+    check("scriptum_revision_terms_ordinal_check", sql `ordinal >= 0`),
+    index("scriptum_revision_terms_by_term").on(table.organizationId, table.termId),
+]);
 export const tables = {
     policyVersions,
     posts,
@@ -196,4 +237,7 @@ export const tables = {
     eventPositions,
     media,
     revisionMedia,
+    terms,
+    termLocalizations,
+    revisionTerms,
 };

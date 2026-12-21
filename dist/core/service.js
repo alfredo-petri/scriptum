@@ -49,10 +49,10 @@ function decodeEventCursor(organizationId, cursor) {
         return fail("invalid_input", "The cursor does not belong to this organization's events", [{ path: "after", message: "Invalid cursor" }]);
     return { position: body.p, id: body.e };
 }
-function decodeListingCursor(organizationId, language, cursor) {
+function decodeListingCursor(organizationId, language, filter, cursor) {
     const body = decodeCursor(cursor);
     const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
-    if (body.v !== 1 || body.k !== "published" || body.o !== tenant(organizationId) || body.l !== language
+    if (body.v !== 1 || body.k !== "published" || body.o !== tenant(organizationId) || body.l !== language || body.f !== filter
         || typeof body.t !== "string" || !iso.test(body.t) || typeof body.p !== "string" || !id.safeParse(body.p).success) {
         return fail("invalid_input", "The cursor does not belong to this listing", [{ path: "cursor", message: "Invalid cursor" }]);
     }
@@ -377,7 +377,54 @@ export function createScriptum(options) {
         metadata: record.metadata,
         document: record.document,
         seo: seoOf(record.seo),
+        terms: { categories: [...(record.terms?.categories ?? [])], tags: [...(record.terms?.tags ?? [])] },
     });
+    /** A category can go under `parentId` without a cycle and within `termDepth` levels; tags have no parent. */
+    async function placeable(tx, org, kind, termId, parentId) {
+        const invalid = (message) => fail("invalid_input", message, [{ path: "parentId", message }]);
+        if (kind !== "category")
+            return invalid("Only categories have a parent");
+        const [parent] = await tx.getTerms(org, [parentId]);
+        if (!parent || parent.kind !== "category")
+            return invalid("Parent category not found");
+        const ancestors = await tx.termAncestors(org, parentId);
+        if (termId && ancestors.includes(termId))
+            return invalid("A category cannot be moved under itself or its descendants");
+        const height = termId ? await tx.termHeight(org, termId) : 0;
+        if (ancestors.length + height + 1 > limits.termDepth)
+            return invalid(`Categories are at most ${limits.termDepth} levels deep`);
+    }
+    /** Assigned terms localized in a language, categories first, in assignment order. */
+    async function taxonomyOf(tx, org, assigned, language) {
+        const ids = [...assigned.categories, ...assigned.tags];
+        const localized = new Map((await tx.getTermLocalizations(org, ids, language)).map(term => [term.termId, term]));
+        return ids.flatMap(termId => {
+            const term = localized.get(termId);
+            return term ? [{ termId, kind: term.kind, name: term.name, slug: term.slug }] : [];
+        });
+    }
+    /** Inside the write transaction: assigned terms exist in the organization, are active and have the right kind. */
+    async function verifyTerms(tx, org, assigned) {
+        const wanted = [
+            ...(assigned?.categories ?? []).map((termId, index) => ({ termId, kind: "category", path: `terms.categories.${index}` })),
+            ...(assigned?.tags ?? []).map((termId, index) => ({ termId, kind: "tag", path: `terms.tags.${index}` })),
+        ];
+        if (wanted.length === 0)
+            return;
+        const found = new Map((await tx.getTerms(org, wanted.map(term => term.termId))).map(term => [term.id, term]));
+        const issues = [];
+        for (const { termId, kind, path } of wanted) {
+            const term = found.get(termId);
+            if (!term)
+                issues.push({ path, message: "Term not found" });
+            else if (term.kind !== kind)
+                issues.push({ path, message: `Term is a ${term.kind}` });
+            else if (term.archived)
+                issues.push({ path, message: "Archived terms cannot be assigned" });
+        }
+        if (issues.length > 0)
+            fail("invalid_input", "Terms are not valid", issues);
+    }
     return {
         createPost: (ctx, raw) => command("createPost", ctx, async (meter) => {
             const data = parse(input.createPost, raw);
@@ -387,6 +434,7 @@ export function createScriptum(options) {
             return authorized(ctx, meter, [{ principal: actor(ctx), action: "post.create", language: data.language }], async (tx) => {
                 const postId = randomUUID();
                 const revisionId = randomUUID();
+                await verifyTerms(tx, org, data.terms);
                 await tx.insertPost(org, postId, ctx.actor.id);
                 await tx.insertRevision(org, {
                     id: revisionId, postId, language: data.language, state: "draft", parentRevisionId: null, authorId: ctx.actor.id,
@@ -412,6 +460,7 @@ export function createScriptum(options) {
                     fail("conflict", "The revision changed since it was read; compare and resubmit");
                 }
                 const parent = data.expectedRevisionId ? await tx.getRevision(org, data.expectedRevisionId) : null;
+                await verifyTerms(tx, org, data.terms);
                 const revisionId = randomUUID();
                 await tx.insertRevision(org, {
                     id: revisionId, postId: data.postId, language: data.language, state: "draft",
@@ -546,6 +595,7 @@ export function createScriptum(options) {
                 if (issues.length > 0)
                     fail("invalid_input", "The result exceeds the limits frozen in the request", issues);
                 const mediaKeys = await verifyMedia(tx, org, checked);
+                await verifyTerms(tx, org, data.result.terms);
                 await lockPost(tx, org, operation.postId, "share");
                 const current = (await currentRevisionId(tx, org, operation.postId, operation.sourceLanguage)) === operation.sourceRevisionId
                     && (await currentRevisionId(tx, org, operation.postId, operation.targetLanguage)) === operation.targetBaseRevisionId;
@@ -604,6 +654,7 @@ export function createScriptum(options) {
                     && (await currentRevisionId(tx, org, proposal.postId, proposal.targetLanguage)) === proposal.targetBaseRevisionId;
                 if (!basesCurrent)
                     fail("stale", "The proposal is stale; request a new translation");
+                await verifyTerms(tx, org, proposal.result.terms);
                 const revisionId = randomUUID();
                 await tx.insertRevision(org, {
                     id: revisionId, postId: proposal.postId, language: proposal.targetLanguage, state: "draft",
@@ -732,6 +783,7 @@ export function createScriptum(options) {
                 if ((await currentRevisionId(tx, org, data.postId, data.language)) !== data.expectedRevisionId) {
                     fail("conflict", "The revision changed since it was read; compare and resubmit");
                 }
+                await verifyTerms(tx, org, restored.terms);
                 const revisionId = randomUUID();
                 await tx.insertRevision(org, {
                     id: revisionId, postId: data.postId, language: data.language, state: "draft",
@@ -768,6 +820,7 @@ export function createScriptum(options) {
                     ...contentOf(revision),
                     mediaKeys: await tx.getRevisionMedia(org, revision.id),
                     alternates: others.map(other => ({ language: other.language, slug: other.slug })),
+                    taxonomy: await taxonomyOf(tx, org, revision.terms, publication.language),
                 };
             };
             /** Keeps only alternates whose publication the actor may read; the policy is asked per language. */
@@ -804,10 +857,11 @@ export function createScriptum(options) {
             const data = parse(input.listPublished, raw);
             const org = ctx.organizationId;
             // The cursor is input: it is checked before the delegation, like every other field.
-            const after = data.cursor ? decodeListingCursor(org, data.language, data.cursor) : null;
+            const filter = `${data.category ?? ""}|${data.tag ?? ""}`;
+            const after = data.cursor ? decodeListingCursor(org, data.language, filter, data.cursor) : null;
             undelegated(ctx);
             const rows = await authorized(ctx, meter, [{ principal: actor(ctx), action: "publication.read", language: data.language }], async (tx) => {
-                const page = await tx.listPublications(org, data.language, after, data.limit);
+                const page = await tx.listPublications(org, data.language, after, data.limit, [data.category, data.tag].filter((term) => term !== undefined));
                 return Promise.all(page.map(async (publication) => ({ publication, revision: (await tx.getRevision(org, publication.revisionId)) })));
             });
             // Post-level policy, as for getPublished: refused posts are left out of the page.
@@ -827,9 +881,95 @@ export function createScriptum(options) {
             }));
             const last = rows.at(-1)?.publication;
             const cursor = rows.length === data.limit && last
-                ? encodeCursor({ v: 1, k: "published", o: tenant(org), l: data.language, t: last.listingKey, p: last.postId })
+                ? encodeCursor({ v: 1, k: "published", o: tenant(org), l: data.language, f: filter, t: last.listingKey, p: last.postId })
                 : null;
             return { items, cursor };
+        }),
+        createTerm: (ctx, raw) => command("createTerm", ctx, async (meter) => {
+            const data = parse(input.createTerm, raw);
+            human(ctx);
+            const org = ctx.organizationId;
+            const check = { principal: actor(ctx), action: "taxonomy.manage", language: data.language };
+            return authorized(ctx, meter, [check], async (tx) => {
+                await tx.lockTaxonomy(org);
+                const parentId = data.parentId ?? null;
+                if (parentId)
+                    await placeable(tx, org, data.kind, null, parentId);
+                const termId = randomUUID();
+                await tx.insertTerm(org, { id: termId, kind: data.kind, parentId, archived: false, createdBy: ctx.actor.id });
+                const localized = await tx.setTermLocalization(org, {
+                    termId, kind: data.kind, language: data.language, name: data.name, slug: data.slug, description: data.description,
+                });
+                if (!localized)
+                    fail("conflict", "The slug is already used by another term of this kind and language");
+                await tx.insertEvent(org, { type: "term.localized", postId: null, data: { termId, kind: data.kind, language: data.language, slug: data.slug, previousSlug: null } });
+                return { termId };
+            });
+        }),
+        localizeTerm: (ctx, raw) => command("localizeTerm", ctx, async (meter) => {
+            const data = parse(input.localizeTerm, raw);
+            human(ctx);
+            const org = ctx.organizationId;
+            const check = { principal: actor(ctx), action: "taxonomy.manage", language: data.language };
+            return authorized(ctx, meter, [check], async (tx) => {
+                await tx.lockTaxonomy(org);
+                const [term] = await tx.getTerms(org, [data.termId]);
+                if (!term)
+                    return fail("not_found", "Term not found");
+                const localized = await tx.setTermLocalization(org, {
+                    termId: term.id, kind: term.kind, language: data.language, name: data.name, slug: data.slug, description: data.description,
+                });
+                if (!localized)
+                    return fail("conflict", "The slug is already used by another term of this kind and language");
+                await tx.insertEvent(org, {
+                    type: "term.localized", postId: null,
+                    data: { termId: term.id, kind: term.kind, language: data.language, slug: data.slug, previousSlug: localized.previousSlug },
+                });
+                return { termId: term.id, previousSlug: localized.previousSlug };
+            });
+        }),
+        moveTerm: (ctx, raw) => command("moveTerm", ctx, async (meter) => {
+            const data = parse(input.moveTerm, raw);
+            human(ctx);
+            const org = ctx.organizationId;
+            const check = { principal: actor(ctx), action: "taxonomy.manage", language: ANY_LANGUAGE };
+            return authorized(ctx, meter, [check], async (tx) => {
+                await tx.lockTaxonomy(org);
+                const [term] = await tx.getTerms(org, [data.termId]);
+                if (!term)
+                    return fail("not_found", "Term not found");
+                if (data.parentId)
+                    await placeable(tx, org, term.kind, term.id, data.parentId);
+                await tx.setTermParent(org, term.id, data.parentId);
+                await tx.insertEvent(org, { type: "term.moved", postId: null, data: { termId: term.id, parentId: data.parentId } });
+                return { termId: term.id };
+            });
+        }),
+        archiveTerm: (ctx, raw) => command("archiveTerm", ctx, async (meter) => {
+            const { termId } = parse(input.termRef, raw);
+            human(ctx);
+            const org = ctx.organizationId;
+            const check = { principal: actor(ctx), action: "taxonomy.manage", language: ANY_LANGUAGE };
+            return authorized(ctx, meter, [check], async (tx) => {
+                await tx.lockTaxonomy(org);
+                if ((await tx.getTerms(org, [termId])).length === 0)
+                    return fail("not_found", "Term not found");
+                const archived = await tx.archiveTerm(org, termId);
+                if (archived)
+                    await tx.insertEvent(org, { type: "term.archived", postId: null, data: { termId } });
+                return { termId, archived: true };
+            });
+        }),
+        listTerms: (ctx, raw) => command("listTerms", ctx, async (meter) => {
+            const data = parse(input.listTerms, raw);
+            undelegated(ctx);
+            const org = ctx.organizationId;
+            const publicScope = data.scope === "public";
+            const check = { principal: actor(ctx), action: publicScope ? "publication.read" : "taxonomy.read", language: data.language };
+            const rows = await authorized(ctx, meter, [check], tx => tx.listTermLocalizations(org, data.language, data.kind ?? null, publicScope));
+            return rows.map(term => publicScope
+                ? { termId: term.termId, kind: term.kind, name: term.name, slug: term.slug, parentId: term.parentId }
+                : { termId: term.termId, kind: term.kind, name: term.name, slug: term.slug, parentId: term.parentId, description: term.description, archived: term.archived });
         }),
         registerMedia: (ctx, raw) => command("registerMedia", ctx, async (meter) => {
             const { key } = parse(input.media, raw);
