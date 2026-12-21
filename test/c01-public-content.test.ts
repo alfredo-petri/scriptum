@@ -21,7 +21,10 @@ const fields = (title: string, slug: string, document: unknown) => ({ title, slu
 it("C01: only registered blocks are stored, and public reads serve the published revision per language", async () => {
   const org = organization(world)
   const editor = org.editor
-  const revisions = () => world.db.fresh("SELECT count(*)::int AS n FROM scriptum_revisions WHERE organization_id = $1", [org.id])
+  const footprint = () => world.db.fresh(`SELECT
+      (SELECT count(*)::int FROM scriptum_posts WHERE organization_id = $1) AS posts,
+      (SELECT count(*)::int FROM scriptum_revisions WHERE organization_id = $1) AS revisions,
+      (SELECT count(*)::int FROM scriptum_events WHERE organization_id = $1) AS events`, [org.id])
 
   // 1. Unregistered or executable content is refused without effect. This is the first assertion on purpose.
   const refused = [
@@ -34,7 +37,7 @@ it("C01: only registered blocks are stored, and public reads serve the published
   for (const document of refused) {
     expect(code(await service.createPost(editor, { language: "en", ...fields("Bad", "bad", document) }))).toBe("invalid_input")
   }
-  expect(await revisions()).toEqual([{ n: 0 }])
+  expect(await footprint()).toEqual([{ posts: 0, revisions: 0, events: 0 }])
 
   // 2. A published English original with media, code, a table and SEO; a Portuguese publication; a Spanish draft.
   world.policy.grant(org.id, `actor:${editor.actor.id}`, ["media.register", "media.read"], ["*"])

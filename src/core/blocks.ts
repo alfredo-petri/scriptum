@@ -20,7 +20,7 @@ export interface NodeDefinition {
 
 export interface MarkDefinition {
   readonly attrs?: BlockSchema
-  /** `link` validates `href` (https, mailto, anchors and site paths only). */
+  /** `link` takes only `href` (https, mailto, anchors and site paths). A mark named `link` must declare it. */
   readonly capability?: "link"
 }
 
@@ -73,6 +73,10 @@ export function checkDefinition(definition: BlocksDefinition) {
     if (node.capability === "demo" && !Object.keys(definition.demos ?? {}).length) {
       throw new Error(`Block registry: "${name}" is a demo node but no demo is approved`)
     }
+  }
+  for (const [name, mark] of Object.entries(definition.marks ?? {})) {
+    // A link without the capability would store unchecked hrefs.
+    if (name === "link" && mark.capability !== "link") throw new Error(`Block registry: mark "link" needs capability "link"`)
   }
 }
 
@@ -191,6 +195,10 @@ export async function checkDocument(definition: BlocksDefinition, document: unkn
         return
       }
       default:
+        if ("src" in values) fail(`${path}.src`, "Reference media by key through a media node, not by URL")
+        if ("href" in values && (typeof values.href !== "string" || !isSafeHref(values.href))) {
+          fail(`${path}.href`, "Use https, mailto, #anchors or site paths")
+        }
         if (spec.attrs) await standard(spec.attrs, attrs, path, issues)
         else if (attrs !== undefined && Object.keys(values).length > 0) fail(path, "This node takes no attributes")
     }
@@ -204,10 +212,11 @@ export async function checkDocument(definition: BlocksDefinition, document: unkn
     if (mark.attrs !== undefined && !isObject(mark.attrs)) return fail(`${path}.attrs`, "Expected an object")
     const attrs = mark.attrs ?? {}
     if (spec.capability === "link") {
-      for (const key of Object.keys(attrs)) if (key !== "href" && key !== "title") fail(`${path}.attrs.${key}`, "Unknown attribute")
+      for (const key of Object.keys(attrs)) if (key !== "href") fail(`${path}.attrs.${key}`, "Unknown attribute")
       if (typeof attrs.href !== "string" || !isSafeHref(attrs.href)) fail(`${path}.attrs.href`, "Use https, mailto, #anchors or site paths")
-      if (attrs.title !== undefined && typeof attrs.title !== "string") fail(`${path}.attrs.title`, "Expected text")
     } else if (spec.attrs) {
+      // Any href, whatever the mark, follows the link rules.
+      if ("href" in attrs && (typeof attrs.href !== "string" || !isSafeHref(attrs.href))) fail(`${path}.attrs.href`, "Use https, mailto, #anchors or site paths")
       await standard(spec.attrs, mark.attrs, `${path}.attrs`, issues)
     } else if (Object.keys(attrs).length > 0) {
       fail(`${path}.attrs`, "This mark takes no attributes")

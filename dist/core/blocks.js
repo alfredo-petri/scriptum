@@ -33,6 +33,11 @@ export function checkDefinition(definition) {
             throw new Error(`Block registry: "${name}" is a demo node but no demo is approved`);
         }
     }
+    for (const [name, mark] of Object.entries(definition.marks ?? {})) {
+        // A link without the capability would store unchecked hrefs.
+        if (name === "link" && mark.capability !== "link")
+            throw new Error(`Block registry: mark "link" needs capability "link"`);
+    }
 }
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const bytes = (value) => Buffer.byteLength(value, "utf8");
@@ -175,6 +180,11 @@ export async function checkDocument(definition, document, limits) {
                 return;
             }
             default:
+                if ("src" in values)
+                    fail(`${path}.src`, "Reference media by key through a media node, not by URL");
+                if ("href" in values && (typeof values.href !== "string" || !isSafeHref(values.href))) {
+                    fail(`${path}.href`, "Use https, mailto, #anchors or site paths");
+                }
                 if (spec.attrs)
                     await standard(spec.attrs, attrs, path, issues);
                 else if (attrs !== undefined && Object.keys(values).length > 0)
@@ -195,14 +205,15 @@ export async function checkDocument(definition, document, limits) {
         const attrs = mark.attrs ?? {};
         if (spec.capability === "link") {
             for (const key of Object.keys(attrs))
-                if (key !== "href" && key !== "title")
+                if (key !== "href")
                     fail(`${path}.attrs.${key}`, "Unknown attribute");
             if (typeof attrs.href !== "string" || !isSafeHref(attrs.href))
                 fail(`${path}.attrs.href`, "Use https, mailto, #anchors or site paths");
-            if (attrs.title !== undefined && typeof attrs.title !== "string")
-                fail(`${path}.attrs.title`, "Expected text");
         }
         else if (spec.attrs) {
+            // Any href, whatever the mark, follows the link rules.
+            if ("href" in attrs && (typeof attrs.href !== "string" || !isSafeHref(attrs.href)))
+                fail(`${path}.attrs.href`, "Use https, mailto, #anchors or site paths");
             await standard(spec.attrs, mark.attrs, `${path}.attrs`, issues);
         }
         else if (Object.keys(attrs).length > 0) {

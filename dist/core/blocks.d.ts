@@ -17,7 +17,7 @@ export interface NodeDefinition {
 }
 export interface MarkDefinition {
     readonly attrs?: BlockSchema;
-    /** `link` validates `href` (https, mailto, anchors and site paths only). */
+    /** `link` takes only `href` (https, mailto, anchors and site paths). A mark named `link` must declare it. */
     readonly capability?: "link";
 }
 export interface DemoDefinition {
