@@ -222,6 +222,12 @@ function transactionPrimitives(tx: Transaction): StoreTransaction {
       })
     },
 
+    async removePublication(organizationId, { postId, language, revisionId, slug }, actorId) {
+      await tx.delete(publications).where(and(eq(publications.organizationId, organizationId),
+        eq(publications.postId, postId), eq(publications.language, language), eq(publications.revisionId, revisionId)))
+      await tx.insert(publicationHistory).values({ organizationId, postId, language, revisionId, slug,
+        previousRevisionId: revisionId, actorId, action: "unpublish" })
+    },
     async listDue(now, limit) {
       return tx.select().from(schedules).where(and(eq(schedules.state, "scheduled"), lte(schedules.publishAt, now)))
         .orderBy(asc(schedules.publishAt), asc(schedules.id)).limit(limit)

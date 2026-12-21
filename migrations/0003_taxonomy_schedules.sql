@@ -69,3 +69,6 @@ CREATE TABLE scriptum_schedules (
 );
 CREATE UNIQUE INDEX scriptum_schedules_active ON scriptum_schedules (organization_id, post_id, language) WHERE state = 'scheduled';
 CREATE INDEX scriptum_schedules_due ON scriptum_schedules (publish_at, id) WHERE state = 'scheduled';
+
+ALTER TABLE scriptum_publication_history ADD COLUMN action text NOT NULL DEFAULT 'publish'
+  CHECK (action IN ('publish', 'unpublish'));

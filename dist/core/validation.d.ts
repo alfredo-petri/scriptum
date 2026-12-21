@@ -91,6 +91,11 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
         language: z.ZodString;
         revisionId: z.ZodUUID;
     }, z.core.$strict>;
+    unpublish: z.ZodObject<{
+        postId: z.ZodUUID;
+        language: z.ZodString;
+        expectedPublishedRevisionId: z.ZodUUID;
+    }, z.core.$strict>;
     schedule: z.ZodObject<{
         postId: z.ZodUUID;
         language: z.ZodString;

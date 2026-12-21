@@ -622,6 +622,20 @@ export function createScriptum(options) {
                 return { revisionId: data.revisionId };
             });
         }),
+        unpublish: (ctx, raw) => command("unpublish", ctx, async (meter) => {
+            const { postId, language, expectedPublishedRevisionId } = parse(input.unpublish, raw);
+            human(ctx);
+            const org = ctx.organizationId;
+            return authorized(ctx, meter, [{ principal: actor(ctx), action: "publication.unpublish", postId, language }], async (tx) => {
+                await lockPost(tx, org, postId, "update");
+                const current = await tx.getPublication(org, postId, language);
+                if (!current || current.revisionId !== expectedPublishedRevisionId)
+                    return fail("conflict", "The publication changed since it was read");
+                await tx.removePublication(org, current, ctx.actor.id);
+                await tx.insertEvent(org, { type: "publication.unpublished", postId, data: { language, revisionId: current.revisionId, slug: current.slug } });
+                return { revisionId: current.revisionId };
+            });
+        }),
         schedulePublication: (ctx, raw) => command("schedulePublication", ctx, async (meter) => {
             const data = parse(input.schedule, raw);
             human(ctx);

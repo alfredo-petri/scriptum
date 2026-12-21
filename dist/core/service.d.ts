@@ -1,6 +1,6 @@
 import { type BlocksDefinition } from "./blocks.ts";
 import type { Store } from "./store.ts";
-import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, Limits, OperationView, PolicyPort, ProposalView, ListEventsInput, ListPublishedInput, EventPage, CompareInput, MediaStoragePort, MediaUsage, AcknowledgeInput, RestoreInput, RevisionComparison, VariantSummary, MediaView, PublishedLookup, PublishedPage, PublishedView, CreateTermInput, EditorialTermView, ListTermsInput, LocalizeTermInput, TermView, ClockPort, DueReport, ScheduleInput, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
+import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, Limits, OperationView, PolicyPort, ProposalView, ListEventsInput, ListPublishedInput, EventPage, CompareInput, MediaStoragePort, MediaUsage, AcknowledgeInput, RestoreInput, RevisionComparison, VariantSummary, MediaView, PublishedLookup, PublishedPage, PublishedView, CreateTermInput, EditorialTermView, ListTermsInput, LocalizeTermInput, TermView, ClockPort, DueReport, ScheduleInput, UnpublishInput, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
 /**
  * Named points where tests may pause or inject faults. Do not use in production.
  * @deprecated Since 0.3.0; wrap the `Store` port instead. Removed in a later minor release.
@@ -47,6 +47,9 @@ export interface Scriptum {
     approve(ctx: Context, input: RevisionRef): Promise<Result<{
         revisionId: string;
         state: RevisionState;
+    }>>;
+    unpublish(ctx: Context, input: UnpublishInput): Promise<Result<{
+        revisionId: string;
     }>>;
     schedulePublication(ctx: Context, input: ScheduleInput): Promise<Result<{
         scheduleId: string;

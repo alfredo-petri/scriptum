@@ -36,7 +36,7 @@ export type Result<T> = {
 export type RevisionState = "draft" | "review" | "approved" | "published";
 export type ProposalState = "pending" | "accepted" | "rejected" | "stale";
 export type OperationStatus = "requested" | "completed";
-export type PolicyAction = "post.create" | "revision.read" | "revision.edit" | "revision.submit" | "revision.approve" | "publication.schedule" | "publication.publish" | "publication.read" | "source.read" | "translation.request" | "translation.complete" | "proposal.read" | "proposal.decide" | "media.register" | "media.read" | "taxonomy.manage" | "taxonomy.read";
+export type PolicyAction = "post.create" | "revision.read" | "revision.edit" | "revision.submit" | "revision.approve" | "publication.unpublish" | "publication.schedule" | "publication.publish" | "publication.read" | "source.read" | "translation.request" | "translation.complete" | "proposal.read" | "proposal.decide" | "media.register" | "media.read" | "taxonomy.manage" | "taxonomy.read";
 /** Language sent to the policy for organization-wide resources such as media; never an enabled language. */
 export declare const ANY_LANGUAGE = "*";
 export type Principal = {
@@ -172,6 +172,9 @@ export interface RevisionRef {
 export interface ClockPort {
     now(): Date;
 }
+export type UnpublishInput = Omit<PublishInput, "revisionId" | "expectedPublishedRevisionId"> & {
+    expectedPublishedRevisionId: string;
+};
 export interface ScheduleInput extends PublishInput {
     publishAt: string;
 }

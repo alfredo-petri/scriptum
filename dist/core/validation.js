@@ -93,6 +93,7 @@ export function schemas(limits, languages) {
         createPost: content.extend({ language }).strict(),
         saveDraft: content.extend({ postId: id, language, expectedRevisionId: id.nullable() }).strict(),
         revisionRef: z.object({ postId: id, language, revisionId: id }).strict(),
+        unpublish: z.object({ postId: id, language, expectedPublishedRevisionId: id }).strict(),
         schedule: z.object({ postId: id, language, revisionId: id, expectedPublishedRevisionId: id.nullable(), publishAt: z.iso.datetime({ offset: true }) }).strict(),
         cancel: z.object({ scheduleId: id }).strict(),
         due: z.object({ limit: z.number().int().positive().max(limits.pageSize) }).strict(),

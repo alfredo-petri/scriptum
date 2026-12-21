@@ -162,6 +162,7 @@ export interface StoreTransaction {
     actorId: string
   }): Promise<void>
 
+  removePublication(org: string, publication: PublicationRecord, actorId: string): Promise<void>
   listDue(now: Date, limit: number): Promise<ScheduleRecord[]>
   getSchedule(org: string, id: string, lock: "read" | "update" | "skip"): Promise<ScheduleRecord | null>
   insertSchedule(row: ScheduleRecord): Promise<boolean>

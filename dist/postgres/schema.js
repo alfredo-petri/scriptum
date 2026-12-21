@@ -82,10 +82,12 @@ export const publicationHistory = pgTable("scriptum_publication_history", {
     language: text("language").notNull(),
     revisionId: uuid("revision_id").notNull(),
     previousRevisionId: uuid("previous_revision_id"),
+    action: text("action").notNull().default("publish"),
     slug: text("slug").notNull(),
     actorId: text("actor_id").notNull(),
     publishedAt: createdAt("published_at"),
 }, table => [primaryKey({ columns: [table.organizationId, table.id] }),
+    check("scriptum_publication_history_action_check", sql `action IN ('publish', 'unpublish')`),
     foreignKey({ name: "scriptum_publication_history_organization_id_post_id_fkey", columns: [table.organizationId, table.postId], foreignColumns: [posts.organizationId, posts.id] }),
     foreignKey({ name: "scriptum_publication_history_organization_id_revision_id_fkey", columns: [table.organizationId, table.revisionId], foreignColumns: [revisions.organizationId, revisions.id] }),
 ]);

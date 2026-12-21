@@ -47,6 +47,7 @@ export type PolicyAction =
   | "revision.edit"
   | "revision.submit"
   | "revision.approve"
+  | "publication.unpublish"
   | "publication.schedule"
   | "publication.publish"
   | "publication.read"
@@ -192,6 +193,7 @@ export interface RevisionRef {
 }
 
 export interface ClockPort { now(): Date }
+export type UnpublishInput = Omit<PublishInput, "revisionId" | "expectedPublishedRevisionId"> & { expectedPublishedRevisionId: string }
 export interface ScheduleInput extends PublishInput { publishAt: string }
 export type DueOutcome = "executed" | "failed" | "skipped" | "unavailable"
 export type DueReport = Record<DueOutcome, number>
