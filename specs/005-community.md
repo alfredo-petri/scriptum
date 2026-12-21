@@ -1,24 +1,27 @@
 # 005 — Contribuidores, comentários e moderação (S4)
 
-**Situação: proposta, revisada após as governanças SA e SB sobre `d555c64`; aguardando aprovação.** Nenhum código de produção nesta entrega. Base: `main` em `6bcb3a8` (tag [v0.4.0](../CHANGELOG.md), [spec 003](003-editorial-content.md) entregue). Aplicam-se a [constituição](../constitution.md), a [arquitetura](../aicontext/arquitetura.md), o [fluxo de desenvolvimento](../aicontext/desenvolvimento.md) e as decisões aprovadas das specs [002](002-editorial-core.md#decisões-aprovadas-d-003) e [003](003-editorial-content.md#decisões-aprovadas). As dúvidas Q01–Q24 estão em [questões abertas](#questões-abertas); o texto abaixo segue a recomendação de cada uma e indica a Q quando depende dela.
+**Situação: proposta, revisada após as governanças SA/SB (`d555c64`) e A (`1b2c337`); aguardando aprovação e parecer B. Preparada localmente, sem push.** Nenhum código de produção nesta entrega. Base: `main` em `6bcb3a8` (tag [v0.4.0](../CHANGELOG.md), [spec 003](003-editorial-content.md) entregue). Aplicam-se a [constituição](../constitution.md), a [arquitetura](../aicontext/arquitetura.md), o [fluxo de desenvolvimento](../aicontext/desenvolvimento.md) e as decisões aprovadas das specs [002](002-editorial-core.md#decisões-aprovadas-d-003) e [003](003-editorial-content.md#decisões-aprovadas). As dúvidas Q01–Q24 estão em [questões abertas](#questões-abertas); o texto abaixo segue a recomendação de cada uma e indica a Q quando depende dela.
 
 ## Dependências e sequência
 
-- **S3 antes da S4.** A S3 (agentes configuráveis e execução) é a spec 004, branch `spec/agents-s3`, migração `0004_agents.sql`. Esta spec usa o número 005 e a migração `0005_community.sql`. A implementação só começa depois do merge e da tag da S3, de modo que as migrações sejam aplicadas em série (`0004` → `0005`) e a S4 parta dos contratos entregues.
+- **Sequência combinada.** `0.4.1` (patch de manutenção, sem migração, antes da S3, com o item 1 da [issue #6](https://github.com/alfredo-petri/scriptum/issues/6) em `runDuePublications`) → S3a `0.5.0` (`0004_agents.sql` completa) → S3b `0.6.0` (agendas e executor, **sem migração**) → S4 `0.7.0` (`0005_community.sql`). Não há renumeração: a S4 faz rebase sobre a S3.
+- **S3 antes da S4.** A S3 (agentes configuráveis e execução) é a spec 004 (S3), branch `spec/agents-s3`. A implementação da S4 só começa depois do merge e da tag da S3, de modo que as migrações sejam aplicadas em série (`0004` → `0005`) e a S4 parta dos contratos entregues.
 - **Lista de rebase.** Antes do harness, conferir contra a S3 entregue e emendar esta spec se algo divergir:
   1. A união `PolicyAction`, `Principal`, `Context`, `TelemetryEvent`, o catálogo de eventos e a lista de `createAuthoringTools`.
   2. A **invariante 12 da S3**: leitura delegada só pelos comandos escopados à run, como emenda da invariante 11 da 003. A invariante 5 abaixo nega contexto delegado em todo comando novo, o que é compatível com ela.
-  3. A **ordem de travas combinada** (ver [concorrência](#concorrência-e-travas)): os degraus da S3 (agente → agenda de agente → run → aprovação → orçamento) ficam antes de proposta/operação, e os desta spec ficam depois de taxonomia.
-  4. **Créditos em propostas de agentes.** `propose_revision` e `propose_translation` da S3 produzem `Content`, então passam pela mesma validação de `credits` (R2). Aceitar a proposta revalida. Um agente não ganha poder de gerir contribuidores.
-- **Números reservados.** Se a S3 precisar de mais de uma migração ou for adiada, o número desta migração muda (Q16). O migrador recusa arquivos removidos (H09), então nenhuma numeração é renomeada depois de uma tag.
-- **Versão.** Supondo S3 em `0.5.0`, a S4 sai em `0.6.0` (Q16).
-- **Issue [#6](https://github.com/alfredo-petri/scriptum/issues/6).** A própria issue deixa comentários e moderação de fora. Esta spec não absorve seus itens. Para os comandos novos, adota a ordem de erros fixada em teste e a tabela do que uma resposta revela (item 5), e a trava compartilhada × exclusiva (item 6). O destino dos demais itens fica na Q17; uma eventual `0.4.1` sai sem migração.
+  3. A **ordem de travas combinada** (ver [concorrência](#concorrência-e-travas)): os degraus da S3 (agente → agenda de agente → run → aprovação → orçamento) ficam antes de agendamento de publicação ou proposta, e os desta spec ficam depois de taxonomia.
+  4. `ProposalView` e `AuthorizationRequest` da S3: `ProposalView` passa a união discriminada por `kind`, com `usage` anulável e origem de agente/versão (`Q05` da S3); `AuthorizationRequest` ganha `agentId`, `agentVersionId` e `runId` opcionais (`Q29`); o catálogo de `reason`/`endReason` da S3 (`conflict.reason`, `access_denied.reason`, `endReason`, `Q13`) não é ampliado por esta spec. Se a S3 entregar outra forma, esta spec é emendada no rebase.
+  5. **Créditos em propostas de agentes (decisão explícita).** `propose_revision` e `propose_translation` da S3 produzem `Content`, então passam pela validação de `credits` (R2), inclusive no aceite. Agentes nunca gerem contribuidores (`contributor.manage` é humano), nunca recebem crédito automático pela run ou pelo agente, e uma proposta não concede crédito: o crédito só existe depois de decisão humana e validação de contribuidores ativos. O aceite revalida; contribuidor arquivado ou apagado nesse intervalo resulta em `invalid_input`.
+  6. **Limpeza de dados na S3 (D-027).** Cabe à S3, desde a introdução (`0.5.0`), a limpeza de dados sensíveis de execuções encerradas após 30 dias configuráveis, automática pelo host e antecipável sob demanda, preservando propostas editoriais, publicações, histórico e ledger. A S4 não implementa essa limpeza nem apaga tabelas da S3: `eraseContributor` e `eraseCommenter` cobrem só contribuidores, comentários e denúncias. O rebase confere que a D-027 está entregue e documentada; o manual da S4 a referencia.
+- **Números reservados.** O migrador aplica `0004` antes de `0005`. A S3b não tem migração; a S4 usa `0005` sem renumeração. O migrador recusa arquivos removidos (H09); nenhuma numeração é renomeada depois de uma tag.
+- **Versão.** A S4 sai em `0.7.0` (Q16), depois de `0.4.1`, S3a `0.5.0` e S3b `0.6.0`.
+- **Issue [#6](https://github.com/alfredo-petri/scriptum/issues/6).** A própria issue deixa comentários e moderação de fora. Esta spec não absorve seus itens. Para os comandos novos, adota a ordem de erros fixada em teste e a tabela do que uma resposta revela (item 5), e a trava compartilhada × exclusiva (item 6). A `0.4.1` **sem migração** antes da S3, incluindo o item 1 (telemetria, backoff e rotação do executor de agendamentos) e os itens 2, 3, 4, 5, 7 e 8; o item 6 fica em monitoramento (Q17).
 
 ## Objetivo
 
 Dar ao conteúdo publicado identidade pública de autoria e uma conversa moderada por idioma:
 
-1. **Contribuidores** (*contributors* no manual): perfis públicos por organização, creditados nas revisões como os termos e distintos do autor técnico da revisão (*author* fica reservado ao autor técnico).
+1. **Contribuidores** (*contributors* no manual): perfis públicos por organização, creditados nas revisões como os termos e distintos do **autor técnico** da revisão. Terminologia fixa: *author* / `author_id` é o ator técnico que gravou a revisão ou a transição; *contributor* / *credit* é a identidade pública creditada. Um nunca é derivado do outro, e o manual não usa "author" para crédito público.
 2. **Comentários:** discussão por post e idioma publicados, com respostas de um nível, idempotência por pedido e retirada pelo autor.
 3. **Moderação:** decisões humanas explícitas com histórico só de acréscimo, denúncias sem transição automática e eliminação de dados pessoais sem reescrever as decisões.
 
@@ -52,13 +55,13 @@ Dois contextos com fronteira explícita. Organização e idioma estão em toda c
 
 **Comunidade (novo).**
 
-- **Discussão** (`CommentThread`): uma por post e idioma, `open` ou `closed`. Ausente equivale a aberta; no upgrade, as publicações existentes ganham discussão fechada (Q18).
+- **Discussão** (`CommentThread`): uma por post e idioma, `open` ou `closed`. Ausente equivale a aberta; no upgrade, as publicações existentes ganham discussão fechada (Q18 d).
 - **Comentário** (agregado): pertence a uma discussão e guarda:
   - autor (ator do contexto, uma pessoa, Q21), nome de exibição, corpo em texto puro (Q02) e pai opcional (Q05);
   - `onRevisionId` (revisão publicada no momento) e estado de moderação `pending`, `approved` ou `rejected`;
   - remoção, quando houver: `withdrawn` (pelo autor), `redacted` (por um moderador) ou `erased` (pelo host);
   - marca de autor apagado (`author_erased_at`), independente da remoção.
-- **Decisão de moderação:** registro só de acréscimo com origem (`human` ou `policy`), moderador (nulo na origem `policy`), decisão, estado de origem e destino, motivo e nota.
+- **Decisão de moderação:** registro só de acréscimo com origem (`human` ou `policy`), moderador (nulo na origem `policy`), decisão (`approve`, `reject`, `redact`), estado de origem e destino, motivo e nota.
 - **Denúncia:** sinal de um leitor sobre um comentário, com identidade própria (`report_id`), única por denunciante enquanto ele não for apagado, e sem efeito sobre o estado.
 
 **Visível publicamente** = comentário `approved`, sem remoção, cujo pai (se houver) é visível ou removido (Q22), numa discussão cujo post tem publicação corrente no idioma.
@@ -69,14 +72,15 @@ Dois contextos com fronteira explícita. Organização e idioma estão em toda c
 2. **Autoria vem do contexto.** O autor do comentário, quem decide, quem denuncia, quem retira e quem cria o contribuidor são sempre o ator autenticado. Não existe campo de autor na entrada: propriedade desconhecida resulta em `invalid_input`. O host passa um ator por pessoa (Q21).
 3. **Isolamento por idioma.** Um comentário pertence a um post e a um idioma. Listagens, fila, decisões e denúncias exigem a ação de política no idioma do comentário. Nada aparece em outro idioma, nem por fallback.
 4. Comentário público só existe sobre uma publicação corrente. `unpublish` oculta a discussão sem apagá-la, e republicar a devolve.
-5. Decisões de moderação, gestão de discussão e gestão de contribuidores exigem ator `human` sem delegação (D05). Contexto delegado recebe `access_denied` em todo comando novo, leitura ou escrita (invariante 11 da 003 e invariante 12 da S3).
-6. **Histórico só de acréscimo.** Decisões e denúncias nunca sofrem `DELETE`. Os únicos `UPDATE` permitidos são anular `note` (remoção) e anular `reporter_id` (eliminação). Cada decisão parte de um estado esperado; entre decisões concorrentes sobre a mesma base, só uma vence.
+5. Decisões de moderação, gestão de discussão e gestão de contribuidores exigem ator `human` sem delegação (D05). Contexto delegado recebe `access_denied` em todo comando novo, leitura ou escrita (invariante 11 da 003 e invariante 12 da S3). `listMyComments` também é humano sem delegação.
+6. **Histórico só de acréscimo.** Decisões e denúncias nunca sofrem `DELETE`. Os únicos `UPDATE` permitidos são anular `note` (remoção ou eliminação) e anular `reporter_id` (eliminação). Cada decisão parte de um estado esperado; entre decisões concorrentes sobre a mesma base, só uma vence.
 7. **Nenhuma transição automática.** Denúncias, limiares, relógio e agentes não mudam o estado de moderação. Toda transição tem decisão humana registrada (`origin = human`, `actor_id` não nulo). A única exceção é o estado inicial `approved` concedido por `comment.publish` (Q04), registrado como decisão `origin = policy` com `actor_id` **nulo**. Um `CHECK` garante `origin = 'human'` ⇔ `actor_id IS NOT NULL`. O autor já está no comentário, e a decisão não duplica o dado pessoal.
 8. **Créditos são conteúdo.** São imutáveis na revisão, validados contra contribuidores ativos da organização, mudam só por novo rascunho e não herdam aprovação. Os dados pessoais do contribuidor ficam na linha dele, nunca na revisão.
 9. Leituras públicas de créditos e perfis mostram só contribuidores não apagados, creditados por publicações legíveis no idioma.
 10. **Remoção e eliminação são irreversíveis e preservam o histórico.**
-    - **Remoção** (`withdrawn`, `redacted`, `erased`): `body`, `display_name`, `request_hash` e as `note` das decisões daquele comentário ficam `NULL`.
-    - **Eliminação do autor** (`eraseCommenter`): `author_id` e `request_id` ficam `NULL` em **todos** os comentários do ator, removidos ou não, sem trocar uma remoção existente. Os não removidos passam a `erased`. `reporter_id` fica `NULL` em todas as denúncias do ator.
+    - **Remoção** (`withdrawn` pelo autor, `redacted` por um moderador ou `erased` pelo host): `body`, `display_name`, `request_hash` e **as `note` das decisões daquele comentário** ficam `NULL`. Decisão explícita: a retirada pelo autor também anula notas privadas, porque elas podem citar o texto retirado; as decisões com motivo enumerado permanecem.
+    - **Eliminação do autor** (`eraseCommenter`): `author_id` e `request_id` ficam `NULL` em **todos** os comentários do ator, removidos ou não, sem trocar uma remoção existente. Os não removidos passam a `erased` (com corpo, nome, hash e notas anulados); `withdrawn` e `redacted` mantêm a remoção. `reporter_id` fica `NULL` em todas as denúncias do ator.
+    - **Eliminação do contribuidor** (`eraseContributor`): dados pessoais anulados e as linhas de `scriptum_contributor_bios` **apagadas** (são dados pessoais, não histórico). Créditos e IDs permanecem fora das leituras públicas.
     - Linhas, IDs, estados, decisões e eventos permanecem. Nenhum comando restaura conteúdo.
 11. Eventos e telemetria nunca levam corpo, nome de exibição, nome, bio ou slug de contribuidor, nota, `request_hash`, nem IDs de autor, denunciante ou moderador. Levam só IDs de recurso, idiomas, estados e códigos de motivo enumerados.
 12. **Idempotência.** `createComment` é idempotente por organização, autor e `requestId` (D04 aplicada a comentários):
@@ -89,24 +93,30 @@ Dois contextos com fronteira explícita. Organização e idioma estão em toda c
 
 ### R1. Contribuidores
 
-- `createContributor` cria a identidade com:
-  - `name`;
-  - `slug` (formato do slug de post, único por organização entre os não apagados);
-  - `actorId?`;
-  - `avatarMediaKey?` (registrada, MIME pela opção `avatarImageTypes`, padrão `image/*`);
-  - a primeira bio opcional em `language`.
-- `updateContributor` muda nome, slug, avatar e vínculo com `expectedVersion`. Versão diferente responde `conflict`.
-- `localizeContributor` grava a bio de um idioma.
-- `archiveContributor` impede novos créditos e mantém os existentes e a leitura pública.
-- `eraseContributor` exige `confirm: true` e anula nome, slug, bios, avatar e vínculo. O slug fica livre, e os créditos antigos continuam apontando para o ID, fora das leituras públicas.
-- `listContributors` e `getContributor` têm dois escopos, como `listTerms`:
-  - `editorial` (`contributor.read`), por ID;
-  - `public` (`publication.read` por publicação), por slug: só quem tem crédito numa publicação legível. Slug negado ou sem crédito publicado responde `not_found`.
+- `createContributor(ctx, { name, slug, actorId?, avatarMediaKey?, language?, bio? })`:
+  - `slug` no formato do slug de post, único por organização entre os não apagados; `actorId` único entre os não apagados;
+  - `avatarMediaKey` registrada na organização, MIME aceita por `avatarImageTypes` (padrão `image/*`);
+  - `language` e `bio` opcionais, ambos ou nenhum; o idioma tem de estar habilitado e a bio respeita `contributorBio`;
+  - cria `active`, `version = 1` e emite `contributor.created` (e `contributor.localized` se houver bio).
+- `updateContributor(ctx, { contributorId, expectedVersion, name?, slug?, actorId?: string | null, avatarMediaKey?: string | null })`: muda só os campos informados; `null` em `actorId`/`avatarMediaKey` desvincula/remove o avatar; `version + 1`. Contribuidor `erased` resulta em `conflict`; `expectedVersion` diferente, slug ou `actorId` em uso resultam em `conflict`.
+- `localizeContributor(ctx, { contributorId, language, bio })`: grava a bio do idioma habilitado; texto vazio limpa a localização. **Trava de contribuidores exclusiva antes de reler o estado**, serializada com `eraseContributor` (ver [concorrência](#concorrência-e-travas)); `erased` resulta em `conflict`.
+- `archiveContributor(ctx, { contributorId })`: `active → archived`; repetir em `archived` devolve `archived: true` sem novo evento; `erased` resulta em `conflict`. Impede novos créditos e mantém os existentes e a leitura pública.
+- `eraseContributor(ctx, { contributorId, confirm: true })`:
+  - `confirm: true` é validado como **entrada** (`invalid_input`, path `confirm`) antes da exigência de humano e da política, inclusive para ID desconhecido;
+  - sobre `erased`, `conflict`; caso contrário anula `name`, `slug`, `actor_id` e `avatar_media_key`, apaga as linhas de `scriptum_contributor_bios`, passa a `erased` e emite `contributor.erased`. O slug fica livre; créditos antigos apontam para o ID, fora das leituras públicas. O host apaga o objeto do avatar no storage depois do sucesso.
+  - **Mídia e estado `erased`:** `CHECK` garante todos os campos pessoais (inclusive avatar e vínculo) nulos ⇔ `erased`; `updateContributor`, `localizeContributor` e `archiveContributor` respondem `conflict`; `eraseContributor` de novo responde `conflict`; leituras respondem `not_found` (abaixo).
+- **Leituras de contribuidores** (formato e idioma):
+  - `listContributors(ctx, { language, scope?, cursor?, limit? })` → `{ items, cursor }`; `language` habilitado é obrigatório (`invalid_input` se ausente ou inválido), `scope` padrão `editorial`, `limit` até `pageSize`. Ordem estável `(slug, contributor_id)`; o cursor é opaco e vinculado à organização, ao escopo e ao idioma. `bio` é a do idioma pedido ou `null` (sem fallback). Contribuidores `erased` nunca aparecem.
+    - `scope: "editorial"` (`contributor.read` no idioma): `active` e `archived`; item `{ contributorId, name, slug, avatarMediaKey, bio, state, version, actorId }`, com `avatarMediaKey` e `actorId` nulos quando ausentes.
+    - `scope: "public"` (`publication.read` pedida por publicação legível), item `{ contributorId, name, slug, avatarMediaKey, bio }`: só não apagados creditados por publicações legíveis no idioma; itens negados são omitidos e a página pode vir menor que `limit` (mesma garantia fraca de `listPublished`).
+  - `getContributor(ctx, { contributorId, language })` (editorial, `contributor.read` no idioma) devolve o item editorial; `erased` ou ID desconhecido → `not_found`.
+  - `getContributor(ctx, { slug, language })` (público, `publication.read` por publicação) devolve o item público se houver crédito em publicação legível no idioma; slug não apagado sem crédito ou negado pela política → `not_found`; `erased` → `not_found`. O idioma é obrigatório nos dois modos, porque bio e publicação são por idioma.
 
 ### R2. Créditos na revisão
 
 - Campo opcional `credits: { contributorId, role }[]` em `Content`, até `creditsPerRevision` (padrão 16). Cada par aparece no máximo uma vez, e a ordem é preservada.
-- Validação em `createPost`, `saveDraft`, `restoreRevision`, `acknowledgeSource`, `completeTranslation`, `acceptProposal` e nas propostas da S3: contribuidor ativo na organização e papel em `creditRoles`. Restaurar ou aceitar com contribuidor arquivado ou apagado responde `invalid_input`, como termo arquivado.
+- Validação em `createPost`, `saveDraft`, `restoreRevision`, `acknowledgeSource`, `completeTranslation`, `acceptProposal` e nas propostas da S3 (`propose_revision`, `propose_translation`): contribuidor ativo na organização e papel em `creditRoles`. Restaurar, aceitar ou aceitar proposta de agente com contribuidor arquivado ou apagado responde `invalid_input`, como termo arquivado.
+- **Créditos de agentes (decisão explícita):** agentes não criam, editam, arquivam nem apagam contribuidores; só humanos com `contributor.manage`. Uma proposta de agente pode trazer `credits` em `Content` e sujeita-se à mesma validação; o crédito não é concedido na run, só depois do aceite humano e nova validação. Nenhum crédito é derivado do agente, da versão ou do executor.
 - `TranslationJob.source.credits` traz os créditos da origem. O resultado da tradução os informa como qualquer campo de conteúdo, e o manual orienta copiá-los.
 - `getPublished` devolve `credits` resolvidos: `{ contributorId, role, name, slug, bio }`, com a bio no idioma ou `null` e sem os apagados.
 - `listPublished` aceita o filtro `contributor?` (ID exato, combinável com `category` e `tag`; o cursor guarda os filtros).
@@ -115,31 +125,32 @@ Dois contextos com fronteira explícita. Organização e idioma estão em toda c
 ### R3. Discussões
 
 - `setCommentThread(ctx, { postId, language, status, expectedStatus })` abre ou fecha a discussão. Discussão ausente conta como `open`. Fechar não oculta os aprovados; só impede novos comentários e respostas.
+- **Criação concorrente:** `setCommentThread` e `createComment` criam a discussão ausente com `INSERT … ON CONFLICT DO NOTHING` seguido de `SELECT … FOR UPDATE` (no fechamento) ou `FOR SHARE` (no comentário), na ordem combinada. Duas criações concorrentes produzem uma linha; `createComment` × `setCommentThread(closed)` tem ordem definida: ou o comentário vê a discussão fechada e falha com `conflict`, ou é criado antes do fechamento (e o fechamento o mantém).
 
 ### R4. Comentários
 
 - `createComment(ctx, { postId, language, requestId, parentId?, body, displayName })`:
-  - **Pré-condições:** publicação corrente no idioma e discussão aberta. O pai, se houver, é de primeiro nível, da mesma discussão e publicamente visível.
+  - **Pré-condições:** publicação corrente no idioma e discussão aberta (cria a linha da discussão se ausente, R3). O pai, se houver, é de primeiro nível, da mesma discussão e publicamente visível.
   - **Teto de pendentes:** no máximo `commentsPerAuthorPending` comentários `pending` não removidos por autor na organização; acima disso, `conflict` (Q23).
   - **Corpo** (Q02): texto puro de até `commentBody` caracteres, normalizado em NFC, sem espaços nas pontas e sem caracteres de controle além de `\n`.
   - **Estado inicial:** `approved` se a política conceder `comment.publish`, e `pending` caso contrário. A decisão sobre `comment.publish` é pedida **na mesma tentativa** que `comment.create` e `publication.read`, com a mesma `policyVersion`, e conferida sob a versão travada. Versão divergente refaz as três decisões, até três vezes (D05). Uma revogação de `comment.publish` confirmada antes da escrita resulta em `pending`.
   - **Persistência:** grava `onRevisionId` e `request_hash` (SHA-256 do payload canônico).
   - **Retorno:** `{ commentId, state, created, removal }`. O retry segue a invariante 12.
-- `withdrawComment(ctx, { commentId, confirm: true })`: só o autor retira o próprio comentário, mesmo sem `comment.create` (Q12). Não removido passa a `withdrawn`; já removido responde `conflict`.
+- `withdrawComment(ctx, { commentId, confirm: true })`: só o autor retira o próprio comentário, mesmo sem `comment.create` (Q12 c). `confirm` ausente ou falso é `invalid_input` (path `confirm`) na etapa de entrada, antes de humano, busca e autoria. Não removido passa a `withdrawn`, anula corpo, nome, hash e as notas das decisões daquele comentário (invariante 10); emitir `comment.removed`; já removido responde `conflict`. Exige humano sem delegação (invariante 5).
 - **Visão pública de um comentário:** `commentId`, `parentId`, `displayName`, `body`, `createdAt`, `approvedAt`, `onRevisionId` e `mine` (o ator do contexto é o autor; sempre falso para autor apagado). Nunca `authorId` (Q24). Removidos com respostas visíveis aparecem como marcadores (`removed: true`, sem corpo nem nome).
 - `listComments(ctx, { postId, language, cursor?, limit? })`: só visíveis e marcadores, ordem `(first_approved_at, comment_id)` ascendente, cursor opaco vinculado à organização, ao post e ao idioma.
   - **Garantia** (a mesma da R8 da 003 e de `listPublished`): um item visível durante toda a paginação aparece exatamente uma vez. Um item aprovado, rejeitado ou removido no meio pode aparecer ou faltar, e o evento correspondente informa. Ocultar e reaprovar mantém `first_approved_at`.
-- `listMyComments(ctx, { postId?, language?, cursor?, limit? })`: os comentários do próprio autor, inclusive pendentes e rejeitados, sem notas nem motivos. Paginado por `(created_at, id)` e sem ação de política (Q19). Post desconhecido resulta em lista vazia.
+- `listMyComments(ctx, { postId?, language?, cursor?, limit? })`: exceção explícita de política (Q19): não pede ação à política, só exige humano sem delegação e filtra pelo autor do contexto. Devolve os comentários não removidos do próprio autor (inclusive `pending` e `rejected`), sem notas nem motivos, paginados por `(created_at, id)`, cursor vinculado à organização, ao autor, ao post e ao idioma. `postId` desconhecido resulta em página vazia.
 
 ### R5. Moderação
 
 - `moderateComment(ctx, { commentId, expectedState, decision, reason?, note? })`:
   - `approve` vai de `pending` ou `rejected` para `approved`, e `reject` vai de `pending` ou `approved` para `rejected`.
   - `reason` é obrigatório em `reject`: `spam | abuse | off_topic | personal_data | legal | other`.
-  - `note` é privada, até `moderationNote` caracteres.
+  - `note` é privada, até `moderationNote` caracteres; é anulada em qualquer remoção (invariante 10).
   - Estado diferente do esperado, ou comentário removido, responde `conflict`.
-  - A primeira aprovação grava `first_approved_at`.
-- `redactComment(ctx, { commentId, reason, confirm: true })`: remoção `redacted` e decisão `redact` (`origin = human`). É irreversível.
+  - A primeira aprovação grava `first_approved_at`; emitir `comment.moderated`.
+- `redactComment(ctx, { commentId, reason, confirm: true })`: `reason` é **obrigatório** e da mesma lista enumerada de `reject` (`invalid_input` se ausente ou inválido); `confirm: true` é validado na entrada. Comentário não removido passa a `removed`, `removal = redacted`, corpo, nome, hash e notas anulados; grava decisão `redact` (`origin = human`, `actor_id` do moderador, `from_state = to_state` = estado corrente, `reason` enumerado, sem `note`); emite `comment.moderated` (`decision: "redact"`, `reason`) e `comment.removed` (`removal: "redacted"`). A decisão aparece em `getCommentHistory`. É irreversível; já removido → `conflict`.
 - `listModerationQueue(ctx, { language, state?, reported?, cursor?, limit? })`:
   - padrão `pending`; `reported: true` filtra comentários com ao menos uma denúncia;
   - ordem estável `(created_at, comment_id)` ascendente, com cursor vinculado à organização, ao idioma e aos filtros, e a mesma garantia fraca de `listComments` (um comentário que muda de estado no meio pode aparecer ou faltar);
@@ -153,13 +164,15 @@ Dois contextos com fronteira explícita. Organização e idioma estão em toda c
 
 ### R7. Eliminação de dados pessoais
 
-- Chamada confiável do host, sem contexto: `eraseCommenter({ organizationId, actorId, limit? })`. Aplica a invariante 10 em lotes, em ordem de ID:
-  - anula `author_id` e `request_id` de **todos** os comentários do ator e grava `author_erased_at`;
-  - os não removidos passam a `erased` (com corpo, nome e hash anulados); `withdrawn` e `redacted` mantêm a remoção;
-  - anula `reporter_id` das denúncias do ator.
+- Chamada confiável do host, sem contexto: `eraseCommenter({ organizationId, actorId, limit? })`.
+  - `limit` é inteiro de 1 a `eraseBatch` (padrão 100); fora disso `invalid_input` (path `limit`).
+  - Aplica a invariante 10 em lotes, em ordem de ID:
+    - anula `author_id` e `request_id` de **todos** os comentários do ator e grava `author_erased_at`;
+    - os não removidos passam a `erased` (corpo, nome, hash e notas anulados; emitir `comment.removed` com `removal: "erased"` por item); `withdrawn` e `redacted` mantêm a remoção (as notas já foram anuladas na remoção anterior);
+    - anula `reporter_id` das denúncias do ator.
   - **Retorno:** `{ comments, reports, remaining }`. Repetir sem pendências não gera efeito nem evento.
-- Decisões não mudam. As de origem `policy` já não guardam ator (invariante 7). As de origem `human` guardam moderadores, que são atores do host sob outra base legal (Q07). Se o ator apagado também moderou, essas decisões ficam e o manual explica.
-- `eraseContributor` (R1) cobre contribuidores.
+- Decisões não são apagadas nem têm estado alterado; a eliminação de um comentário não removido anula a `note` das decisões dele como na invariante 10. As de origem `policy` já não guardam ator (invariante 7). As de origem `human` guardam moderadores, que são atores do host sob outra base legal (Q07). Se o ator apagado também moderou, essas decisões ficam e o manual explica.
+- `eraseContributor` (R1) cobre os dados do contribuidor, inclusive as bios. A limpeza dos dados sensíveis das execuções encerradas da S3 (D-027) é responsabilidade da S3 desde a introdução: automática pelo host após 30 dias configuráveis e antecipável sob demanda, preservando propostas editoriais, publicações, histórico e ledger. A S4 não implementa essa limpeza.
 
 ### R8. Políticas e paridade
 
@@ -175,6 +188,7 @@ Dois contextos com fronteira explícita. Organização e idioma estão em toda c
   | `comment.report` | idioma do comentário |
   | `comment.moderate` | idioma do comentário |
 
+- **Exceção `listMyComments`:** é a única operação nova com contexto que não consulta a política (Q19); continua exigindo humano sem delegação e só devolve os próprios comentários.
 - **Políticas permissivas:** `() => true` passa a conceder as sete ações, inclusive `comment.publish`, que dispensa a moderação prévia. O quickstart lista ações explícitas, e as notas de release mandam revisar.
 - **Paridade:** toda operação com contexto entra nas duas entradas e na matriz A07/C06/C12, com prova de mutação. `eraseCommenter` fica fora da matriz, com teste próprio.
 - **Ferramentas MCP:**
@@ -188,52 +202,54 @@ Mesmas regras das specs 002 e 003: contexto confiável separado do payload, vali
 
 | Comando | Ator | Política (idioma) | Estado exigido / efeito | Retorno | Erros específicos |
 | --- | --- | --- | --- | --- | --- |
-| `createContributor` | humano | `contributor.manage` (`*`; com bio, também no idioma) | Cria contribuidor `active`, `version = 1` | `{ contributorId, version }` | `conflict` (slug ou `actorId` em uso); `invalid_input` (mídia) |
-| `updateContributor` | humano | `contributor.manage` (`*`) | Não apagado, versão esperada | `{ contributorId, version }` | `conflict` (versão, slug, `actorId`, apagado) |
+| `createContributor` | humano | `contributor.manage` (`*`; com bio, também no idioma) | Cria `active`, `version = 1` | `{ contributorId, version }` | `conflict` (slug ou `actorId` em uso); `invalid_input` (mídia, idioma, bio) |
+| `updateContributor` | humano | `contributor.manage` (`*`) | Não apagado, versão esperada | `{ contributorId, version }` | `conflict` (versão, slug, `actorId`, apagado); `invalid_input` (mídia) |
 | `localizeContributor` | humano | `contributor.manage` (idioma) | Não apagado; grava a bio | `{ contributorId, language }` | `conflict` (apagado) |
-| `archiveContributor` | humano | `contributor.manage` (`*`) | `active → archived`; idempotente | `{ contributorId, archived }` | — |
-| `eraseContributor` | humano | `contributor.manage` (`*`) | `confirm`; `→ erased` | `{ contributorId }` | `invalid_input` (sem `confirm`); `conflict` (já apagado) |
-| `listContributors` | humano ou agente | editorial: `contributor.read`; público: `publication.read` por item | Público só com crédito publicado legível | `{ items, cursor }` | — |
-| `getContributor` | humano ou agente | editorial por ID: `contributor.read`; público por slug: `publication.read` | Idem | perfil (editorial: com `actorId`, `state` e `version`) | `not_found` |
-| `setCommentThread` | humano | `comment.moderate` (idioma, `postId`) | Status esperado | `{ postId, language, status }` | `conflict` (status) |
+| `archiveContributor` | humano | `contributor.manage` (`*`) | `active → archived`; idempotente em `archived` | `{ contributorId, archived }` | `conflict` (apagado) |
+| `eraseContributor` | humano | `contributor.manage` (`*`) | `confirm` na entrada; `→ erased` | `{ contributorId }` | `invalid_input` (sem `confirm`); `conflict` (apagado) |
+| `listContributors` | humano ou agente | editorial: `contributor.read`; público: `publication.read` por publicação | Público só com crédito publicado legível; idioma obrigatório | `{ items, cursor }` | `invalid_input` (idioma) |
+| `getContributor` | humano ou agente | editorial por `contributorId`: `contributor.read`; público por `slug`: `publication.read` | Idem; `language` obrigatório | editorial: `{ contributorId, name, slug, avatarMediaKey, bio, state, version, actorId }`; público: `{ contributorId, name, slug, avatarMediaKey, bio }` | `not_found` (inclui apagado) |
+| `setCommentThread` | humano | `comment.moderate` (idioma, `postId`) | Status esperado; cria discussão se ausente | `{ postId, language, status }` | `conflict` (status) |
 | `createComment` | humano | `comment.create` + `publication.read`; `comment.publish` decide o estado inicial | Publicação, discussão aberta, pai visível de primeiro nível, teto de pendentes | `{ commentId, state, created, removal }` | `not_found` (sem publicação); `conflict` (fechada, pai, teto); `key_conflict` |
-| `withdrawComment` | humano, autor | nenhuma (Q12) | `confirm`; não removido `→ withdrawn` | `{ commentId, removal }` | `access_denied` (não é o autor); `conflict` (removido) |
+| `withdrawComment` | humano, autor | nenhuma (Q12 c) | `confirm` na entrada; não removido `→ withdrawn` | `{ commentId, removal }` | `invalid_input` (sem `confirm`); `access_denied` (não é o autor); `conflict` (removido) |
 | `listComments` | humano ou agente | `comment.read` + `publication.read` (idioma, `postId`) | Visíveis e marcadores | `{ items, cursor }` | `not_found` (sem publicação) |
-| `listMyComments` | humano | nenhuma (Q19) | Só os próprios | `{ items, cursor }` | — |
+| `listMyComments` | humano | nenhuma (Q19, exceção) | Só os próprios não removidos | `{ items, cursor }` | — |
 | `reportComment` | humano | `comment.report` | Comentário visível | `{ reportId, created }` | `conflict` (não visível) |
 | `moderateComment` | humano | `comment.moderate` | Estado esperado, não removido | `{ commentId, decisionId, state }` | `conflict`; `invalid_input` (motivo) |
-| `redactComment` | humano | `comment.moderate` | `confirm`, não removido `→ redacted` | `{ commentId, decisionId }` | `invalid_input` (sem `confirm`); `conflict` |
+| `redactComment` | humano | `comment.moderate` | `confirm` e `reason` na entrada; não removido `→ redacted` | `{ commentId, decisionId }` | `invalid_input` (sem `confirm` ou motivo); `conflict` |
 | `listModerationQueue` | humano ou agente | `comment.moderate` (idioma) | Filtros e cursor estáveis | `{ items, cursor }` | — |
 | `getCommentHistory` | humano ou agente | `comment.moderate` | — | histórico (R5) | — |
-| `eraseCommenter` | host (sem contexto) | — | Lote; idempotente | `{ comments, reports, remaining }` | `invalid_input` (limite) |
+| `eraseCommenter` | host (sem contexto) | — | Lote (`limit` 1..`eraseBatch`); idempotente | `{ comments, reports, remaining }` | `invalid_input` (`limit`) |
 
 Os comandos de conteúdo existentes aceitam `credits` sem ação nova: atribuir crédito é editar a revisão. `getPublished`, `listPublished`, `compareRevisions` e `getTranslationJob` são estendidos conforme R2.
 
 ### Ordem de verificações por comando
 
-Padrão documentado: contexto → entrada → exigência de humano ou de ausência de delegação → política → busca e estado. Linhas concretas, cada uma fixada em teste nas duas entradas (M09):
+Padrão documentado: contexto → entrada → exigência de humano ou de ausência de delegação → política → busca e estado. Linhas concretas, cada uma fixada em teste nas duas entradas (M09). `confirm` e `reason` de `redactComment` são entrada: ausentes ou inválidos resultam em `invalid_input` antes de humano, política e busca, inclusive para ID desconhecido.
 
 | Comando | Ordem |
 | --- | --- |
-| `createContributor`, `listContributors`, `listModerationQueue` | padrão |
-| `getContributor` editorial | padrão (política antes da busca) |
-| `getContributor` público | contexto → entrada → delegação → resolver slug → política → `not_found` se negado ou sem crédito |
-| `updateContributor`, `localizeContributor`, `archiveContributor`, `eraseContributor` | contexto → entrada (inclusive `confirm`) → humano → **busca do contribuidor** → política → estado |
-| `setCommentThread`, `createComment`, `listComments` | padrão: política com o `postId` informado, depois busca da publicação e estado |
+| `createContributor`, `listModerationQueue`, `eraseCommenter` | padrão (o último é chamada do host, sem contexto) |
+| `listContributors`, `getContributor` editorial | contexto → entrada (inclui `language` habilitado) → delegação → política no idioma → leitura |
+| `getContributor` público | contexto → entrada (`slug`, `language`) → delegação → resolver slug → política (`publication.read`) → `not_found` se negado, sem crédito ou apagado |
+| `updateContributor`, `eraseContributor` | contexto → entrada (inclui `confirm`) → humano → **busca do contribuidor** → política → trava de contribuidores (exclusiva) → relê estado (apagado → `conflict`) → efeito |
+| `localizeContributor`, `archiveContributor` | contexto → entrada (inclui `language`/`bio`) → humano → **busca do contribuidor** → política → trava de contribuidores (exclusiva) → relê estado (`erased` → `conflict`) → efeito |
+| `setCommentThread`, `listComments` | padrão: política com o `postId` informado, depois busca e estado |
+| `createComment` | contexto → entrada → humano → política (`comment.create`, `publication.read`, `comment.publish` com `policyVersion`) → busca da publicação e discussão → estado e teto |
 | `withdrawComment` | contexto → entrada (`confirm`) → humano → **busca** → autoria (`access_denied`) → estado |
-| `reportComment`, `moderateComment`, `redactComment`, `getCommentHistory` | contexto → entrada → humano (exceto leitura) → **busca** → política no idioma e post do comentário → estado |
-| `listMyComments` | contexto → entrada → humano → leitura filtrada pelo autor |
+| `reportComment`, `moderateComment`, `redactComment`, `getCommentHistory` | contexto → entrada (inclui `reason`) → humano (exceto leitura) → **busca** → política no idioma e post do comentário → estado |
+| `listMyComments` | contexto → entrada → humano → leitura filtrada pelo autor, sem política (exceção) |
 
 ### O que uma resposta revela
 
-| Comando | ID desconhecido, ator autorizado | Existente, idioma negado ou não autor | Contexto delegado |
+| Comando | ID desconhecido, ator autorizado | Existente, idioma negado ou não autorizado | Contexto delegado |
 | --- | --- | --- | --- |
 | `updateContributor`, `localizeContributor`, `archiveContributor`, `eraseContributor` | `not_found` | `access_denied` | `access_denied` |
 | `getContributor` editorial, `setCommentThread`, `createComment`, `listComments` | `not_found` | `access_denied` (política antes da busca) | `access_denied` |
 | `getContributor` público | `not_found` | `not_found` (negado = desconhecido) | `access_denied` |
 | `withdrawComment` | `not_found` | `access_denied` (não autor; IDs não são segredo na organização, Q03 da 003) | `access_denied` |
 | `reportComment`, `moderateComment`, `redactComment`, `getCommentHistory` | `not_found` | `access_denied`, sem post nem idioma na mensagem | `access_denied` |
-| `listMyComments` | lista vazia | — | `access_denied` |
+| `listMyComments` | página vazia | — | `access_denied` |
 
 ### Opções e limites propostos (configuráveis)
 
@@ -253,6 +269,7 @@ Limites:
 | `displayName` | 100 caracteres |
 | `moderationNote` | 1.000 caracteres |
 | `commentsPerAuthorPending` | 20 (Q23) |
+| `eraseBatch` | 100 (1–500; teto do `limit` de `eraseCommenter`) |
 | Páginas | `pageSize` |
 
 ## Eventos
@@ -264,8 +281,8 @@ Gravados na mesma transação, pelo contador de entrega existente. Só identific
 | `contributor.created` / `updated` / `localized` / `archived` / `erased` | `contributorId` (+ `language` em `localized`) |
 | `comment.thread_changed` | `postId`, `language`, `status` |
 | `comment.created` | `commentId`, `postId`, `language`, `parentId`, `state` |
-| `comment.moderated` | `commentId`, `postId`, `language`, `decisionId`, `from`, `to`, `reason` |
-| `comment.removed` | `commentId`, `postId`, `language`, `removal` (só quando a remoção muda) |
+| `comment.moderated` | `commentId`, `postId`, `language`, `decisionId`, `decision` (`approve`, `reject`, `redact`), `from`, `to`, `reason?` |
+| `comment.removed` | `commentId`, `postId`, `language`, `removal` (`withdrawn`, `redacted`, `erased`; um por transição de não removido para removido, inclusive em lote de `eraseCommenter`) |
 
 Pela Q20 (a + d), denúncias não emitem evento; a fila serve aos moderadores. `publication.published` não muda. O manual orienta invalidar a página do contribuidor em `publication.*` e `contributor.*`, e a discussão em `comment.*`.
 
@@ -273,25 +290,29 @@ Pela Q20 (a + d), denúncias não emitem evento; a fila serve aos moderadores. `
 
 **Ordem combinada com a S3** (conferida no rebase):
 
-política (compartilhada) → post → agente → agenda de agente → run → aprovação → orçamento → agendamento de publicação ou proposta/operação → taxonomia → **contribuidores** → **discussão** → **pendentes do autor** → **comentário** (pai) → contador de eventos.
+política (compartilhada) → post → agente → agenda de agente → run → aprovação → orçamento → agendamento de publicação ou proposta → taxonomia → **contribuidores** → **discussão** → **pendentes do autor** → **comentário (inclusive pai)** → contador de eventos.
 
-Nenhum comando trava depois do primeiro evento.
+Nenhum comando trava depois do primeiro evento. Os comandos de taxonomia seguem sem travar post; os de contribuidor travam a linha/locks de contribuidores antes de qualquer escrita na revisão e depois da taxonomia.
 
-- **Contribuidores:** trava consultiva por organização (`scriptum.contributors:<org>`), compartilhada para quem atribui créditos e exclusiva para criar, mudar slug ou vínculo, arquivar e apagar (Q15, item 6 da issue #6).
+- **Contribuidores:**
+  - trava consultiva por organização (`scriptum.contributors:<org>`), **compartilhada** para quem atribui créditos e **exclusiva** para criar, mudar slug/vínculo, `localizeContributor`, arquivar e apagar (Q15, item 6 da issue #6);
+  - `localizeContributor` adquire a trava exclusiva **antes de reler o estado** do contribuidor, ficando serializado com `eraseContributor`. Se a eliminação confirmar primeiro, `localizeContributor` relê `erased` e responde `conflict`; se a bio confirmar primeiro, `eraseContributor` espera a trava, apaga a bio no lote seguinte e não deixa bio residual. O mesmo vale para `updateContributor` e `archiveContributor` ante `eraseContributor`.
 - **`createComment`:**
   1. Post em `FOR SHARE`: lê uma publicação estável e só disputa com `publish` e `unpublish`.
-  2. Discussão por `INSERT … ON CONFLICT DO NOTHING` e depois `SELECT … FOR SHARE`, para que comentários não se serializem entre si.
-  3. Pai em `FOR SHARE`.
-  4. Contagem de pendentes do autor sob uma trava consultiva exclusiva por organização e autor (`scriptum.pending:<org>:<author>`). Ela só serializa pedidos do mesmo autor e impede que pedidos simultâneos ultrapassem o teto.
-- **`setCommentThread`:** política → post `FOR SHARE` → discussão `FOR UPDATE` (cria se ausente).
-- **Comandos sobre um comentário:** `moderateComment`, `redactComment` e `withdrawComment` seguem política → comentário `FOR UPDATE`, sem travar o post.
+  2. Discussão: `INSERT … ON CONFLICT DO NOTHING` e depois `SELECT … FOR SHARE`, para que comentários não se serializem entre si; ausência cria a linha `open`.
+  3. Pendentes do autor sob trava consultiva exclusiva por organização e autor (`scriptum.pending:<org>:<author>`); só serializa pedidos do mesmo autor e impede que pedidos simultâneos ultrapassem o teto.
+  4. Pai em `FOR SHARE` (inclusive quando é marcador de removido).
+  5. Insere o comentário.
+- **`setCommentThread`:** política → post `FOR SHARE` → discussão `INSERT … ON CONFLICT DO NOTHING` e `FOR UPDATE` (ordem: post antes da discussão).
+- **Comandos sobre um comentário:** `moderateComment`, `redactComment`, `withdrawComment` e `getCommentHistory` seguem política → comentário `FOR UPDATE` (os de escrita) ou leitura simples (`getCommentHistory`), sem travar o post.
 - **`reportComment`:** política → comentário `FOR SHARE`, sem travar o post. **Corrida aceita:** uma denúncia concorrente com `unpublish` pode confirmar sobre um post recém-retirado. É inofensiva (sem efeito público) e fica documentada.
-- **`eraseCommenter`:** comentários do ator em ordem de ID → denúncias → contador.
+- **`eraseCommenter`:** comentários do ator em ordem de ID → denúncias → contador; cada transação de lote não mistura comandos.
 - **Corridas com dono definido:**
   - duas decisões com o mesmo estado esperado;
   - decisão × retirada;
   - resposta × rejeição do pai;
-  - criação × `unpublish` e × fechamento;
+  - criação × `unpublish`, × fechamento e **criação concorrente de discussão** (duas `createComment` na discussão ausente; `createComment` × `setCommentThread`);
+  - `localizeContributor` × `eraseContributor` (e `update`/`archive` × `erase`);
   - atribuição × arquivamento;
   - dois `createComment` com o mesmo `requestId` (restrição única);
   - criação × revogação de `comment.publish`.
@@ -302,47 +323,48 @@ Pré-requisito: `0004` aplicada. A migração é aditiva. Meta: escritores da ve
 
 | Objeto | Definição | Proteção |
 | --- | --- | --- |
-| `scriptum_contributors` | `organization_id`, `id`, `name?`, `slug?`, `actor_id?`, `avatar_media_key?` (FK composta para `scriptum_media`), `state` (`active`, `archived`, `erased`), `version`, `created_by`, `created_at` | Únicos parciais `(org, slug)` e `(org, actor_id)` com valor não nulo; `CHECK`: campos pessoais nulos ⇔ `erased` |
-| `scriptum_contributor_bios` | PK `(org, contributor_id, language)` | Linhas apagadas em `erase`: são dados pessoais, não histórico |
+| `scriptum_contributors` | `organization_id`, `id`, `name?`, `slug?`, `actor_id?`, `avatar_media_key?` (FK composta para `scriptum_media`), `state` (`active`, `archived`, `erased`), `version`, `created_by`, `created_at` | Únicos parciais `(org, slug)` e `(org, actor_id)` com valor não nulo; `CHECK`: `name`, `slug`, `actor_id` e `avatar_media_key` nulos ⇔ `erased` |
+| `scriptum_contributor_bios` | PK `(org, contributor_id, language)` | Linhas apagadas em `eraseContributor`: são dados pessoais, não histórico |
 | `scriptum_revision_credits` | `(org, revision_id, contributor_id, role, ordinal)`, PK `(org, revision_id, contributor_id, role)`; índice por contribuidor | Gatilho contra `UPDATE` e `DELETE`. Inserção tardia por SQL manual: mesma limitação do item 7 da issue #6 |
 | `scriptum_comment_threads` | PK `(org, post_id, language)`, `status`, FK post | Na Q18 (d), a migração insere `closed` para cada par com publicação corrente |
 | `scriptum_comments` | `id`, `post_id`, `language`, `parent_id?` (FK composta), `author_id?`, `author_erased_at?`, `request_id?`, `request_hash?`, `display_name?`, `body?`, `state`, `on_revision_id` (FK), `created_at`, `first_approved_at?`, `removal?`, `removed_at?` | Único `(org, author_id, request_id)` (nulos não colidem). `CHECK`: `author_id IS NULL` ⇔ `author_erased_at IS NOT NULL` ⇔ `request_id IS NULL`; `removal IS NOT NULL` ⇒ `body`, `display_name` e `request_hash` nulos. Gatilho permite só: `state`; `first_approved_at` de nulo para valor; remoção (de nulo para valor, nunca o inverso nem a troca); anulação de autor e pedido |
-| `scriptum_comment_decisions` | `id`, `comment_id`, `origin` (`human`, `policy`), `actor_id?`, `decision` (`approve`, `reject`, `redact`), `from_state`, `to_state`, `reason?`, `note?`, `created_at` | `CHECK (origin = 'human') = (actor_id IS NOT NULL)`; gatilho recusa `DELETE` e todo `UPDATE` além de anular `note` |
+| `scriptum_comment_decisions` | `id`, `comment_id`, `origin` (`human`, `policy`), `actor_id?`, `decision` (`approve`, `reject`, `redact`), `from_state`, `to_state`, `reason?`, `note?`, `created_at` | `CHECK (origin = 'human') = (actor_id IS NOT NULL)`; `CHECK decision = 'redact' ⇒ reason IS NOT NULL`; gatilho recusa `DELETE` e todo `UPDATE` além de anular `note` |
 | `scriptum_comment_reports` | PK `(org, id)` (`report_id`), `comment_id`, `reporter_id?`, `reason`, `created_at` | Único parcial `(org, comment_id, reporter_id) WHERE reporter_id IS NOT NULL`; `reporter_id` nulo é o marcador de eliminação; gatilho recusa `DELETE` e todo `UPDATE` além de anular `reporter_id` |
 | Índices | Público: `(org, post_id, language, first_approved_at, id)` com `state = 'approved' AND removal IS NULL`. Fila: `(org, language, state, created_at, id)`. Meus: `(org, author_id, created_at, id)`. Pendentes por autor: parcial com `state = 'pending' AND removal IS NULL` | — |
 
 - **Dados existentes:** nenhuma reescrita. Revisões antigas ficam sem créditos. Pela Q18 (d), as discussões das publicações existentes nascem fechadas, e as publicações novas, abertas. Publicações feitas por escritores antigos depois do commit da migração ganham discussão implícita aberta: o manual manda revisar a política (`comment.create`) antes de liberar.
-- **API:** `Content.credits`, as visões, `PolicyAction` e os eventos crescem de forma aditiva. `switch` exaustivo precisa tratar os novos valores. Implementações próprias de `StoreTransaction` ganham primitivas, listadas nas notas. Clientes antigos não preservam `credits` em novos rascunhos.
+- **API:** `Content.credits`, as visões, `PolicyAction` e os eventos crescem de forma aditiva. `switch` exaustivo precisa tratar os novos valores. Implementações próprias de `StoreTransaction` ganham primitivas, listadas nas notas. Clientes antigos não preservam `credits` em novos rascunhos. O host pode filtrar as 17 ferramentas MCP.
 - **Rollout:**
-  - **0.5 → 0.6:** escritores 0.5.0 seguem online. Uma instância 0.5.0 que migra na partida é recusada depois da `0005`, como na 0.4.0.
-  - **0.4 → 0.6:** o migrador 0.6.0 aplica `0004` e `0005` na mesma transação (travas mantidas até o fim, conforme o manual de operações). Escritores 0.4.0 seguem online se a `0004` permitir (G14 da S3).
+  - **0.6.0 (S3b, sem migração) → 0.7.0:** escritores 0.6.0 seguem online. Uma instância 0.6.0 que migra na partida é recusada depois da `0005`, como na 0.4.0.
+  - **0.5.0 (S3a, `0004`) → 0.7.0:** aplica só `0005`; escritores 0.5.0/0.6.0 seguem online.
+  - **0.4.0 / 0.4.1 → 0.7.0:** o migrador 0.7.0 aplica `0004` e `0005` pendentes na mesma transação (travas mantidas até o fim, conforme o manual de operações). A sequência recomendada é `0.4.1` → S3a `0.5.0` → S3b `0.6.0` → S4 `0.7.0`; escritores 0.4.0 seguem online se a `0004` permitir (G14 da S3). `0.4.1` não tem migração.
 
 ## Aceite
 
-Todos os testes rodam contra PostgreSQL real (16 e 18 na CI), com conexões independentes e barreiras determinísticas, sem temporizações. Os efeitos são verificados no banco. Os arquivos seguem o padrão `test/m*-*.test.ts`. M01–M14 formam o gate; M15 é informativo.
+Todos os testes rodam contra PostgreSQL real (16 e 18 na CI), com conexões independentes e barreiras determinísticas, sem temporizações. Os efeitos são verificados no banco. Os arquivos seguem o padrão `test/m*-*.test.ts`. M01–M14 formam o gate; M15 é informativo e não altera contrato.
 
 | ID | Evidência |
 | --- | --- |
-| M01 | **Primeiro teste: autoria, isolamento e histórico.**<br>**Montagem:** organizações A e B com o mesmo slug, posts publicados em `en` e `pt-BR`, política por ator, ação e idioma.<br>**Autoria e visibilidade:** a primeira asserção é `expect(scriptum).toHaveProperty("createComment")`, para o vermelho ser de asserção. O leitor L comenta em `pt-BR` em A: o comentário nasce `pending`, com `author_id = L` no banco, e um payload com `authorId` resulta em `invalid_input` sem linha. O comentário fica fora de `listComments` em `pt-BR` e em `en`, e fora da organização B.<br>**Moderação:** M_en (só `comment.moderate` em `en`) recebe `access_denied`. M_pt e M_pt2 decidem em paralelo com `expectedState: pending`, liberados por uma **barreira** depois de ler a versão de política: uma decisão grava (`origin = human`, `actor_id = M_pt`), a outra recebe `conflict`. O histórico tem exatamente uma decisão, e o comentário passa a aparecer só em `pt-BR` de A.<br>**Integridade:** `UPDATE` e `DELETE` diretos na decisão falham. O ID usado na organização B responde `not_found`. |
-| M02 | Créditos: atribuição em `saveDraft`, imutável no banco e distinta de `author_id`. Contribuidor arquivado, apagado ou de outra organização é recusado sem efeito; par repetido e papel fora de `creditRoles` resultam em `invalid_input`. `getTranslationJob` devolve `source.credits`; tradução copia e aceite valida. `getPublished` resolve créditos com bio ou `null`; `listPublished` filtra por `contributor`; `compareRevisions` mostra `credits`. Aprovação não é herdada. |
-| M03 | Perfis: slug único por organização e livre depois de `erase`; mesmo slug em duas organizações. `updateContributor` com versão antiga resulta em `conflict`. `getContributor` público só para quem tem crédito em publicação legível no idioma; antes da publicação e depois de `unpublish`, `not_found`. `erase` sem `confirm` resulta em `invalid_input`; com `confirm`, colunas pessoais e bios nulas, créditos fora das leituras públicas e revisões intactas. |
-| M04 | Criação de comentário: sem publicação, `not_found`; discussão fechada, pai rejeitado, pai de segundo nível ou teto de pendentes, `conflict`. `comment.publish` produz `approved` com decisão `origin = policy` e `actor_id` nulo. Dois `createComment` concorrentes com o mesmo `requestId` geram uma linha; payload diferente resulta em `key_conflict`. Retry depois de `withdrawn` devolve o existente com `removal` e sem nova linha; retry depois de `eraseCommenter` cria um comentário novo. Limites e caracteres de controle resultam em `invalid_input` sem efeito. `listMyComments` pagina só os próprios. |
-| M05 | Moderação sob concorrência, com barreiras: decisão × retirada nas duas ordens; resposta × rejeição do pai; `createComment` × `unpublish` e × fechamento; criação × atribuição de créditos × `archiveContributor`. Revogação de `comment.moderate` entre a decisão e a escrita leva a nova decisão e negativa, sem efeito. Revogação de `comment.publish` confirmada entre a decisão e a escrita de `createComment` leva a nova tentativa e estado `pending`. `redactComment` anula corpo, nome, hash e notas e grava a decisão `redact`. |
-| M06 | Listagem pública: ordem `(first_approved_at, id)`; rejeitar retira o item e reaprovar o devolve na mesma posição; marcadores só para removidos com respostas visíveis; respostas de pai rejeitado ficam ocultas e voltam com a reaprovação (Q22); `unpublish` faz a listagem responder `not_found`, e republicar a devolve; cursor de outro post, idioma ou organização resulta em `invalid_input`.<br>**Caso concorrente com barreira:** uma aprovação lê o relógio e pausa antes do commit; o leitor pagina além do instante; a aprovação confirma; o leitor termina. Itens visíveis durante toda a paginação aparecem exatamente uma vez; o aprovado pode faltar, e `listEvents` entrega `comment.moderated`. O mesmo caso vale para a fila de moderação. |
-| M07 | Privacidade: um comentário aprovado por `comment.publish`, um `withdrawn`, um `redacted` com nota e um pendente do mesmo ator L; dois denunciantes D1 e D2 no mesmo comentário. Depois de `eraseCommenter(L)`, `eraseCommenter(D1)` e `eraseCommenter(D2)`, em lotes com `remaining`:<br>**Ator apagado:** `author_id` e `request_id` nulos nos quatro comentários; `withdrawn` e `redacted` mantêm a remoção; os outros passam a `erased`.<br>**Denúncias:** duas linhas com `reporter_id` nulo e contagem preservada.<br>**Varredura de todas as tabelas `scriptum_`:** não acha o ID de L, D1 ou D2 (inclusive em `scriptum_comment_decisions.actor_id`, pois L não moderou), nem corpo, nome, nota ou `request_hash` de comentários removidos.<br>**Eventos e telemetria:** varridos pelos mesmos valores.<br>**Repetição:** sem efeito nem evento novo. |
+| M01 | **Primeiro teste: autoria, isolamento e histórico.**<br>**Montagem:** organizações A e B com o mesmo slug, posts publicados em `en` e `pt-BR`, política por ator, ação e idioma.<br>**Autoria e visibilidade:** a primeira asserção é `expect(scriptum).toHaveProperty("createComment")`, para o vermelho ser de asserção. O leitor L comenta em `pt-BR` em A: o comentário nasce `pending`, com `author_id = L` no banco, e um payload com `authorId` resulta em `invalid_input` sem linha. O comentário fica fora de `listComments` em `pt-BR` e em `en`, e fora da organização B.<br>**Moderação determinística:** M_en (só `comment.moderate` em `en`) recebe `access_denied`. M_pt e M_pt2 decidem em paralelo com `expectedState: pending`; ambos leem o estado e param numa **barreira**. Libera-se **primeiro M_pt** e aguarda-se o commit; depois se libera M_pt2. M_pt vence (`origin = human`, `actor_id = M_pt`) e M_pt2 recebe `conflict`. O histórico tem exatamente uma decisão, e o comentário passa a aparecer só em `pt-BR` de A.<br>**Integridade:** `UPDATE` e `DELETE` diretos na decisão falham. O ID usado na organização B responde `not_found`. |
+| M02 | Créditos: atribuição em `saveDraft`, imutável no banco e distinta de `author_id`. Contribuidor arquivado, apagado ou de outra organização é recusado sem efeito; par repetido e papel fora de `creditRoles` resultam em `invalid_input`. `getTranslationJob` devolve `source.credits`; tradução copia e aceite valida. `getPublished` resolve créditos com bio ou `null`; `listPublished` filtra por `contributor`; `compareRevisions` mostra `credits`. Aprovação não é herdada. Proposta de agente com créditos (S3) segue a mesma validação no aceite. |
+| M03 | Perfis, formatos e idioma: `listContributors`/`getContributor` exigem `language` habilitado (`invalid_input` se ausente); bio no idioma ou `null` sem fallback; escopo editorial (`contributor.read`) inclui arquivados; escopo público (`publication.read` por publicação) só lista quem tem crédito publicado legível; ordem e cursor estáveis. Slug único por organização e livre depois de `erase`; mesmo slug em duas organizações. `updateContributor` com versão antiga → `conflict`. `erase` sem `confirm` → `invalid_input` antes de humano/política; com `confirm`, colunas pessoais, avatar e vínculo nulos, bios apagadas, créditos fora das leituras públicas, revisões intactas; `erased` responde `conflict` em update/localize/archive/erase e `not_found` nas leituras. **Corrida com barreira:** `localizeContributor` × `eraseContributor` nos dois ordenamentos — ou a bio confirma e a eliminação a apaga depois, ou a eliminação confirma e a bio recebe `conflict`; nenhuma bio residual no banco depois da eliminação. |
+| M04 | Criação de comentário, idempotência e discussão: sem publicação, `not_found`; discussão fechada, pai rejeitado, pai de segundo nível ou teto de pendentes, `conflict`. `comment.publish` produz `approved` com decisão `origin = policy` e `actor_id` nulo. Dois `createComment` concorrentes com o mesmo `requestId` geram uma linha; payload diferente resulta em `key_conflict`. Retry depois de `withdrawn` devolve o existente com `removal` e sem nova linha; retry depois de `eraseCommenter` cria um comentário novo. **Criação concorrente de discussão com barreira:** duas `createComment` na discussão ausente produzem uma linha na discussão e dois comentários; `createComment` × `setCommentThread(closed)` tem vencedor definido (comentário vê fechada → `conflict`, ou é criado antes e permanece). Limites e caracteres de controle resultam em `invalid_input` sem efeito. `listMyComments` pagina só os próprios não removidos, inclusive pendentes/rejeitados, e funciona mesmo com política que nega tudo (exceção Q19). |
+| M05 | Moderação sob concorrência, com barreiras: decisão × retirada nas duas ordens; resposta × rejeição do pai; `createComment` × `unpublish` e × fechamento; criação × atribuição de créditos × `archiveContributor`. Revogação de `comment.moderate` entre a decisão e a escrita leva a nova decisão e negativa, sem efeito. Revogação de `comment.publish` confirmada entre a decisão e a escrita de `createComment` leva a nova tentativa e estado `pending`. `redactComment` sem `reason` ou com motivo fora da lista → `invalid_input`; com motivo enumerado e `confirm`, anula corpo, nome, hash e notas, grava a decisão `redact` no histórico com `reason`, mantém o estado do comentário e emite `comment.moderated` + `comment.removed`. `withdrawComment` anula corpo, nome, hash e notas das decisões e emite `comment.removed`. |
+| M06 | Listagem pública: ordem `(first_approved_at, id)`; rejeitar retira o item e reaprovar o devolve na mesma posição; marcadores só para removidos com respostas visíveis; respostas de pai rejeitado ficam ocultas e voltam com a reaprovação (Q22); `unpublish` faz a listagem responder `not_found`, e republicar a devolve; cursor de outro post, idioma ou organização resulta em `invalid_input`. Fila de moderação: ordem `(created_at, comment_id)`, cursor estável vinculado ao idioma e aos filtros, contagem de denúncias fora da ordenação.<br>**Caso concorrente com barreira:** uma aprovação lê o relógio e pausa antes do commit; o leitor pagina além do instante; a aprovação confirma; o leitor termina. Itens visíveis durante toda a paginação aparecem exatamente uma vez; o aprovado pode faltar, e `listEvents` entrega `comment.moderated`. O mesmo caso vale para a fila de moderação. |
+| M07 | Privacidade, retirada e eliminação: um comentário aprovado por `comment.publish`, um `withdrawn` pelo autor, um `redacted` com moderação e nota, um pendente do mesmo ator L; decisões humanas de moderação também com nota; dois denunciantes D1 e D2 no mesmo comentário. Depois de `withdrawComment`, as notas das decisões do comentário retirado estão nulas e o histórico mantém as decisões. Depois de `eraseCommenter(L)`, `eraseCommenter(D1)` e `eraseCommenter(D2)`, em lotes com `remaining` e limite validado (`invalid_input` fora de 1..`eraseBatch`):<br>**Ator apagado:** `author_id` e `request_id` nulos nos quatro comentários; `withdrawn` e `redacted` mantêm a remoção; os outros passam a `erased` com notas das decisões nulas e emitem `comment.removed` (`erased`).<br>**Denúncias:** duas linhas com `reporter_id` nulo e contagem preservada.<br>**Varredura de todas as tabelas `scriptum_`:** não acha o ID de L, D1 ou D2 (inclusive em `scriptum_comment_decisions.actor_id`, pois L não moderou), nem corpo, nome, nota ou `request_hash` de comentários removidos.<br>**Eventos e telemetria:** varridos pelos mesmos valores.<br>**Repetição:** sem efeito nem evento novo. |
 | M08 | Denúncias: idempotentes por denunciante não apagado; nunca mudam o estado; sem evento (Q20 d); a fila filtra `reported` e não expõe denunciantes; denunciar comentário não visível resulta em `conflict`. |
-| M09 | Ordem de verificações e tabela de revelação: cada linha das duas tabelas fixada nas duas entradas. |
-| M10 | Contexto delegado recebe `access_denied` em todos os comandos novos, inclusive leituras. Agente não delegado lê `listComments`, `listModerationQueue` e `getCommentHistory` quando a política permite, e recebe `access_denied` em toda escrita. |
+| M09 | Ordem de verificações e tabela de revelação: cada linha das duas tabelas fixada nas duas entradas, incluindo os comandos de contribuidores (`listContributors`, `getContributor` editorial/público, update/localize/archive/erase), `confirm` inválido → `invalid_input` antes de humano/política/busca, e `listMyComments` sem política. |
+| M10 | Contexto delegado recebe `access_denied` em todos os comandos novos, inclusive leituras e comandos de contribuidores. Agente não delegado lê `listContributors`/`getContributor` editorial, `listComments`, `listModerationQueue` e `getCommentHistory` quando a política permite, e recebe `access_denied` em toda escrita. |
 | M11 | Paridade UI × MCP com prova de mutação; `eraseCommenter` fora da matriz; ferramentas destrutivas com `confirm` e `destructiveHint`; MCP documental sem escrita. |
-| M12 | Migração com oráculo: o esquema resultante tem paridade Drizzle e é idêntico ao de uma instalação em banco vazio (comparação do catálogo), e os dados semeados ficam inalterados (checksums por tabela). Rollouts 0.5 → 0.6 com escritor concorrente e 0.4 → 0.6 (`0004` + `0005`). Falha sem esquema parcial. Discussões fechadas criadas para as publicações existentes (Q18 d). Todos os gatilhos e `CHECK` exercitados. |
-| M13 | **Asserção de travas:** um vigia registra a ordem de aquisição em cada comando novo e nos existentes que atribuem créditos e falha em qualquer inversão da ordem combinada. Com barreiras, sem impasse: atribuição × `archiveContributor`; termos e créditos × `moveTerm`; `unpublish` e `advancePolicyVersion` concluem durante uma rajada de `createComment` concorrentes na mesma organização, e nenhuma escrita autorizada antes do avanço confirma depois dele. |
+| M12 | Migração com oráculo: o esquema resultante tem paridade Drizzle e é idêntico ao de uma instalação em banco vazio (comparação do catálogo), e os dados semeados ficam inalterados (checksums por tabela). Rollouts 0.6 → 0.7, 0.5 → 0.7 e 0.4 → 0.7 (`0004` + `0005`, um ou dois arquivos pendentes) com escritor concorrente e sem esquema parcial. Discussões fechadas criadas para as publicações existentes e abertas para novas (Q18 d). Todos os gatilhos e `CHECK` exercitados, inclusive `origin = policy` com `actor_id` nulo, `redact` com `reason` e remoção que anula `note`. |
+| M13 | **Asserção de travas:** um vigia registra a ordem de aquisição em cada comando novo e nos existentes que atribuem créditos e falha em qualquer inversão da ordem combinada **política → post → agente → agenda de agente → run → aprovação → orçamento → agendamento de publicação ou proposta → taxonomia → contribuidores → discussão → pendentes do autor → comentário (inclusive pai) → contador**. Com barreiras, sem impasse: atribuição × `archiveContributor`; localize × erase; termos e créditos × `moveTerm`; criação concorrente de discussão; `unpublish` e `advancePolicyVersion` concluem durante uma rajada de `createComment` concorrentes na mesma organização, e nenhuma escrita autorizada antes do avanço confirma depois dele. |
 | M14 | Entrega: CI (16 e 18), `check:dist`, leitura integral do manual via MCP, `check:consumer` com o quickstart atualizado (créditos e um comentário moderado). |
-| M15 | **Medição informativa, fora do gate:** rajada de 200 `createComment` concorrentes numa organização, medindo p95 e p99 de `durationMs` de `saveDraft` na mesma organização contra a linha de base sem rajada, na CI com PostgreSQL 18. O resultado vai para o PR e alimenta o limiar da Q20. |
+| M15 | **Medição informativa, fora do gate e sem troca automática de contrato:** rajada de 200 `createComment` concorrentes numa organização, medindo p95 e p99 de `durationMs` de `saveDraft` na mesma organização contra a linha de base sem rajada, na CI com PostgreSQL 18. O resultado vai para o PR; se passar do limiar da Q20, vira decisão explícita do mantenedor, sem alterar contrato automaticamente. |
 
 ## Plano TDD e tarefas
 
-1. **Aprovação:** responder Q01–Q24. Nenhuma dependência nova prevista; se surgir, fixar versão exata antes de instalar.
-2. **Pré-condição:** S3 com merge e tag. Rebase e [lista de rebase](#dependências-e-sequência); emenda aqui se algo divergir.
+1. **Aprovação:** responder Q01–Q24 e aguardar parecer B. Nenhuma dependência nova prevista; se surgir, fixar versão exata antes de instalar.
+2. **Pré-condição:** S3 com merge e tag (`0.5.0` S3a `0004`, `0.6.0` S3b sem migração), `0.4.1` aplicada antes. Rebase, [lista de rebase](#dependências-e-sequência) e conferência da limpeza de dados da S3 (D-027); emenda aqui se algo divergir.
 3. **Harness, antes do M01:** fixtures de duas organizações com posts publicados em `en` e `pt-BR`, política tabelada por ator, ação e idioma, ajudante de barreira e vigia de travas, validados em `test/harness.test.ts`. Depois, o esqueleto: tipos, ações, assinaturas e ferramentas, sem comportamento.
 4. **M01**, com o vermelho pela asserção descrita (`TypeError`, import, conexão ou migração ausente não contam), depois verde e refatoração.
 5. **M09 e M10 logo depois do M01**, para fixar ordem de erros e negação delegada antes de ampliar a superfície.
@@ -351,12 +373,12 @@ Todos os testes rodam contra PostgreSQL real (16 e 18 na CI), com conexões inde
    - domínio em `src/core` (`community.ts` para estados e transições de comentário; créditos junto da validação de conteúdo);
    - portas sem mudança; primitivas novas em `StoreTransaction`; SQL só no adapter;
    - política fora da transação, ordem de travas combinada, eventos por último.
-8. **Paridade e migração:** M11 e M12; H08 e P06 estendidos às tabelas novas. M15 roda e é registrado.
+8. **Paridade e migração:** M11 e M12; H08 e P06 estendidos às tabelas novas. M15 roda e é registrado sem alterar contrato.
 9. **Manual em inglês**, servido 100% pelo leitor (`pnpm test:docs`):
    - Terminologia: *contributor* e *credit* para autoria pública; *author* só para o autor técnico; *commenter* para quem comenta.
-   - Novo `docs/community.md`: contribuidores, créditos, slug e avatar no host, comentários, moderação, privacidade, eliminação e retry depois dela.
-   - Atualizar `INDEX`, `reference` (comandos, retornos, ações, limites, eventos, ordem de erros, tabela de revelação, ferramentas MCP), `publishing`, `editorial`, `agents` (`source.credits`), `operations` (travas, contenção, `eraseCommenter` em lotes, upgrade para `0005`), `releases` (aviso das 17 ferramentas, políticas permissivas, discussões fechadas no upgrade), `quickstart`, `mcp` e a skill.
-10. **Entrega:** Changeset (`0.6.0`, Q16), `dist/` em todo commit que muda `src/`, data no `CHANGELOG`, tag após revisão independente e CI.
+   - Novo `docs/community.md`: contribuidores, créditos, slug e avatar no host, formatos e idioma de leitura (`listContributors`/`getContributor`), comentários, moderação, privacidade, retirada com notas anuladas, eliminação e retry depois dela; `eraseContributor` apaga bios e o host apaga o avatar do storage; limpeza de dados da S3 (D-027) remetida à S3, sem implementação na S4.
+   - Atualizar `INDEX`, `reference` (comandos, retornos, ações, limites, eventos, ordem de erros, tabela de revelação, ferramentas MCP), `publishing`, `editorial`, `agents` (`source.credits`), `operations` (travas, contenção, `eraseCommenter` em lotes, upgrade para `0005`, rollout 0.4.1/0.5.0/0.6.0/0.7.0), `releases` (aviso das 17 ferramentas, políticas permissivas, discussões fechadas no upgrade), `quickstart`, `mcp` e a skill.
+10. **Entrega:** Changeset (`0.7.0`, Q16), `dist/` em todo commit que muda `src/`, data no `CHANGELOG`, tag após revisão independente e CI.
 11. **Contexto interno:** decisões por ID em `aicontext/arquitetura.md` e no índice, na mesma entrega.
 
 ## Riscos
@@ -364,10 +386,11 @@ Todos os testes rodam contra PostgreSQL real (16 e 18 na CI), com conexões inde
 | Risco | Efeito | Mitigação |
 | --- | --- | --- |
 | A S3 muda contratos compartilhados | Retrabalho no rebase | Lista de rebase; emenda antes de codificar |
-| A S3 atrasa ou usa mais de uma migração | O número `0005` muda | Q16; o número só é fixado no rebase |
-| Volume de comentários contra o contador de eventos | Escritas editoriais mais lentas sob tráfego público | Q20 (a + d), M13 (sem impasse) e M15 (medição); limiar objetivo para (b) ou (c) |
+| S3 não entrega a limpeza de dados das execuções encerradas (D-027) | Dados sensíveis de runs sem limpeza | Rebase gate; a S4 não implementa nem apaga tabelas da S3 |
+| A S3 atrasa ou usa mais de uma migração | O número `0005` muda | Q16; a numeração só é fixada após a S3 |
+| Volume de comentários contra o contador de eventos | Escritas editoriais mais lentas sob tráfego público | Q20 (a + d), M13 (sem impasse) e M15 (medição informativa); mudança de contrato só por decisão explícita |
 | Abuso e spam | Fila inundada | Moderação prévia, teto de pendentes, `requestId`, limites; limitação de taxa e captcha no host |
-| Dados pessoais em comentários, notas, hashes e nomes | Obrigação de apagar sem perder auditoria | Invariante 10, R7, M07 com varredura |
+| Dados pessoais em comentários, notas, hashes e nomes | Obrigação de apagar sem perder auditoria | Invariante 10, R7, M07 com varredura; notas anuladas em toda remoção; bios apagadas em `eraseContributor`; limpeza da S3 pela D-027 |
 | Política permissiva concede `comment.publish` ou o host monta todas as ferramentas | Publicação sem moderação ou ferramentas expostas no upgrade | Notas de release, quickstart explícito, aviso em `mcp.md` |
 | Ator compartilhado (por exemplo `public-site`) usado para comentar | Autoria, idempotência, teto e eliminação misturam pessoas | Q21; manual exige ator por pessoa |
 | Conflito em `aicontext/INDEX.md` e na regra de travas com a S3 | Merge manual | Resolver no rebase |
@@ -394,11 +417,11 @@ A coluna **Emenda** indica quando a escolha altera spec ou decisão aprovada.
 | Q13 | Denúncias | (a) incluir, sem transição automática; (b) limiar que devolve a `pending`; (c) adiar | (b) decisão automática contraria D05 | (b) sim: D05 | (a) |
 | Q14 | Agentes | (a) não delegados só leem; delegados negados; moderação assistida depois, como novo tipo de proposta da S3; (b) agentes delegados propõem moderação já na S4 | (b) cria leitura e escrita delegadas fora da run | (b) sim: **invariante 12 da S3** (emenda da invariante 11 da 003) e regras 1 e 5 da 002 | (a) |
 | Q15 | Trava de créditos | (a) trava própria, compartilhada para atribuir e exclusiva para gerir; (b) reaproveitar a de taxonomia | (b) mais contenção nas escritas com termos | Não | (a) |
-| Q16 | Versão e critério para dividir | (a) S4 inteira em `0.6.0`, `0005`; (b) dividir já: S4a contribuidores (`0005`, `0.6.0`) e S4b comentários (`0006`, `0.7.0`); (c) (a) com critério objetivo: dividir como em (b) se, ao fim do M06, o diff de `src/` + `migrations/` (sem `dist/` e testes) passar de 1,5× o do PR #5 (0.4.0), antes de qualquer tag | (b) mais coordenação de migrações com a S3; (c) decide com dado medido | Não | (c) |
-| Q17 | Destino da issue #6 | (a) `0.4.1` **sem migração** antes da S3 com os itens 2, 3, 4, 5, 7 e 8; item 1 na S3; item 6 em monitoramento; (b) tudo na S3; (c) tudo na S4 | (a) libera S3 e S4 de pendências alheias | Não | (a), com a principal e a S3 |
+| Q16 | Versão e critério para dividir | (a) S4 inteira em `0.7.0`, `0005`, depois de `0.4.1` (sem migração), S3a `0.5.0` (`0004`) e S3b `0.6.0` (sem migração); (b) dividir já: S4a contribuidores (`0005`, `0.7.0`) e S4b comentários (`0006`, `0.8.0`); (c) (a) com critério objetivo: dividir como em (b) se, ao fim do M06, o diff de `src/` + `migrations/` (sem `dist/` e testes) passar de 1,5× o do PR #5 (0.4.0), antes de qualquer tag | (b) mais coordenação de migrações com a S3; (c) decide com dado medido | Não | (c) |
+| Q17 | Destino da issue #6 | (a) `0.4.1` **sem migração** antes da S3, incluindo o item 1 (telemetria, backoff e rotação do executor de agendamentos) e os itens 2, 3, 4, 5, 7 e 8; item 6 em monitoramento; (b) tudo na S3; (c) tudo na S4 | (a) libera S3 e S4 de pendências alheias e a S3 já nasce sobre a patch | Não | (a) |
 | Q18 | Discussões no upgrade e por padrão | (a) aberta implícita para todas; (b) fechada por padrão, abrir por post; (c) opção global; (d) aberta implícita para publicações novas, e a migração cria `closed` para as existentes | (a) conteúdo antigo passa a aceitar comentários sem decisão; (b) atrito; (c) duplica a política; (d) migração com dados, comportamento novo só para o novo | Não | (d) |
 | Q19 | Leitura dos próprios comentários | (a) `listMyComments` paginado, sem ação de política; (b) exigir `comment.read` | (b) leitor sem a ação não vê o que enviou | Não | (a), coerente com a Q12 (c) |
-| Q20 | Eventos de comunidade × contador por organização | (a) eventos no contador existente; (b) sem evento em `comment.created` pendente; (c) fluxo de entrega separado; (d) sem evento em denúncias. **Limiar:** se no M15 o p95 de `saveDraft` passar de 2× a linha de base ou o p99 passar de 250 ms, adotar (b) antes da tag; (c) só em versão futura | (b) perde notificação de pendentes (a fila cobre); (c) novo cursor e tabela; (d) denúncias só pela fila | (c) sim: invariante 9 e Q18 da 003 | (a) + (d), com (b) pelo limiar |
+| Q20 | Eventos de comunidade × contador por organização | (a) eventos no contador existente; (b) sem evento em `comment.created` pendente; (c) fluxo de entrega separado; (d) sem evento em denúncias | (b) perde notificação de pendentes (a fila cobre); (c) novo cursor e tabela; (d) denúncias só pela fila | (c) sim: invariante 9 e Q18 da 003 | (a) + (d); M15 apenas informa — se p95 de `saveDraft` passar de 2× a linha de base ou p99 passar de 250 ms, a adoção de (b) é decisão explícita do mantenedor, nunca troca automática de contrato |
 | Q21 | Identidade de quem comenta | (a) ator do host por pessoa, obrigatório; convidados fora do escopo; (b) convidados com ID pseudônimo por sessão gerado pelo host; (c) convidados com verificação de e-mail no Scriptum | (b) idempotência, teto e eliminação por sessão, não por pessoa; (c) dados pessoais e fluxo novo | Não | (a) |
 | Q22 | Respostas quando o pai é rejeitado | (a) continuam visíveis, com o pai como marcador; (b) ocultas enquanto o pai não estiver visível ou removido, sem mudar o estado delas, voltando com a reaprovação; (c) rejeitar em cascata | (a) expõe contexto de conteúdo rejeitado; (c) transição automática contra a invariante 7 | (c) sim: D05 | (b) |
 | Q23 | `commentsPerAuthorPending` | (a) teto na criação (pendentes não removidos por autor e organização; acima, `conflict`), com `listMyComments` paginado; (b) só limite de página de `listMyComments`; (c) teto por discussão | (a) freio antispam simples, com trava por autor; (b) nenhum freio; (c) não limita espalhar por posts | Não | (a) |
