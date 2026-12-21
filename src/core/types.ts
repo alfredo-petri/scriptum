@@ -130,8 +130,9 @@ export interface Limits {
   seoDescription: number
   canonicalPath: number
   mediaPerRevision: number
-  /** Categories and tags per revision, and levels of the category tree. */
+  /** Maximum scheduling horizon in days. */
   scheduleDays: number
+  /** Categories and tags per revision. */
   termCategories: number
   termTags: number
   /** May lower the absolute ceiling of three levels. */

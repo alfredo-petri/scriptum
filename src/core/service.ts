@@ -84,8 +84,9 @@ export interface ScriptumOptions {
   blocks?: BlockSchema
   /** MIME patterns for SEO images, default image/*. */
   seoImageTypes?: readonly string[]
-  /** Host media storage; required to register media and to store documents that reference it. */
+  /** Scheduling clock; defaults to system time. */
   clock?: ClockPort
+  /** Host media storage for registration. */
   media?: MediaStoragePort
   /** Languages enabled by the host (BCP 47). */
   languages: string[]
@@ -121,7 +122,7 @@ export interface Scriptum {
   listVariants(ctx: Context, input: { postId: string }): Promise<Result<VariantSummary[]>>
   /** Field and block differences between two revisions of the same post and language. */
   compareRevisions(ctx: Context, input: CompareInput): Promise<Result<RevisionComparison>>
-  /** New draft with the content of an older revision of the same language; approval is not inherited. */
+  /** New draft with the current translation and a new source revision. */
   acknowledgeSource(ctx: Context, input: AcknowledgeInput): Promise<Result<{ revisionId: string; mediaKeys: string[] }>>
   restoreRevision(ctx: Context, input: RestoreInput): Promise<Result<{ revisionId: string; mediaKeys: string[] }>>
   /** Revisions and publications that reference a media key, limited to languages the actor may read. */
@@ -585,7 +586,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
     }, actorId, previous)
     if (!published) fail("conflict", "The slug is already published by another post in this language")
     await tx.setRevisionState(org, data.revisionId, "published")
-    await tx.insertTransition(org, { revisionId: data.revisionId, from: "approved", to: "published", actorId: actorId })
+    await tx.insertTransition(org, { revisionId: data.revisionId, from: "approved", to: "published", actorId })
     return {
       type: "publication.published",
       postId: data.postId,
@@ -1257,6 +1258,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
         await tx.lockTaxonomy(org)
         const [term] = await tx.getTerms(org, [data.termId])
         if (!term) return fail("not_found", "Term not found")
+        if (term.kind !== "category") return fail("invalid_input", "Only categories can move")
         if (data.parentId) await placeable(tx, org, term.kind, term.id, data.parentId)
         await tx.setTermParent(org, term.id, data.parentId)
         await tx.insertEvent(org, { type: "term.moved", postId: null, data: { termId: term.id, parentId: data.parentId } })

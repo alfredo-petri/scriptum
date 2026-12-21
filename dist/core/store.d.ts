@@ -187,7 +187,7 @@ export interface StoreTransaction {
         previousSlug: string | null;
     } | null>;
     getTermLocalizations(organizationId: string, termIds: string[], language: string): Promise<TermLocalizationRecord[]>;
-    /** Localized terms of the language; with `publishedOnly`, only terms assigned to revisions currently published in it. */
+    /** Localized terms of the language; with `publishedOnly`, include publishing post IDs for per-post policy filtering. */
     listTermLocalizations(organizationId: string, language: string, kind: TermKind | null, publishedOnly: boolean): Promise<(TermLocalizationRecord & {
         postIds: string[];
     })[]>;

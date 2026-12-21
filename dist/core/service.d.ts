@@ -21,8 +21,9 @@ export interface ScriptumOptions {
     blocks?: BlockSchema;
     /** MIME patterns for SEO images, default image/*. */
     seoImageTypes?: readonly string[];
-    /** Host media storage; required to register media and to store documents that reference it. */
+    /** Scheduling clock; defaults to system time. */
     clock?: ClockPort;
+    /** Host media storage for registration. */
     media?: MediaStoragePort;
     /** Languages enabled by the host (BCP 47). */
     languages: string[];
@@ -100,7 +101,7 @@ export interface Scriptum {
     }): Promise<Result<VariantSummary[]>>;
     /** Field and block differences between two revisions of the same post and language. */
     compareRevisions(ctx: Context, input: CompareInput): Promise<Result<RevisionComparison>>;
-    /** New draft with the content of an older revision of the same language; approval is not inherited. */
+    /** New draft with the current translation and a new source revision. */
     acknowledgeSource(ctx: Context, input: AcknowledgeInput): Promise<Result<{
         revisionId: string;
         mediaKeys: string[];

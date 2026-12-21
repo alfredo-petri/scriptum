@@ -416,7 +416,7 @@ export function createScriptum(options) {
         if (!published)
             fail("conflict", "The slug is already published by another post in this language");
         await tx.setRevisionState(org, data.revisionId, "published");
-        await tx.insertTransition(org, { revisionId: data.revisionId, from: "approved", to: "published", actorId: actorId });
+        await tx.insertTransition(org, { revisionId: data.revisionId, from: "approved", to: "published", actorId });
         return {
             type: "publication.published",
             postId: data.postId,
@@ -1103,6 +1103,8 @@ export function createScriptum(options) {
                 const [term] = await tx.getTerms(org, [data.termId]);
                 if (!term)
                     return fail("not_found", "Term not found");
+                if (term.kind !== "category")
+                    return fail("invalid_input", "Only categories can move");
                 if (data.parentId)
                     await placeable(tx, org, term.kind, term.id, data.parentId);
                 await tx.setTermParent(org, term.id, data.parentId);
