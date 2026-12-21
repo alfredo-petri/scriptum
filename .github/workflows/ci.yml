@@ -27,9 +27,6 @@ jobs:
           --health-retries 30
     env:
       SCRIPTUM_TEST_ADMIN_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-      # The restore test runs pg_dump inside the service container, matching the server version.
-      SCRIPTUM_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-      SCRIPTUM_DOCKER_CONTEXT: default
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -41,6 +38,10 @@ jobs:
       - run: pnpm type-check
       - run: pnpm check:dist
       - run: pnpm test
+        env:
+          # The restore test runs pg_dump inside the service container, matching the server version.
+          SCRIPTUM_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          SCRIPTUM_DOCKER_CONTEXT: default
   consumer:
     name: Clean project installs the candidate tag
     runs-on: ubuntu-latest
