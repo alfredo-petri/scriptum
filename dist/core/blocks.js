@@ -111,6 +111,15 @@ export async function checkDocument(definition, document, limits) {
         if (spec.maxChildren !== undefined && children.length > spec.maxChildren) {
             fail(`${path}.content`, `More than ${spec.maxChildren} children`);
         }
+        if (spec.capability === "table") {
+            if (children.length > limits.tableRows)
+                fail(`${path}.content`, `More than ${limits.tableRows} rows`);
+            for (const [index, row] of children.entries()) {
+                if (isObject(row) && Array.isArray(row.content) && row.content.length > limits.tableColumns) {
+                    fail(`${path}.content.${index}.content`, `More than ${limits.tableColumns} columns`);
+                }
+            }
+        }
         if (spec.capability === "code") {
             const source = children.map(child => (isObject(child) && typeof child.text === "string" ? child.text : "")).join("");
             if (bytes(source) > limits.codeBytes)

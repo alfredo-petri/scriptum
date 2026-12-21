@@ -124,6 +124,9 @@ export interface Limits {
   seoDescription: number
   canonicalPath: number
   mediaPerRevision: number
+  /** Rows and cells per row of a `table` capability node. */
+  tableRows: number
+  tableColumns: number
   /** Maximum page size of `listPublished` and `listEvents`. */
   pageSize: number
 }

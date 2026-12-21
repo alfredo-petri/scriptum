@@ -65,6 +65,16 @@ CREATE TABLE scriptum_revision_media (
 
 CREATE INDEX scriptum_revision_media_by_key ON scriptum_revision_media (organization_id, media_key);
 
+-- The media referenced by a revision is part of its immutable content.
+CREATE FUNCTION scriptum_freeze_revision_media() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'scriptum revision media is immutable';
+END $$;
+
+CREATE TRIGGER scriptum_revision_media_immutable
+  BEFORE UPDATE OR DELETE ON scriptum_revision_media
+  FOR EACH ROW EXECUTE FUNCTION scriptum_freeze_revision_media();
+
 -- Stable public listing: the position of a publication does not move when it is republished.
 ALTER TABLE scriptum_publications ADD COLUMN first_published_at timestamptz;
 UPDATE scriptum_publications p SET first_published_at = coalesce(

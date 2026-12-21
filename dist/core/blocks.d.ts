@@ -1,6 +1,6 @@
 import type { BlockSchema, Issue, Limits } from "./types.ts";
 /** What Scriptum checks itself for a node, beyond the host's attribute schema. */
-export type BlockCapability = "media" | "code" | "diagram" | "demo";
+export type BlockCapability = "media" | "code" | "diagram" | "demo" | "table";
 export interface NodeDefinition {
     /** Allowed child node types; `"text"` allows text nodes. Omit for leaf nodes. */
     readonly content?: readonly string[];

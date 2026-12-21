@@ -1,7 +1,7 @@
 import type { BlockSchema, Issue, Limits } from "./types.ts"
 
 /** What Scriptum checks itself for a node, beyond the host's attribute schema. */
-export type BlockCapability = "media" | "code" | "diagram" | "demo"
+export type BlockCapability = "media" | "code" | "diagram" | "demo" | "table"
 
 export interface NodeDefinition {
   /** Allowed child node types; `"text"` allows text nodes. Omit for leaf nodes. */
@@ -145,6 +145,14 @@ export async function checkDocument(definition: BlocksDefinition, document: unkn
     if (!Array.isArray(children)) return fail(`${path}.content`, "Expected an array")
     if (spec.maxChildren !== undefined && children.length > spec.maxChildren) {
       fail(`${path}.content`, `More than ${spec.maxChildren} children`)
+    }
+    if (spec.capability === "table") {
+      if (children.length > limits.tableRows) fail(`${path}.content`, `More than ${limits.tableRows} rows`)
+      for (const [index, row] of children.entries()) {
+        if (isObject(row) && Array.isArray(row.content) && row.content.length > limits.tableColumns) {
+          fail(`${path}.content.${index}.content`, `More than ${limits.tableColumns} columns`)
+        }
+      }
     }
     if (spec.capability === "code") {
       const source = children.map(child => (isObject(child) && typeof child.text === "string" ? child.text : "")).join("")

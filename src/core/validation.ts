@@ -18,6 +18,8 @@ export const defaultLimits: Limits = {
   seoDescription: 1_000,
   canonicalPath: 2_000,
   mediaPerRevision: 200,
+  tableRows: 200,
+  tableColumns: 20,
   pageSize: 100,
 }
 
