@@ -11,6 +11,7 @@
 | Alterar o núcleo editorial | [Spec 002](../specs/002-editorial-core.md) | Aprovada (D-003), emendada pela 003 (Q01, Q19): identidade, revisões, propostas, idempotência e aceite |
 | Planejar conteúdo, mídia, taxonomia, agendamento ou leitura pública | [Spec 003](../specs/003-editorial-content.md) | Aprovada: endurecimento `0.2.1` (S2-0), S2a `0.3.0`, S2b `0.4.0`, manutenção P20 `0.4.1` e leitor Morpheus `0.4.2` (rotação/API aditiva futura no primeiro marco da `0.5.0`) |
 | Planejar agentes, skills, execuções, orçamento, aprovação ou agendas de agentes | [Spec 004](../specs/004-agents.md) | Proposta (S3), aguardando aprovação; migração `0004` |
+| Planejar contribuidores, créditos, comentários ou moderação | [Spec 005](../specs/005-community.md) | Proposta (S4), aguardando aprovação; depende da S3 (spec 004, migração `0004`) e usa a migração `0005` |
 | Orientar consumidores | [Manual](../docs/INDEX.md) | Uso e contrato público |
 | Conferir compatibilidade | [Histórico](../CHANGELOG.md) | Versões entregues |
 | Entender o produto | [README](../README.md) | Escopo atual e início rápido |
