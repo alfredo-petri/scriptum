@@ -91,3 +91,20 @@ it("C09: cancellation distinguishes unknown IDs from denial and competes with ex
     expect(await states()).toEqual([{ state: cancel.ok ? "cancelled" : "executed", failure_code: null }])
   } finally { delete world.hooks.authorized }
 })
+
+it("C09: a rolled-back event leaves this schedule retryable and does not roll back its sibling", async () => {
+  const a = await fixture()
+  await a.schedule()
+  now += 1000
+  const b = await fixture()
+  await b.schedule()
+  now += 1000
+  world.hooks["event.inserted"] = () => {
+    delete world.hooks["event.inserted"]
+    throw new Error("simulated persistence failure")
+  }
+  expect(unwrap(await a.one.runDuePublications({ limit: 2 }))).toMatchObject({ executed: 1, unavailable: 1 })
+  expect(await a.states()).toEqual([{ state: "scheduled", failure_code: null }])
+  expect(await b.states()).toEqual([{ state: "executed", failure_code: null }])
+  expect(unwrap(await a.one.runDuePublications({ limit: 2 })).executed).toBe(1)
+})

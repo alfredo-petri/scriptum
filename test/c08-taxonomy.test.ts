@@ -56,6 +56,7 @@ it("C08: categories form a tree up to three levels and cycles are refused", asyn
   expect(code(await service.moveTerm(org.editor, { termId: root, parentId: grandchild }))).toBe("invalid_input")
   expect(code(await service.moveTerm(org.editor, { termId: root, parentId: root }))).toBe("invalid_input")
   const tag = unwrap(await service.createTerm(org.editor, { kind: "tag", language: "en", name: "t", slug: "t" })).termId
+  expect(code(await service.moveTerm(org.editor, { termId: tag, parentId: null }))).toBe("invalid_input")
   expect(code(await service.createTerm(org.editor, { kind: "tag", language: "en", name: "u", slug: "u", parentId: tag }))).toBe("invalid_input")
   const loose = await make("loose")
   unwrap(await service.moveTerm(org.editor, { termId: loose, parentId: root }))
