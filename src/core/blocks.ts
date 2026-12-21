@@ -97,12 +97,34 @@ export function isSafeHref(href: string) {
   return /^https:\/\/[^/]/i.test(href) || /^mailto:[^/]/i.test(href)
 }
 
+/**
+ * Runs a host schema. Scriptum stores the input, so the schema must accept it as is: keys it drops
+ * (a non-strict object stripping `onclick`) or values it transforms are refused (invariant 3).
+ */
 async function standard(schema: BlockSchema, value: unknown, path: string, issues: Issue[]) {
   const result = await schema["~standard"].validate(value)
-  if (!result.issues) return
-  for (const issue of result.issues) {
-    const segments = (issue.path ?? []).map(segment => (typeof segment === "object" ? String(segment.key) : String(segment)))
-    issues.push({ path: [path, ...segments].join("."), message: issue.message })
+  if (result.issues) {
+    for (const issue of result.issues) {
+      const segments = (issue.path ?? []).map(segment => (typeof segment === "object" ? String(segment.key) : String(segment)))
+      issues.push({ path: [path, ...segments].join("."), message: issue.message })
+    }
+    return
+  }
+  unchanged(value, result.value, path, issues)
+}
+
+function unchanged(input: unknown, output: unknown, path: string, issues: Issue[]) {
+  if (Array.isArray(input)) {
+    if (!Array.isArray(output) || output.length !== input.length) return void issues.push({ path, message: "The registry schema would change this value" })
+    input.forEach((item, index) => unchanged(item, output[index], `${path}.${index}`, issues))
+  } else if (isObject(input)) {
+    if (!isObject(output)) return void issues.push({ path, message: "The registry schema would change this value" })
+    for (const key of Object.keys(input)) {
+      if (!Object.hasOwn(output, key)) issues.push({ path: `${path}.${key}`, message: "Attribute is not declared by the registry" })
+      else unchanged(input[key], output[key], `${path}.${key}`, issues)
+    }
+  } else if (!Object.is(input, output)) {
+    issues.push({ path, message: "The registry schema would change this value; send it normalized" })
   }
 }
 

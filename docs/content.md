@@ -20,6 +20,7 @@ Pass `content: defineBlocks({ nodes, marks, demos })` to `createScriptum`:
   - `demo`: `demoId` and `version` from the approved `demos`, and `props` validated by that demo's schema.
   - `table`: at most `tableRows` rows of `tableColumns` cells (200 × 20 by default).
 - **`marks`**: `attrs` schema, or `capability: "link"`. A mark named `link` must declare it.
+- **Schemas see the stored value.** Scriptum stores the attributes you send, so each `attrs` and demo `props` schema must accept them unchanged: a key the schema would drop (for example `onclick` stripped by a non-strict Zod object) or a value it would transform (such as `.trim()`) is refused with `invalid_input`. Prefer strict schemas (`z.object({...}).strict()`) and send normalized values; defaults the schema would add are ignored.
 - **`demos`**: approved interactive components, `{ versions, props }`. The list lives in your code and is reviewed like code.
 
 Links accept only `href`, and only `https://…`, `mailto:…`, `#anchors` or site paths starting with a single `/`. `javascript:`, `data:`, other schemes, backslashes and protocol-relative `//host` are refused. Any other mark or node attribute named `href` follows the same rule, and any `src` attribute is refused: reference media by key.
