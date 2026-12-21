@@ -1,0 +1,12 @@
+{
+  "name": "@alfredo-petri/scriptum",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "packageManager": "pnpm@11.8.0",
+  "engines": { "node": ">=26" },
+  "scripts": {
+    "docs:mcp": "node ../morphic/tools/docs-mcp/server.ts .",
+    "test": "DOCS_ROOT=\"$PWD\" pnpm --dir ../morphic test"
+  }
+}
