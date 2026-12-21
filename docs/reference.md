@@ -83,7 +83,7 @@ From the moment step 2 commits, no write authorized under an older version can c
 
 ## Telemetry
 
-`telemetry.record(event)` is called once per command with `command`, `outcome` (`ok` or an error code), `durationMs`, `policyAttempts`, `packageVersion` and, for completions, the reported `usage`. Events never carry titles, slugs, blocks, prompts, organization or actor IDs. Forward them to OpenTelemetry or your metrics backend.
+`telemetry.record(event)` is called once per command with `command`, `outcome` (`ok` or an error code), `durationMs`, `policyAttempts`, `packageVersion` and, for completions, the reported `usage`. Events never carry titles, slugs, blocks, prompts, organization or actor IDs. Forward them to OpenTelemetry or your metrics backend. Keep `record` fast and non-blocking; if it throws, Scriptum ignores the error and returns the command result unchanged (since 0.2.1).
 
 ## Limits
 

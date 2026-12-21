@@ -113,14 +113,20 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
   async function command<T>(name: string, ctx: Context, work: (meter: Meter) => Promise<T>): Promise<Result<T>> {
     const started = performance.now()
     const meter: Meter = { policyAttempts: 0 }
-    const finish = (outcome: "ok" | ErrorCode) => telemetry?.record({
-      command: name,
-      outcome,
-      durationMs: Math.round(performance.now() - started),
-      policyAttempts: meter.policyAttempts,
-      packageVersion,
-      ...(meter.usage ? { usage: meter.usage } : {}),
-    })
+    const finish = (outcome: "ok" | ErrorCode) => {
+      try {
+        telemetry?.record({
+          command: name,
+          outcome,
+          durationMs: Math.round(performance.now() - started),
+          policyAttempts: meter.policyAttempts,
+          packageVersion,
+          ...(meter.usage ? { usage: meter.usage } : {}),
+        })
+      } catch {
+        // Telemetry is best effort: the command outcome is already decided and possibly committed.
+      }
+    }
     try {
       parse(input.context, ctx)
       const value = await work(meter)
