@@ -1,5 +1,11 @@
 # Releases
 
+## 0.2.1 — 2026-12-21
+
+### Patch Changes
+
+- Harden the editorial core: delegated executors read only their translation job; `getPublished` by slug authorizes the resolved post and answers `not_found` when refused; telemetry failures no longer replace command results; `migrate` refuses databases with migrations missing from the release; the core no longer reads `package.json` at import; the Drizzle schema mirrors every constraint and index; `check:dist` rebuilds from scratch; the manual warns that sequence-ordered event reads can skip events.
+
 ## 0.2.0 — 2026-12-20
 
 ### Minor Changes
