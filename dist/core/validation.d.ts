@@ -217,6 +217,12 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
         fromRevisionId: z.ZodUUID;
         toRevisionId: z.ZodUUID;
     }, z.core.$strict>;
+    acknowledge: z.ZodObject<{
+        postId: z.ZodUUID;
+        language: z.ZodString;
+        expectedRevisionId: z.ZodUUID;
+        sourceRevisionId: z.ZodUUID;
+    }, z.core.$strict>;
     restore: z.ZodObject<{
         postId: z.ZodUUID;
         language: z.ZodString;

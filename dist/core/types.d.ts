@@ -418,6 +418,12 @@ export interface RevisionComparison {
         block: JsonValue;
     })[];
 }
+export interface AcknowledgeInput {
+    postId: string;
+    language: string;
+    expectedRevisionId: string;
+    sourceRevisionId: string;
+}
 export interface RestoreInput {
     postId: string;
     language: string;

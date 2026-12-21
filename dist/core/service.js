@@ -505,6 +505,46 @@ export function createScriptum(options) {
         if (issues.length > 0)
             fail("invalid_input", "Terms are not valid", issues);
     }
+    async function copyDraft(ctx, meter, data, sourceRevisionId) {
+        human(ctx);
+        const org = ctx.organizationId;
+        // Revision content is immutable, so it can be read and validated before the write transaction.
+        const source = await read(tx => tx.getRevision(org, data.revisionId));
+        if (!source || source.postId !== data.postId || source.language !== data.language) {
+            return fail("not_found", "Revision not found in this post and language");
+        }
+        const restored = contentOf(source);
+        const checked = await validContent(restored);
+        const check = { principal: actor(ctx), action: "revision.edit", language: data.language, postId: data.postId };
+        return authorized(ctx, meter, [check], async (tx) => {
+            await lockPost(tx, org, data.postId, "update");
+            if ((await currentRevisionId(tx, org, data.postId, data.language)) !== data.expectedRevisionId) {
+                fail("conflict", "The revision changed since it was read; compare and resubmit");
+            }
+            if (sourceRevisionId && (!source.translatedFromLanguage || source.translatedFromRevisionId === sourceRevisionId
+                || await currentRevisionId(tx, org, data.postId, source.translatedFromLanguage) !== sourceRevisionId)) {
+                fail("conflict", "Expected an outdated translation and its current source");
+            }
+            await verifyTerms(tx, org, restored.terms);
+            const revisionId = randomUUID();
+            await tx.insertRevision(org, {
+                id: revisionId, postId: data.postId, language: data.language, state: "draft",
+                parentRevisionId: data.expectedRevisionId, authorId: ctx.actor.id, ...restored,
+                translatedFromLanguage: source.translatedFromLanguage, translatedFromRevisionId: sourceRevisionId ?? source.translatedFromRevisionId,
+                proposalId: null, documentFormat: checked.format, restoredFromRevisionId: sourceRevisionId ? null : source.id,
+            });
+            const mediaKeys = await attachMedia(tx, org, revisionId, checked);
+            await tx.setCurrentRevision(org, data.postId, data.language, revisionId);
+            await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
+            const staled = await staleDependents(tx, org, data.postId, data.language);
+            await tx.insertEvent(org, {
+                type: "revision.saved", postId: data.postId,
+                data: { revisionId, language: data.language, ...(sourceRevisionId ? { sourceRevisionId } : { restoredFromRevisionId: source.id }) },
+            });
+            await staledEvents(tx, org, data.postId, data.language, staled);
+            return { revisionId, mediaKeys };
+        });
+    }
     return {
         createPost: (ctx, raw) => command("createPost", ctx, async (meter) => {
             const data = parse(input.createPost, raw);
@@ -712,8 +752,8 @@ export function createScriptum(options) {
                 if (issues.length > 0)
                     fail("invalid_input", "The result exceeds the limits frozen in the request", issues);
                 const mediaKeys = await verifyMedia(tx, org, checked);
-                await verifyTerms(tx, org, data.result.terms);
                 await lockPost(tx, org, operation.postId, "share");
+                await verifyTerms(tx, org, data.result.terms);
                 const current = (await currentRevisionId(tx, org, operation.postId, operation.sourceLanguage)) === operation.sourceRevisionId
                     && (await currentRevisionId(tx, org, operation.postId, operation.targetLanguage)) === operation.targetBaseRevisionId;
                 const proposal = {
@@ -883,42 +923,10 @@ export function createScriptum(options) {
                 return compareRevisions(from, to);
             });
         }),
-        restoreRevision: (ctx, raw) => command("restoreRevision", ctx, async (meter) => {
-            const data = parse(input.restore, raw);
-            human(ctx);
-            const org = ctx.organizationId;
-            // Revision content is immutable, so it can be read and validated before the write transaction.
-            const source = await read(tx => tx.getRevision(org, data.revisionId));
-            if (!source || source.postId !== data.postId || source.language !== data.language) {
-                return fail("not_found", "Revision not found in this post and language");
-            }
-            const restored = contentOf(source);
-            const checked = await validContent(restored);
-            const check = { principal: actor(ctx), action: "revision.edit", language: data.language, postId: data.postId };
-            return authorized(ctx, meter, [check], async (tx) => {
-                await lockPost(tx, org, data.postId, "update");
-                if ((await currentRevisionId(tx, org, data.postId, data.language)) !== data.expectedRevisionId) {
-                    fail("conflict", "The revision changed since it was read; compare and resubmit");
-                }
-                await verifyTerms(tx, org, restored.terms);
-                const revisionId = randomUUID();
-                await tx.insertRevision(org, {
-                    id: revisionId, postId: data.postId, language: data.language, state: "draft",
-                    parentRevisionId: data.expectedRevisionId, authorId: ctx.actor.id, ...restored,
-                    translatedFromLanguage: source.translatedFromLanguage, translatedFromRevisionId: source.translatedFromRevisionId,
-                    proposalId: null, documentFormat: checked.format, restoredFromRevisionId: source.id,
-                });
-                const mediaKeys = await attachMedia(tx, org, revisionId, checked);
-                await tx.setCurrentRevision(org, data.postId, data.language, revisionId);
-                await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
-                const staled = await staleDependents(tx, org, data.postId, data.language);
-                await tx.insertEvent(org, {
-                    type: "revision.saved", postId: data.postId,
-                    data: { revisionId, language: data.language, restoredFromRevisionId: source.id },
-                });
-                await staledEvents(tx, org, data.postId, data.language, staled);
-                return { revisionId, mediaKeys };
-            });
+        restoreRevision: (ctx, raw) => command("restoreRevision", ctx, meter => copyDraft(ctx, meter, parse(input.restore, raw))),
+        acknowledgeSource: (ctx, raw) => command("acknowledgeSource", ctx, meter => {
+            const { sourceRevisionId, ...data } = parse(input.acknowledge, raw);
+            return copyDraft(ctx, meter, { ...data, revisionId: data.expectedRevisionId }, sourceRevisionId);
         }),
         getPublished: (ctx, raw) => command("getPublished", ctx, async (meter) => {
             const lookup = parse(input.published, raw);

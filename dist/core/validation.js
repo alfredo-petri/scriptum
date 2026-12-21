@@ -157,6 +157,7 @@ export function schemas(limits, languages) {
             scope: z.enum(["editorial", "public"]).default("editorial"),
         }).strict(),
         compare: z.object({ postId: id, language, fromRevisionId: id, toRevisionId: id }).strict(),
+        acknowledge: z.object({ postId: id, language, expectedRevisionId: id, sourceRevisionId: id }).strict(),
         restore: z.object({ postId: id, language, revisionId: id, expectedRevisionId: id }).strict(),
         published: z.union([
             z.object({ postId: id, language }).strict(),

@@ -420,6 +420,13 @@ export interface RevisionComparison {
   )[]
 }
 
+export interface AcknowledgeInput {
+  postId: string
+  language: string
+  expectedRevisionId: string
+  sourceRevisionId: string
+}
+
 export interface RestoreInput {
   postId: string
   language: string

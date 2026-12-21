@@ -1,6 +1,6 @@
 import { type BlocksDefinition } from "./blocks.ts";
 import type { Store } from "./store.ts";
-import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, Limits, OperationView, PolicyPort, ProposalView, ListEventsInput, ListPublishedInput, EventPage, CompareInput, MediaStoragePort, MediaUsage, RestoreInput, RevisionComparison, VariantSummary, MediaView, PublishedLookup, PublishedPage, PublishedView, CreateTermInput, EditorialTermView, ListTermsInput, LocalizeTermInput, TermView, ClockPort, DueReport, ScheduleInput, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
+import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, Limits, OperationView, PolicyPort, ProposalView, ListEventsInput, ListPublishedInput, EventPage, CompareInput, MediaStoragePort, MediaUsage, AcknowledgeInput, RestoreInput, RevisionComparison, VariantSummary, MediaView, PublishedLookup, PublishedPage, PublishedView, CreateTermInput, EditorialTermView, ListTermsInput, LocalizeTermInput, TermView, ClockPort, DueReport, ScheduleInput, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
 /**
  * Named points where tests may pause or inject faults. Do not use in production.
  * @deprecated Since 0.3.0; wrap the `Store` port instead. Removed in a later minor release.
@@ -96,6 +96,10 @@ export interface Scriptum {
     /** Field and block differences between two revisions of the same post and language. */
     compareRevisions(ctx: Context, input: CompareInput): Promise<Result<RevisionComparison>>;
     /** New draft with the content of an older revision of the same language; approval is not inherited. */
+    acknowledgeSource(ctx: Context, input: AcknowledgeInput): Promise<Result<{
+        revisionId: string;
+        mediaKeys: string[];
+    }>>;
     restoreRevision(ctx: Context, input: RestoreInput): Promise<Result<{
         revisionId: string;
         mediaKeys: string[];
