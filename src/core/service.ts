@@ -649,6 +649,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
     if (kind !== "category") return invalid("Only categories have a parent")
     const [parent] = await tx.getTerms(org, [parentId])
     if (!parent || parent.kind !== "category") return invalid("Parent category not found")
+    if (parent.archived) return invalid("Archived categories cannot receive children")
     const ancestors = await tx.termAncestors(org, parentId)
     if (termId && ancestors.includes(termId)) return invalid("A category cannot be moved under itself or its descendants")
     const height = termId ? await tx.termHeight(org, termId) : 0
@@ -1212,10 +1213,12 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       const data = parse(input.createTerm, raw)
       human(ctx)
       const org = ctx.organizationId
-      const check: Check = { principal: actor(ctx), action: "taxonomy.manage", language: data.language }
-      return authorized(ctx, meter, [check], async tx => {
+      const parentId = data.parentId ?? null
+      const checks: Check[] = [{ principal: actor(ctx), action: "taxonomy.manage", language: data.language }]
+      // Placing a term in the tree is organization-wide, like moving it.
+      if (parentId) checks.push({ principal: actor(ctx), action: "taxonomy.manage", language: ANY_LANGUAGE })
+      return authorized(ctx, meter, checks, async tx => {
         await tx.lockTaxonomy(org)
-        const parentId = data.parentId ?? null
         if (parentId) await placeable(tx, org, data.kind, null, parentId)
         const termId = randomUUID()
         await tx.insertTerm(org, { id: termId, kind: data.kind, parentId, archived: false, createdBy: ctx.actor.id })
@@ -1223,7 +1226,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           termId, kind: data.kind, language: data.language, name: data.name, slug: data.slug, description: data.description,
         })
         if (!localized) fail("conflict", "The slug is already used by another term of this kind and language")
-        await tx.insertEvent(org, { type: "term.localized", postId: null, data: { termId, kind: data.kind, language: data.language, slug: data.slug, previousSlug: null } })
+        await tx.insertEvent(org, { type: "term.localized", postId: null, data: { termId, kind: data.kind, language: data.language, slug: data.slug, previousSlug: null, parentId } })
         return { termId }
       })
     }),

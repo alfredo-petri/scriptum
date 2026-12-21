@@ -21,7 +21,7 @@ Run it as a deploy step, then start the application. v0.2.0 starts from an empty
 
 ### Upgrading to 0.4.0
 
-From 0.3.0, back up and apply `0003_taxonomy_schedules.sql` before deploying the new code. It adds taxonomy, immutable revision links, schedules, a history action (existing rows default to `publish`) and nullable proposal media keys. No writer shutdown is required for 0.3.0, though PostgreSQL may briefly block writes during DDL. Finish rolling out before enabling new features: old clients do not preserve assignments in new drafts. From **0.2.x stop all writers first** as below, apply both pending migrations with the 0.4.0 migrator, then start only upgraded writers. Review permissions before enabling traffic.
+From 0.3.0, back up and apply `0003_taxonomy_schedules.sql` before deploying the new code. It adds taxonomy, immutable revision links, schedules, a history action (existing rows default to `publish`) and nullable proposal media keys. No writer shutdown is required for 0.3.0, though PostgreSQL may briefly block writes during DDL. **A 0.3.0 instance that calls `migrate(pool)` on start-up is refused once `0003` is applied** (the database has a migration that release does not ship), so do not restart or scale out 0.3.0 instances that migrate on start after this step; replace them with 0.4.0. Running 0.3.0 instances keep writing. Finish rolling out before enabling new features: old clients do not preserve assignments in new drafts. From **0.2.x stop all writers first** as below, apply both pending migrations with the 0.4.0 migrator, then start only upgraded writers. Review permissions before enabling traffic.
 
 Use a trusted cron or worker to [run due publications](publishing.md#scheduling-and-withdrawal) regularly. Keep clocks synchronized. Alert on `unavailable`, repeated failures and the age of the oldest due schedule. If a batch fills, continue in bounded batches; back off on outages.
 
@@ -37,6 +37,18 @@ WHERE datname = current_database() AND wait_event_type = 'Lock'
 ```
 
 Inspect blocker transaction age, shorten long transactions and stagger bursts of writes for busy organizations. Never reset the counter to clear contention.
+
+### Taxonomy lock contention
+
+Each organization has one transaction-scoped advisory lock for taxonomy. Creating, localizing, moving and archiving terms take it, and so does every write that assigns terms (`createPost`, `saveDraft`, `restoreRevision`, `acknowledgeSource`, `completeTranslation`, `acceptProposal`), after the post lock and before the first event. Writes with terms in one organization therefore run one at a time from that point until commit; writes without terms and other organizations are not affected. Lock order is policy → post → schedule or proposal → taxonomy → event counter, so it cannot deadlock with the event counter. Watch the same latency percentiles, and find waiters with:
+
+```sql
+SELECT pid, now() - query_start AS waiting, pg_blocking_pids(pid) AS blockers
+FROM pg_stat_activity
+WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory';
+```
+
+Keep bulk imports with terms in short transactions, and schedule large taxonomy reorganizations outside peak editing.
 
 ### Upgrading to 0.3.0
 
