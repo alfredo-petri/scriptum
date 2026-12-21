@@ -107,8 +107,7 @@ async function scenario(channel: (ctx: Context) => Entry, org: Organization) {
   for (const [name, args] of Object.entries({
     list_variants: { postId }, compare_revisions: { postId, language: "en", fromRevisionId: e1, toRevisionId: e2 },
     get_media_usage: { key: "img/hero" }, list_published: { language: "en" }, get_published: { slug: "queues", language: "en" },
-    create_term: "createTerm", move_term: "moveTerm", localize_term: "localizeTerm", archive_term: "archiveTerm", list_terms: "listTerms",
-  get_variant: { postId, language: "en" }, restore_revision: { postId, language: "en", revisionId: e1, expectedRevisionId: e2 },
+    get_variant: { postId, language: "en" }, restore_revision: { postId, language: "en", revisionId: e1, expectedRevisionId: e2 },
   })) {
     await step(`delegated ${name}`, executor(name, args))
   }

@@ -166,3 +166,13 @@ Read them with `listEvents({ organizationId, after, limit })`, passing back the 
 const tools = createAuthoringTools(scriptum, { languages: ["en", "pt-BR"] })
 server.registerTools(tools.map(tool => ({ ...tool, handler: (args, session) => tool.call(contextFrom(session), args) })))
 ```
+
+## Taxonomy
+
+`createTerm({ kind, parentId?, language, name, slug, description? })` returns a stable `termId`. Pass the trusted context first, as for all editor commands. `localizeTerm` takes `termId` and the localized fields. Slugs are unique per organization, kind and language. Both require a human with `taxonomy.manage` in that language. Tags are flat.
+
+`moveTerm(ctx, { termId, parentId })` moves a category and its subtree (`null` means root). Only a human with `taxonomy.manage` in `*` can move it. Cycles and trees deeper than three levels are rejected; `termDepth` can lower that ceiling. Success emits `term.moved` with `termId` and `parentId`. `archiveTerm(ctx, { termId })` requires the same grant and prevents new assignments without rewriting history. Watch `term.localized`, `term.moved` and `term.archived` to refresh navigation.
+
+Assign ordered IDs in `terms: { categories, tags }` on each revision (defaults: empty arrays, up to 8 categories and 32 tags). `getPublished` includes the IDs and the localized `taxonomy`. `listPublished` intersects exact `category` and `tag` IDs; keep the same filters when paging. Older cursors work only without filters. `listTerms(ctx, { language, kind?, scope? })` defaults to `editorial` (`taxonomy.read`); `public` requires `publication.read` for the language and returns only localized terms used by readable publications.
+
+Authoring tools: `create_term`, `localize_term`, `move_term`, `archive_term`, `list_terms`. Mount them with the same trusted context as the UI.

@@ -34,6 +34,11 @@ export function createAuthoringTools(scriptum, options) {
         tool("compare_revisions", "Compare revisions", "Field and block differences between two revisions of one language.", input.compare, "read", (ctx, args) => scriptum.compareRevisions(ctx, args)),
         tool("get_published", "Get published", "Read the published revision of a language by post ID or slug.", input.published, "read", (ctx, args) => scriptum.getPublished(ctx, args)),
         tool("list_published", "List published", "List publications of a language, newest first publication first.", input.listPublished, "read", (ctx, args) => scriptum.listPublished(ctx, args)),
+        tool("create_term", "Create term", "Create a category or tag with its first localization.", input.createTerm, "write", scriptum.createTerm),
+        tool("localize_term", "Localize term", "Set the localized name, slug and description.", input.localizeTerm, "write", scriptum.localizeTerm),
+        tool("move_term", "Move category", "Human only; requires taxonomy.manage in *. No cycles or subtrees beyond three levels.", input.moveTerm, "write", scriptum.moveTerm),
+        tool("archive_term", "Archive term", "Prevent new assignments without changing revisions.", input.termRef, "idempotent-write", scriptum.archiveTerm),
+        tool("list_terms", "List terms", "List localized terms in editorial or public scope.", input.listTerms, "read", scriptum.listTerms),
         tool("register_media", "Register media", "Register a key that exists in the host media storage.", input.media, "idempotent-write", (ctx, args) => scriptum.registerMedia(ctx, args)),
         tool("get_media_usage", "Get media usage", "Revisions and publications that reference a media key.", input.media, "read", (ctx, args) => scriptum.getMediaUsage(ctx, args)),
     ];
