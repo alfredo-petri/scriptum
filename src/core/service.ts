@@ -42,6 +42,7 @@ import type {
   RevisionState,
   SaveDraftInput,
   ScriptumError,
+  TelemetryEvent,
   TelemetryPort,
   TranslationJob,
   TranslationRequest,
@@ -201,9 +202,9 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
   async function command<T>(name: string, ctx: Context, work: (meter: Meter) => Promise<T>): Promise<Result<T>> {
     const started = performance.now()
     const meter: Meter = { policyAttempts: 0 }
-    const finish = (outcome: "ok" | ErrorCode) => {
+    const finish = (outcome: TelemetryEvent["outcome"]) => {
       try {
-        telemetry?.record({
+        const pending: unknown = telemetry?.record({
           command: name,
           outcome,
           durationMs: Math.round(performance.now() - started),
@@ -211,6 +212,8 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           packageVersion,
           ...(meter.usage ? { usage: meter.usage } : {}),
         })
+        // An async implementation may reject later; that must never become an unhandled rejection.
+        if (pending instanceof Promise) pending.catch(() => {})
       } catch {
         // Telemetry is best effort: the command outcome is already decided and possibly committed.
       }
@@ -224,7 +227,10 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       const failure = error instanceof Failure
         ? error
         : isTransient(error) ? new Failure("unavailable", "Persistence is temporarily unavailable; retry the same request") : null
-      if (!failure) throw error
+      if (!failure) {
+        finish("internal_error")
+        throw error
+      }
       finish(failure.error.code)
       return { ok: false, error: failure.error }
     }

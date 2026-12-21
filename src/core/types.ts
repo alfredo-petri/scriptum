@@ -96,7 +96,8 @@ export type BlockSchemaResult =
 
 export interface TelemetryEvent {
   command: string
-  outcome: "ok" | ErrorCode
+  /** `internal_error` marks an unexpected (programming) error, which is also thrown to the caller. */
+  outcome: "ok" | ErrorCode | "internal_error"
   durationMs: number
   policyAttempts: number
   packageVersion: string
@@ -104,7 +105,8 @@ export interface TelemetryEvent {
 }
 
 export interface TelemetryPort {
-  record(event: TelemetryEvent): void
+  /** Keep it fast; a thrown error or a rejected promise is ignored and never changes the command result. */
+  record(event: TelemetryEvent): void | Promise<void>
 }
 
 export interface Limits {

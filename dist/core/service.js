@@ -68,7 +68,7 @@ export function createScriptum(options) {
         const meter = { policyAttempts: 0 };
         const finish = (outcome) => {
             try {
-                telemetry?.record({
+                const pending = telemetry?.record({
                     command: name,
                     outcome,
                     durationMs: Math.round(performance.now() - started),
@@ -76,6 +76,9 @@ export function createScriptum(options) {
                     packageVersion,
                     ...(meter.usage ? { usage: meter.usage } : {}),
                 });
+                // An async implementation may reject later; that must never become an unhandled rejection.
+                if (pending instanceof Promise)
+                    pending.catch(() => { });
             }
             catch {
                 // Telemetry is best effort: the command outcome is already decided and possibly committed.
@@ -91,8 +94,10 @@ export function createScriptum(options) {
             const failure = error instanceof Failure
                 ? error
                 : isTransient(error) ? new Failure("unavailable", "Persistence is temporarily unavailable; retry the same request") : null;
-            if (!failure)
+            if (!failure) {
+                finish("internal_error");
                 throw error;
+            }
             finish(failure.error.code);
             return { ok: false, error: failure.error };
         }
