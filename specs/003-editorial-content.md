@@ -1,6 +1,6 @@
 # 003 — Conteúdo editorial (S2)
 
-**Situação: proposta para aprovação.** Nada desta spec está implementado. Base: `main` em `d872948` (tag [v0.2.0](../CHANGELOG.md), [spec 002](002-editorial-core.md) entregue). Sem código, dependência, migração ou release antes da aprovação das dúvidas marcadas **Q**. Aplicam-se a [constituição](../constitution.md), a [arquitetura](../aicontext/arquitetura.md), o [fluxo de desenvolvimento](../aicontext/desenvolvimento.md) e as decisões D-003 (via spec 002) e D-009 (merge commit, tag e Release após revisão sem bloqueantes e CI verde).
+**Situação: aprovada (Alfredo, 2026-12-20)** com a recomendação de cada dúvida Q01–Q23 e a divisão S2-0 → `0.2.1`, S2a → `0.3.0`, S2b → `0.4.0`; ver [decisões aprovadas](#decisões-aprovadas). Base: `main` em `d872948` (tag [v0.2.0](../CHANGELOG.md), [spec 002](002-editorial-core.md) entregue). Cada parte tem PR próprio; S2a e S2b só começam depois do merge da `0.2.1`. Aplicam-se a [constituição](../constitution.md), a [arquitetura](../aicontext/arquitetura.md), o [fluxo de desenvolvimento](../aicontext/desenvolvimento.md) e as decisões da spec 002. Merge commit, tag e Release seguem após revisão independente sem bloqueantes e CI verde.
 
 ## Objetivo
 
@@ -214,11 +214,29 @@ Todos contra PostgreSQL real (16 e 18 na CI), conexões independentes e barreira
 | S2a | Documento e blocos, mídia, comparar/restaurar, `listVariants`, SEO, leitura pública por idioma, cursor de eventos, paridade e prova de esquema | C01–C07, C13 | PR próprio, `0.3.0` |
 | S2b | Taxonomia e filtros de `listPublished`, agendamento, resolução do sinal `outdated` (Q15), `unpublish` | C08–C12, C13 | PR próprio, `0.4.0` |
 
+## Decisões aprovadas
+
+Aprovadas em 2026-12-20 pelo mantenedor, cada uma com a recomendação registrada na [tabela de dúvidas](#dúvidas), que fica como histórico das opções.
+
+| ID | Decisão | Motivo |
+| --- | --- | --- |
+| Q01 | **Emenda à spec 002:** aceite e rejeição recebem só `proposalId`; o texto da 002 foi corrigido. | A proposta congela as bases e o aceite as reconfere sob trava; bases esperadas seriam redundantes. |
+| Q03 | IDs: existência não é segredo dentro da organização (só documentação); slug negado → `not_found`. | IDs são UUIDs; o slug é adivinhável e serve a leitura pública. |
+| Q04 | Depreciar `Checkpoint` na `0.3.0` e remover depois; testes usam decorador de `Store`. | Evita quebra numa patch e tira o gancho da API pública. |
+| Q05 | Novo `outcome: "internal_error"`, na `0.3.0`. | Amplia um tipo público; não cabe na patch. |
+| Q07 | `0.2.1` só com correções, sem migração e sem novo `outcome`; H05, H06b e H10 vão para a `0.3.0`. | Patch segura de instalar, sem `migrate`. |
+| Q08–Q15 | Registro `content` com `blocks` legado; validação estrutural própria; percurso de renderers; demos em lista estática; catálogo de mídia; termo com ID estável e atribuição na revisão; comparação por campo e bloco de topo; `acknowledgeSource` com reaprovação. | Aditivo, sem dependência de runtime nova e coerente com imutabilidade e D02. |
+| Q16–Q18 | `runDuePublications` puxado pelo host; `unpublish` na S2b; cursor por posição de entrega por organização (opção a). | Sem fila na biblioteca; retirada de conteúdo suportada; cursor sem `xid`, resistente a restauração. |
+| Q19 | **Amplia D01 da spec 002:** exportar definições das ferramentas MCP de autoria em `@alfredo-petri/scriptum/mcp`, sem SDK nem transporte. | Paridade real com o MCP sem acoplar transporte nem autenticação. |
+| Q20–Q23 | Prova do editor com `@tiptap/core` em Happy DOM (devDependencies, versões fixadas antes da instalação); `seo` tipado; versões `0.2.1`/`0.3.0`/`0.4.0`; limites, ações e sentinela `*` como propostos. | Prova o esquema sem entregar UI; contrato explícito. |
+
+**Escopo da `0.2.1` (S2-0):** H01 (texto da 002), H02, H03, H04 (documentação), H06a, H07, H08, H09, H11–H16. Ficam para a `0.3.0`: H05, H06b e H10.
+
 ## Dúvidas
 
 **Convertidas em requisito (fontes já resolvem):** Q02 → H02 e invariante 11 (regras 1 e 5 da spec 002, D-003); liberar leituras delegadas seria emenda a essas regras, não proposta aqui. Q06 → H09 (recusar, pelo [manual de operações](../docs/operations.md#backup-restore-and-rollback)). Q05 parcial → H06b (emitir telemetria já é exigido); só o valor de `outcome` segue aberto. Q16: a opção de ator `system` saiu, excluída por D05.
 
-Opções, impacto e recomendação; nenhuma decidida. A coluna **Emenda** indica quando a escolha altera uma spec ou decisão aprovada e por isso exige aprovação explícita como emenda.
+Histórico das opções avaliadas; as escolhas estão em [decisões aprovadas](#decisões-aprovadas). A coluna **Emenda** indica quando a escolha altera uma spec ou decisão aprovada e por isso exige aprovação explícita como emenda.
 
 | ID | Dúvida | Opções | Impacto | Emenda | Recomendação |
 | --- | --- | --- | --- | --- | --- |
