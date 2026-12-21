@@ -206,6 +206,21 @@ Todos contra PostgreSQL real (16 e 18 na CI), conexões independentes e barreira
 9. **Manual em inglês:** novos `docs/content.md` (documento, blocos, renderers, mídia, SEO), `docs/publishing.md` (leitura pública, eventos, cache, sitemap, agendamento) e, na S2b, taxonomia; atualizar `INDEX`, `editorial`, `reference` (comandos, portas, ações, limites; a seção [Events](../docs/reference.md#events) deixa de orientar leitura por `sequence`, H16), `operations` (migrações, efeito de backup e restauração no cursor de eventos e procedimento correspondente, agendador), `quickstart` (registro e porta de mídia), `releases` (migração 0.2 → 0.3, políticas permissivas, cursor após restauração), `mcp` e a skill. 100% servido pelo leitor MCP na mesma versão (`pnpm test:docs`); consumo por tag com `pnpm check:consumer`.
 10. **Contexto interno:** registrar decisões por ID em `aicontext/arquitetura.md` e no índice na mesma entrega.
 
+## Pendências da revisão da 0.2.1 (entram na 0.3.0)
+
+Observações não bloqueantes da revisão consolidada do [PR #2](https://github.com/alfredo-petri/scriptum/pull/2#issuecomment-7902862095). Cada uma entra na S2a com teste ou ajuste de documentação.
+
+| ID | Observação | Ação na S2a |
+| --- | --- | --- |
+| P01 | O texto do oráculo é mais amplo que o comportamento: `getVariant` e `getPublished` por `postId` consultam a política antes de procurar o post (`access_denied` mesmo para ID desconhecido); contexto delegado recebe `access_denied` mesmo com ID desconhecido. | Reescrever a regra no `reference.md` comando a comando, com teste que fixa cada resposta. |
+| P02 | Entrada inválida de contexto delegado responde `invalid_input` antes de `access_denied`. | Documentar a ordem de erros (contexto → entrada → delegação → política → estado) e fixá-la em teste. |
+| P03 | `telemetry.record` assíncrono que rejeita gera rejeição não tratada. | Junto com a H06b: tratar promessa rejeitada como falha ignorada, com teste. |
+| P04 | Busca por slug negada passou a registrar `not_found` na telemetria. | Já avisado nas notas da Release `v0.2.1`; repetir em `releases.md` da 0.3.0. |
+| P05 | Leitura por slug usa duas transações e novas tentativas limitadas. | Documentar custo no `operations.md`; sem mudança de código. |
+| P06 | A paridade H08 não compara expressões de CHECK fora de listas `IN`, trata predicados de índice parcial como booleanos e reduz colunas de expressão. | Comparar expressões normalizadas (Drizzle renderizado × `pg_get_constraintdef`/`pg_get_indexdef`), com prova de mutação. |
+| P07 | Commits intermediários da 0.2.1 deixaram `dist/` defasado. | Regra no fluxo: todo commit que muda `src/` inclui o `dist/` reconstruído; a S2a segue isso. |
+| P08 | Não houve arquivo `.changeset` no histórico da 0.2.1. | Regra no fluxo: o Changeset entra em commit próprio antes de `pnpm release:version`. |
+
 ## Proposta de divisão
 
 | Parte | Conteúdo | Aceite | PR e versão (Q07, Q22) |
