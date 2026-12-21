@@ -4,7 +4,7 @@ import { join } from "node:path";
 export const migrationsDirectory = join(import.meta.dirname, "..", "..", "migrations");
 /**
  * Applies pending SQL migrations in one transaction under an advisory lock.
- * Applied files are verified by checksum; any failure leaves no partial schema.
+ * Applied files are verified by checksum and must all still be shipped; any failure leaves no partial schema.
  * Call it explicitly from a deploy step; nothing runs on import.
  */
 export async function migrate(pool, directory = migrationsDirectory) {
@@ -21,6 +21,10 @@ export async function migrate(pool, directory = migrationsDirectory) {
     )`);
         const { rows } = await client.query("SELECT name, checksum FROM scriptum_migrations");
         const known = new Map(rows.map(row => [row.name, row.checksum]));
+        const missing = [...known.keys()].filter(name => !files.includes(name)).sort();
+        if (missing.length > 0) {
+            throw new Error(`Migrations ${missing.join(", ")} were applied but are not shipped by this release; deploy a release that includes them or restore a backup`);
+        }
         for (const file of files) {
             const sql = readFileSync(join(directory, file), "utf8");
             const checksum = createHash("sha256").update(sql).digest("hex");

@@ -11,7 +11,7 @@ export interface MigrationResult {
 
 /**
  * Applies pending SQL migrations in one transaction under an advisory lock.
- * Applied files are verified by checksum; any failure leaves no partial schema.
+ * Applied files are verified by checksum and must all still be shipped; any failure leaves no partial schema.
  * Call it explicitly from a deploy step; nothing runs on import.
  */
 export async function migrate(pool: pg.Pool, directory = migrationsDirectory): Promise<MigrationResult> {
@@ -28,6 +28,10 @@ export async function migrate(pool: pg.Pool, directory = migrationsDirectory): P
     )`)
     const { rows } = await client.query<{ name: string; checksum: string }>("SELECT name, checksum FROM scriptum_migrations")
     const known = new Map(rows.map(row => [row.name, row.checksum]))
+    const missing = [...known.keys()].filter(name => !files.includes(name)).sort()
+    if (missing.length > 0) {
+      throw new Error(`Migrations ${missing.join(", ")} were applied but are not shipped by this release; deploy a release that includes them or restore a backup`)
+    }
     for (const file of files) {
       const sql = readFileSync(join(directory, file), "utf8")
       const checksum = createHash("sha256").update(sql).digest("hex")
