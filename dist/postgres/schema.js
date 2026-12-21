@@ -1,15 +1,17 @@
-import { bigint, jsonb, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
-/** Mirrors `migrations/`; the schema test compares both against the database. */
+import { sql } from "drizzle-orm";
+import { bigint, check, foreignKey, index, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+/** Mirrors `migrations/`, including constraint names; the parity test compares both against the database. */
 const organizationId = () => text("organization_id").notNull();
+const createdAt = (name) => timestamp(name, { withTimezone: true }).notNull().default(sql `clock_timestamp()`);
 export const policyVersions = pgTable("scriptum_policy_versions", {
     organizationId: text("organization_id").primaryKey(),
     version: bigint("version", { mode: "number" }).notNull().default(0),
-});
+}, () => [check("scriptum_policy_versions_version_check", sql `version >= 0`)]);
 export const posts = pgTable("scriptum_posts", {
     organizationId: organizationId(),
     id: uuid("id").notNull(),
     createdBy: text("created_by").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: createdAt("created_at"),
 }, table => [primaryKey({ columns: [table.organizationId, table.id] })]);
 export const revisions = pgTable("scriptum_revisions", {
     organizationId: organizationId(),
@@ -27,14 +29,22 @@ export const revisions = pgTable("scriptum_revisions", {
     translatedFromLanguage: text("translated_from_language"),
     translatedFromRevisionId: uuid("translated_from_revision_id"),
     proposalId: uuid("proposal_id"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-}, table => [primaryKey({ columns: [table.organizationId, table.id] })]);
+    createdAt: createdAt("created_at"),
+}, table => [primaryKey({ columns: [table.organizationId, table.id] }),
+    foreignKey({ name: "scriptum_revisions_organization_id_post_id_fkey", columns: [table.organizationId, table.postId], foreignColumns: [posts.organizationId, posts.id] }),
+    foreignKey({ name: "scriptum_revisions_organization_id_parent_revision_id_fkey", columns: [table.organizationId, table.parentRevisionId], foreignColumns: [table.organizationId, table.id] }),
+    foreignKey({ name: "scriptum_revisions_organization_id_translated_from_revisio_fkey", columns: [table.organizationId, table.translatedFromRevisionId], foreignColumns: [table.organizationId, table.id] }),
+    check("scriptum_revisions_state_check", sql `state IN ('draft', 'review', 'approved', 'published')`),
+]);
 export const variants = pgTable("scriptum_variants", {
     organizationId: organizationId(),
     postId: uuid("post_id").notNull(),
     language: text("language").notNull(),
     currentRevisionId: uuid("current_revision_id").notNull(),
-}, table => [primaryKey({ columns: [table.organizationId, table.postId, table.language] })]);
+}, table => [primaryKey({ columns: [table.organizationId, table.postId, table.language] }),
+    foreignKey({ name: "scriptum_variants_organization_id_post_id_fkey", columns: [table.organizationId, table.postId], foreignColumns: [posts.organizationId, posts.id] }),
+    foreignKey({ name: "scriptum_variants_organization_id_current_revision_id_fkey", columns: [table.organizationId, table.currentRevisionId], foreignColumns: [revisions.organizationId, revisions.id] }),
+]);
 export const transitions = pgTable("scriptum_transitions", {
     organizationId: organizationId(),
     id: bigint("id", { mode: "number" }).generatedAlwaysAsIdentity(),
@@ -42,16 +52,22 @@ export const transitions = pgTable("scriptum_transitions", {
     fromState: text("from_state"),
     toState: text("to_state").notNull(),
     actorId: text("actor_id").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-}, table => [primaryKey({ columns: [table.organizationId, table.id] })]);
+    createdAt: createdAt("created_at"),
+}, table => [primaryKey({ columns: [table.organizationId, table.id] }),
+    foreignKey({ name: "scriptum_transitions_organization_id_revision_id_fkey", columns: [table.organizationId, table.revisionId], foreignColumns: [revisions.organizationId, revisions.id] }),
+]);
 export const publications = pgTable("scriptum_publications", {
     organizationId: organizationId(),
     postId: uuid("post_id").notNull(),
     language: text("language").notNull(),
     revisionId: uuid("revision_id").notNull(),
     slug: text("slug").notNull(),
-    publishedAt: timestamp("published_at", { withTimezone: true }).notNull().defaultNow(),
-}, table => [primaryKey({ columns: [table.organizationId, table.postId, table.language] })]);
+    publishedAt: createdAt("published_at"),
+}, table => [primaryKey({ columns: [table.organizationId, table.postId, table.language] }),
+    unique("scriptum_publications_organization_id_language_slug_key").on(table.organizationId, table.language, table.slug),
+    foreignKey({ name: "scriptum_publications_organization_id_post_id_fkey", columns: [table.organizationId, table.postId], foreignColumns: [posts.organizationId, posts.id] }),
+    foreignKey({ name: "scriptum_publications_organization_id_revision_id_fkey", columns: [table.organizationId, table.revisionId], foreignColumns: [revisions.organizationId, revisions.id] }),
+]);
 export const publicationHistory = pgTable("scriptum_publication_history", {
     organizationId: organizationId(),
     id: bigint("id", { mode: "number" }).generatedAlwaysAsIdentity(),
@@ -61,8 +77,10 @@ export const publicationHistory = pgTable("scriptum_publication_history", {
     previousRevisionId: uuid("previous_revision_id"),
     slug: text("slug").notNull(),
     actorId: text("actor_id").notNull(),
-    publishedAt: timestamp("published_at", { withTimezone: true }).notNull().defaultNow(),
-}, table => [primaryKey({ columns: [table.organizationId, table.id] })]);
+    publishedAt: createdAt("published_at"),
+}, table => [primaryKey({ columns: [table.organizationId, table.id] }),
+    foreignKey({ name: "scriptum_publication_history_organization_id_revision_id_fkey", columns: [table.organizationId, table.revisionId], foreignColumns: [revisions.organizationId, revisions.id] }),
+]);
 export const operations = pgTable("scriptum_operations", {
     organizationId: organizationId(),
     id: uuid("id").notNull(),
@@ -81,9 +99,16 @@ export const operations = pgTable("scriptum_operations", {
     regeneratesOperationId: uuid("regenerates_operation_id"),
     status: text("status", { enum: ["requested", "completed"] }).notNull(),
     proposalId: uuid("proposal_id"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: createdAt("created_at"),
     completedAt: timestamp("completed_at", { withTimezone: true }),
-}, table => [primaryKey({ columns: [table.organizationId, table.id] })]);
+}, table => [primaryKey({ columns: [table.organizationId, table.id] }),
+    unique("scriptum_operations_organization_id_key_hash_key").on(table.organizationId, table.keyHash),
+    foreignKey({ name: "scriptum_operations_organization_id_post_id_fkey", columns: [table.organizationId, table.postId], foreignColumns: [posts.organizationId, posts.id] }),
+    foreignKey({ name: "scriptum_operations_organization_id_source_revision_id_fkey", columns: [table.organizationId, table.sourceRevisionId], foreignColumns: [revisions.organizationId, revisions.id] }),
+    foreignKey({ name: "scriptum_operations_organization_id_target_base_revision_i_fkey", columns: [table.organizationId, table.targetBaseRevisionId], foreignColumns: [revisions.organizationId, revisions.id] }),
+    foreignKey({ name: "scriptum_operations_organization_id_regenerates_operation__fkey", columns: [table.organizationId, table.regeneratesOperationId], foreignColumns: [table.organizationId, table.id] }),
+    check("scriptum_operations_status_check", sql `status IN ('requested', 'completed')`),
+]);
 export const proposals = pgTable("scriptum_proposals", {
     organizationId: organizationId(),
     id: uuid("id").notNull(),
@@ -101,16 +126,24 @@ export const proposals = pgTable("scriptum_proposals", {
     decidedBy: text("decided_by"),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     acceptedRevisionId: uuid("accepted_revision_id"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-}, table => [primaryKey({ columns: [table.organizationId, table.id] })]);
+    createdAt: createdAt("created_at"),
+}, table => [primaryKey({ columns: [table.organizationId, table.id] }),
+    unique("scriptum_proposals_organization_id_operation_id_key").on(table.organizationId, table.operationId),
+    foreignKey({ name: "scriptum_proposals_organization_id_operation_id_fkey", columns: [table.organizationId, table.operationId], foreignColumns: [operations.organizationId, operations.id] }),
+    foreignKey({ name: "scriptum_proposals_organization_id_accepted_revision_id_fkey", columns: [table.organizationId, table.acceptedRevisionId], foreignColumns: [revisions.organizationId, revisions.id] }),
+    check("scriptum_proposals_state_check", sql `state IN ('pending', 'accepted', 'rejected', 'stale')`),
+    index("scriptum_proposals_pending").on(table.organizationId, table.postId).where(sql `state = 'pending'`),
+]);
 export const events = pgTable("scriptum_events", {
     organizationId: organizationId(),
     sequence: bigint("sequence", { mode: "number" }).generatedAlwaysAsIdentity(),
     type: text("type").notNull(),
     postId: uuid("post_id"),
     data: jsonb("data").$type().notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-}, table => [primaryKey({ columns: [table.organizationId, table.sequence] })]);
+    createdAt: createdAt("created_at"),
+}, table => [primaryKey({ columns: [table.organizationId, table.sequence] }),
+    uniqueIndex("scriptum_events_one_proposal_creation").on(table.organizationId, sql `(data ->> 'proposalId')`).where(sql `type = 'proposal.created'`),
+]);
 export const tables = {
     policyVersions,
     posts,
