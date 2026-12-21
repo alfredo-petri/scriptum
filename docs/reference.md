@@ -1,6 +1,6 @@
 # API reference
 
-Public contract of `@alfredo-petri/scriptum` v0.4.0. Everything not listed here is internal.
+Public contract of `@alfredo-petri/scriptum` v0.4.1. Everything not listed here is internal.
 
 ## Imports
 
@@ -136,9 +136,11 @@ Reads that filter instead of failing (`listVariants`, `listPublished`, `getMedia
 
 ## Telemetry
 
-`telemetry.record(event)` is called once per command with `command`, `outcome` (`ok`, an error code, or `internal_error` for a thrown programming error), `durationMs`, `policyAttempts`, `packageVersion` and, for completions, the reported `usage`. Events never carry titles, slugs, blocks, media keys, prompts, organization or actor IDs. Forward them to OpenTelemetry or your metrics backend.
+`telemetry.record(event)` uses `command`, `outcome` (`ok`, an error code, or `internal_error` for an unexpected programming error), `durationMs`, `policyAttempts`, `packageVersion` and, for completions, the reported `usage`. Events never carry titles, slugs, blocks, media keys, prompts, organization, post, schedule or actor IDs, language, error messages or cursors. Forward them to OpenTelemetry or your metrics backend.
 
-Keep `record` fast and non-blocking. If it throws, or returns a promise that rejects, Scriptum ignores the failure and returns the command result unchanged. Refused slug lookups are counted as `not_found` (since 0.2.1).
+Commands emit one event. `runDuePublications` also emits one invocation event `command: "runDuePublications"` and one event `command: "runDuePublications.item"` per examined item, with no `usage`. Invocation `policyAttempts` is 0; item `policyAttempts` counts the policy decisions for that item (1–3, or 0 before asking). Item `outcome` is `ok` for executed or skipped items, `access_denied`/`conflict` for the terminal failed outcome, `unavailable` for transient failure and `internal_error` for an unexpected defect; the unexpected defect remains counted in the legacy report's `unavailable` while telemetry separates it from transient failures. Invocation outcomes are `ok` (batch finished, even with failed items), `invalid_input` (no listing), `unavailable` (transient listing error returned as retryable `unavailable`) or `internal_error` (unexpected listing error recorded before being rethrown). Relative to the legacy report, `executed`/`skipped` map to item `ok`, `failed` to `access_denied` + `conflict`, and `unavailable` to item `unavailable` + `internal_error`; the invocation event is separate.
+
+Keep `record` fast and non-blocking. If it throws, or returns a promise that rejects, Scriptum ignores the failure per event and never changes the result or later events. Refused slug lookups are counted as `not_found` (since 0.2.1).
 
 ## Limits
 
