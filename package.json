@@ -43,8 +43,13 @@
   },
   "devDependencies": {
     "@changesets/cli": "3.2.0",
+    "@tiptap/core": "3.35.3",
+    "@tiptap/extension-table": "3.35.3",
+    "@tiptap/pm": "3.35.3",
+    "@tiptap/starter-kit": "3.35.3",
     "@types/node": "26.6.12",
     "@types/pg": "8.23.1",
+    "happy-dom": "21.0.4",
     "pg": "8.23.1",
     "typescript": "6.0.3",
     "vitest": "4.1.12"
