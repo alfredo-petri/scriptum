@@ -1,24 +1,43 @@
+import { type BlocksDefinition } from "./blocks.ts";
 import type { Store } from "./store.ts";
-import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, Limits, OperationView, PolicyPort, ProposalView, PublishedLookup, PublishedView, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
-/** Named points where tests may pause or inject faults. Do not use in production. */
+import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, Limits, OperationView, PolicyPort, ProposalView, ListEventsInput, ListPublishedInput, EventPage, CompareInput, MediaStoragePort, MediaUsage, RestoreInput, RevisionComparison, VariantSummary, MediaView, PublishedLookup, PublishedPage, PublishedView, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
+/**
+ * Named points where tests may pause or inject faults. Do not use in production.
+ * @deprecated Since 0.3.0; wrap the `Store` port instead. Removed in a later minor release.
+ */
 export type Checkpoint = "authorized" | "policy.locked" | "operation.before-insert" | "proposal.inserted";
 export interface ScriptumOptions {
     store: Store;
     policy: PolicyPort;
-    blocks: BlockSchema;
+    /**
+     * Block registry for Tiptap JSON documents (stored as `tiptap@1`). Required unless `blocks` is set.
+     * Build it with `defineBlocks`.
+     */
+    content?: BlocksDefinition;
+    /**
+     * Standard Schema validator for host-format documents (0.2). When `content` is also set, both must accept a document.
+     * @deprecated Prefer `content`; kept for documents in the host format.
+     */
+    blocks?: BlockSchema;
+    /** Host media storage; required to register media and to store documents that reference it. */
+    media?: MediaStoragePort;
     /** Languages enabled by the host (BCP 47). */
     languages: string[];
     telemetry?: TelemetryPort;
     limits?: Partial<Limits>;
+    /** @deprecated Since 0.3.0; wrap the `Store` port to pause or inject faults in tests. */
     checkpoint?: (name: Checkpoint) => void | Promise<void>;
 }
 export interface Scriptum {
+    /** `mediaKeys`: registered keys used by the new revision (document and SEO), sorted. */
     createPost(ctx: Context, input: CreatePostInput): Promise<Result<{
         postId: string;
         revisionId: string;
+        mediaKeys: string[];
     }>>;
     saveDraft(ctx: Context, input: SaveDraftInput): Promise<Result<{
         revisionId: string;
+        mediaKeys: string[];
     }>>;
     submitForReview(ctx: Context, input: RevisionRef): Promise<Result<{
         revisionId: string;
@@ -41,6 +60,7 @@ export interface Scriptum {
         proposalId: string;
     }): Promise<Result<{
         revisionId: string;
+        mediaKeys: string[];
     }>>;
     rejectProposal(ctx: Context, input: {
         proposalId: string;
@@ -55,6 +75,32 @@ export interface Scriptum {
         language: string;
     }): Promise<Result<VariantView>>;
     getPublished(ctx: Context, input: PublishedLookup): Promise<Result<PublishedView>>;
+    /** Lists publications in one language, newest first publication first, with a stable cursor. */
+    listPublished(ctx: Context, input: ListPublishedInput): Promise<Result<PublishedPage>>;
+    /** Every language of a post the actor may read, with state, publication and translation origin. */
+    listVariants(ctx: Context, input: {
+        postId: string;
+    }): Promise<Result<VariantSummary[]>>;
+    /** Field and block differences between two revisions of the same post and language. */
+    compareRevisions(ctx: Context, input: CompareInput): Promise<Result<RevisionComparison>>;
+    /** New draft with the content of an older revision of the same language; approval is not inherited. */
+    restoreRevision(ctx: Context, input: RestoreInput): Promise<Result<{
+        revisionId: string;
+        mediaKeys: string[];
+    }>>;
+    /** Revisions and publications that reference a media key, limited to languages the actor may read. */
+    getMediaUsage(ctx: Context, input: {
+        key: string;
+    }): Promise<Result<MediaUsage>>;
+    /** Registers a key from the host storage so documents can reference it. */
+    registerMedia(ctx: Context, input: {
+        key: string;
+    }): Promise<Result<MediaView>>;
+    /**
+     * Host call without a context: events of one organization in delivery order. Each committed event is
+     * returned exactly once to a reader that always passes back the returned cursor.
+     */
+    listEvents(input: ListEventsInput): Promise<Result<EventPage>>;
     /** Call after the host commits a revocation; decisions taken under older versions stop producing effects. */
     advancePolicyVersion(organizationId: string): Promise<number>;
 }

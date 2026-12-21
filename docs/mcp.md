@@ -6,7 +6,7 @@ Use Git, Node 26 LTS and pnpm 11.8.0. Put the two tagged checkouts side by side.
 
 ```sh
 git clone --branch v0.1.0 https://github.com/alfredo-petri/morphic.git
-git clone --branch v0.2.1 https://github.com/alfredo-petri/scriptum.git
+git clone --branch v0.3.0 https://github.com/alfredo-petri/scriptum.git
 pnpm --dir morphic install --frozen-lockfile
 pnpm --dir scriptum install --frozen-lockfile
 pnpm --dir scriptum test:docs
@@ -25,7 +25,7 @@ pnpm --dir scriptum test:docs
 
 Call `docs_version` then `docs_index` with `{}`. Try `docs_search` with `{"query":"translation"}`, `docs_read` with `{"id":"quickstart"}` and `docs_read_section` with `{"id":"reference","section":"Revocation"}`. Use the exact titles in the index. Every guide in this manual is available, and resources such as `scriptum://docs/agents` return the same Markdown via `resources/read`.
 
-Use the `scriptum-docs` skill over MCP Skills or load `.agents/skills/scriptum-docs/SKILL.md` in compatible clients. Example: “Find the translation workflow and identify which actions need review.” This server only reads documentation: it never writes or publishes content. Editorial commands run in your application through the library; an authoring MCP server is planned.
+Use the `scriptum-docs` skill over MCP Skills or load `.agents/skills/scriptum-docs/SKILL.md` in compatible clients. Example: “Find the translation workflow and identify which actions need review.” This server only reads documentation: it never writes or publishes content. To let MCP clients author content, mount the tool definitions from `@alfredo-petri/scriptum/mcp` on your own authenticated MCP server ([authoring MCP tools](reference.md#authoring-mcp-tools)); they call the same commands as your UI.
 
 ## Troubleshooting
 

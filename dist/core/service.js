@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { defaultLimits, digest, schemas, validateDocument, zodIssues } from "./validation.js";
+import { compareRevisions, topLevel } from "./compare.js";
+import { checkDefinition, checkDocument, DOCUMENT_FORMAT } from "./blocks.js";
+import { ANY_LANGUAGE } from "./types.js";
+import { defaultLimits, digest, id, schemas, validateDocument, zodIssues } from "./validation.js";
 import { packageVersion } from "./version.js";
 const POLICY_ATTEMPTS = 3;
 class Failure extends Error {
@@ -19,9 +22,50 @@ function isTransient(error) {
     return false;
 }
 const RETRY = Symbol("retry");
+const tenant = (organizationId) => digest(["scriptum.cursor", organizationId]).slice(0, 16);
+const encodeCursor = (body) => `c1.${Buffer.from(JSON.stringify(body)).toString("base64url")}`;
+function decodeCursor(cursor) {
+    const invalid = () => fail("invalid_input", "Unknown or malformed cursor", [{ path: "cursor", message: "Pass back a cursor returned by Scriptum" }]);
+    if (!cursor.startsWith("c1."))
+        return invalid();
+    try {
+        const body = JSON.parse(Buffer.from(cursor.slice(3), "base64url").toString("utf8"));
+        return typeof body === "object" && body !== null && !Array.isArray(body) ? body : invalid();
+    }
+    catch {
+        return invalid();
+    }
+}
+/**
+ * Event cursors (version 2) carry the position and the identity of the last delivered event. Version 1 was
+ * only emitted by pre-release builds of 0.3.0 and is refused like any unknown cursor.
+ */
+function decodeEventCursor(organizationId, cursor) {
+    const body = decodeCursor(cursor);
+    const valid = body.v === 2 && body.k === "events" && body.o === tenant(organizationId)
+        && Number.isSafeInteger(body.p) && body.p >= 0
+        && (body.p === 0 ? body.e === null : typeof body.e === "string" && id.safeParse(body.e).success);
+    if (!valid)
+        return fail("invalid_input", "The cursor does not belong to this organization's events", [{ path: "after", message: "Invalid cursor" }]);
+    return { position: body.p, id: body.e };
+}
+function decodeListingCursor(organizationId, language, cursor) {
+    const body = decodeCursor(cursor);
+    const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+    if (body.v !== 1 || body.k !== "published" || body.o !== tenant(organizationId) || body.l !== language
+        || typeof body.t !== "string" || !iso.test(body.t) || typeof body.p !== "string" || !id.safeParse(body.p).success) {
+        return fail("invalid_input", "The cursor does not belong to this listing", [{ path: "cursor", message: "Invalid cursor" }]);
+    }
+    return { firstPublishedAt: body.t, postId: body.p };
+}
 const MOVED = Symbol("moved");
 export function createScriptum(options) {
     const { store, policy, blocks, telemetry } = options;
+    const registry = options.content;
+    if (!registry && !blocks)
+        throw new Error("createScriptum needs a block registry (`content`) or a `blocks` schema");
+    if (registry)
+        checkDefinition(registry);
     const limits = { ...defaultLimits, ...options.limits };
     const input = schemas(limits, options.languages);
     const checkpoint = async (name) => { await options.checkpoint?.(name); };
@@ -30,7 +74,7 @@ export function createScriptum(options) {
         const meter = { policyAttempts: 0 };
         const finish = (outcome) => {
             try {
-                telemetry?.record({
+                const pending = telemetry?.record({
                     command: name,
                     outcome,
                     durationMs: Math.round(performance.now() - started),
@@ -38,6 +82,9 @@ export function createScriptum(options) {
                     packageVersion,
                     ...(meter.usage ? { usage: meter.usage } : {}),
                 });
+                // An async implementation may reject later; that must never become an unhandled rejection.
+                if (pending instanceof Promise)
+                    pending.catch(() => { });
             }
             catch {
                 // Telemetry is best effort: the command outcome is already decided and possibly committed.
@@ -53,8 +100,10 @@ export function createScriptum(options) {
             const failure = error instanceof Failure
                 ? error
                 : isTransient(error) ? new Failure("unavailable", "Persistence is temporarily unavailable; retry the same request") : null;
-            if (!failure)
+            if (!failure) {
+                finish("internal_error");
                 throw error;
+            }
             finish(failure.error.code);
             return { ok: false, error: failure.error };
         }
@@ -66,9 +115,56 @@ export function createScriptum(options) {
         return parsed.data;
     }
     async function validContent(content) {
-        const issues = await validateDocument(blocks, content);
+        const issues = [];
+        let media = new Map();
+        if (registry) {
+            const checked = await checkDocument(registry, content.document, limits);
+            issues.push(...checked.issues);
+            media = checked.media;
+        }
+        if (blocks)
+            issues.push(...await validateDocument(blocks, content));
         if (issues.length > 0)
-            fail("invalid_input", "Document does not match the registered block schema", issues);
+            fail("invalid_input", "Document does not match the registered blocks", issues);
+        const image = content.seo?.imageMediaKey;
+        if (image)
+            media.set(image, [...(media.get(image) ?? []), ["image/*"]]);
+        if (media.size > limits.mediaPerRevision)
+            fail("invalid_input", `More than ${limits.mediaPerRevision} media keys`);
+        return { format: registry ? DOCUMENT_FORMAT : "host", media };
+    }
+    /** Media keys referenced by stored content, without validating it again (redeliveries return the stored result's keys). */
+    async function mediaKeysOf(content) {
+        const keys = new Set(registry ? (await checkDocument(registry, content.document, limits)).media.keys() : []);
+        if (content.seo?.imageMediaKey)
+            keys.add(content.seo.imageMediaKey);
+        return [...keys].sort();
+    }
+    const accepts = (types, mimeType) => types.some(type => (type.endsWith("/*") ? mimeType.startsWith(type.slice(0, -1)) : type === mimeType));
+    /** Inside the write transaction: every key must be registered in the organization with an accepted type. */
+    async function verifyMedia(tx, org, checked) {
+        const keys = [...checked.media.keys()].sort();
+        if (keys.length === 0)
+            return keys;
+        const found = new Map((await tx.getMedia(org, keys)).map(record => [record.key, record]));
+        const issues = [];
+        for (const key of keys) {
+            const record = found.get(key);
+            if (!record)
+                issues.push({ path: "document", message: `Media key "${key}" is not registered` });
+            else if (!checked.media.get(key).every(types => accepts(types, record.mimeType))) {
+                issues.push({ path: "document", message: `Media key "${key}" has an unaccepted type ${record.mimeType}` });
+            }
+        }
+        if (issues.length > 0)
+            fail("invalid_input", "Media references are not valid", issues);
+        return keys;
+    }
+    /** Links the revision to its media and returns the keys, sorted, for the command result (R2). */
+    async function attachMedia(tx, org, revisionId, checked) {
+        const keys = await verifyMedia(tx, org, checked);
+        await tx.insertRevisionMedia(org, revisionId, keys);
+        return keys;
     }
     const actor = (ctx) => ({ type: "actor", id: ctx.actor.id, kind: ctx.actor.kind });
     function human(ctx) {
@@ -127,6 +223,30 @@ export function createScriptum(options) {
         return fail("unavailable", "Access policy changed during the request; retry");
     }
     const read = (work) => store.transaction(work);
+    /** Origin of a translated revision and whether its source moved on (D02: a signal only). */
+    async function translationOf(tx, org, revision) {
+        if (!revision.translatedFromLanguage || !revision.translatedFromRevisionId)
+            return null;
+        const currentSource = await currentRevisionId(tx, org, revision.postId, revision.translatedFromLanguage);
+        return {
+            sourceLanguage: revision.translatedFromLanguage,
+            sourceRevisionId: revision.translatedFromRevisionId,
+            currentSourceRevisionId: currentSource,
+            outdated: currentSource !== revision.translatedFromRevisionId,
+        };
+    }
+    /** Per-item policy decisions for reads that filter instead of failing (alternates, listings). */
+    async function decide(ctx, checks) {
+        if (checks.length === 0)
+            return [];
+        const policyVersion = await read(tx => tx.readPolicyVersion(ctx.organizationId));
+        try {
+            return await Promise.all(checks.map(async (check) => (await policy.authorize({ organizationId: ctx.organizationId, policyVersion, ...check })) === true));
+        }
+        catch {
+            return fail("unavailable", "The access policy could not decide; retry");
+        }
+    }
     async function currentRevisionId(tx, organizationId, postId, language) {
         return (await tx.getVariant(organizationId, postId, language))?.currentRevisionId ?? null;
     }
@@ -134,8 +254,10 @@ export function createScriptum(options) {
         if (!(await tx.lockPost(organizationId, postId, mode)))
             fail("not_found", "Post not found");
     }
-    async function staleDependents(tx, organizationId, postId, language) {
-        for (const proposalId of await tx.staleDependentProposals(organizationId, postId, language)) {
+    /** Locks and updates rows, so it runs before the first event of the transaction (lock rule). */
+    const staleDependents = (tx, organizationId, postId, language) => tx.staleDependentProposals(organizationId, postId, language);
+    async function staledEvents(tx, organizationId, postId, language, proposalIds) {
+        for (const proposalId of proposalIds) {
             await tx.insertEvent(organizationId, { type: "proposal.staled", postId, data: { proposalId, language } });
         }
     }
@@ -242,22 +364,24 @@ export function createScriptum(options) {
         targetBaseRevisionId: proposal.targetBaseRevisionId,
         agentVersion: proposal.agentVersion,
         state: proposal.state,
-        result: proposal.result,
+        result: contentOf(proposal.result),
         usage: proposal.usage,
         decidedBy: proposal.decidedBy,
         acceptedRevisionId: proposal.acceptedRevisionId,
     });
+    const seoOf = (seo) => ({ ...seo, noindex: seo?.noindex ?? false });
     const contentOf = (record) => ({
         title: record.title,
         slug: record.slug,
         excerpt: record.excerpt,
         metadata: record.metadata,
         document: record.document,
+        seo: seoOf(record.seo),
     });
     return {
         createPost: (ctx, raw) => command("createPost", ctx, async (meter) => {
             const data = parse(input.createPost, raw);
-            await validContent(data);
+            const checked = await validContent(data);
             human(ctx);
             const org = ctx.organizationId;
             return authorized(ctx, meter, [{ principal: actor(ctx), action: "post.create", language: data.language }], async (tx) => {
@@ -267,16 +391,18 @@ export function createScriptum(options) {
                 await tx.insertRevision(org, {
                     id: revisionId, postId, language: data.language, state: "draft", parentRevisionId: null, authorId: ctx.actor.id,
                     ...contentOf(data), translatedFromLanguage: null, translatedFromRevisionId: null, proposalId: null,
+                    documentFormat: checked.format, restoredFromRevisionId: null,
                 });
+                const mediaKeys = await attachMedia(tx, org, revisionId, checked);
                 await tx.setCurrentRevision(org, postId, data.language, revisionId);
                 await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
                 await tx.insertEvent(org, { type: "revision.saved", postId, data: { revisionId, language: data.language } });
-                return { postId, revisionId };
+                return { postId, revisionId, mediaKeys };
             });
         }),
         saveDraft: (ctx, raw) => command("saveDraft", ctx, async (meter) => {
             const data = parse(input.saveDraft, raw);
-            await validContent(data);
+            const checked = await validContent(data);
             human(ctx);
             const org = ctx.organizationId;
             const check = { principal: actor(ctx), action: "revision.edit", language: data.language, postId: data.postId };
@@ -293,12 +419,15 @@ export function createScriptum(options) {
                     translatedFromLanguage: parent?.translatedFromLanguage ?? null,
                     translatedFromRevisionId: parent?.translatedFromRevisionId ?? null,
                     proposalId: null,
+                    documentFormat: checked.format, restoredFromRevisionId: null,
                 });
+                const mediaKeys = await attachMedia(tx, org, revisionId, checked);
                 await tx.setCurrentRevision(org, data.postId, data.language, revisionId);
                 await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
+                const staled = await staleDependents(tx, org, data.postId, data.language);
                 await tx.insertEvent(org, { type: "revision.saved", postId: data.postId, data: { revisionId, language: data.language } });
-                await staleDependents(tx, org, data.postId, data.language);
-                return { revisionId };
+                await staledEvents(tx, org, data.postId, data.language, staled);
+                return { revisionId, mediaKeys };
             });
         }),
         submitForReview: (ctx, raw) => command("submitForReview", ctx, async (meter) => {
@@ -326,7 +455,8 @@ export function createScriptum(options) {
                 const revision = (await tx.getRevision(org, data.revisionId));
                 if (revision.state !== "approved")
                     fail("conflict", "Only an approved revision can be published");
-                const previous = (await tx.getPublication(org, data.postId, data.language))?.revisionId ?? null;
+                const before = await tx.getPublication(org, data.postId, data.language);
+                const previous = before?.revisionId ?? null;
                 if (previous !== data.expectedPublishedRevisionId)
                     fail("conflict", "The publication changed since it was read");
                 const published = await tx.setPublication(org, {
@@ -339,7 +469,10 @@ export function createScriptum(options) {
                 await tx.insertEvent(org, {
                     type: "publication.published",
                     postId: data.postId,
-                    data: { revisionId: data.revisionId, previousRevisionId: previous, language: data.language },
+                    data: {
+                        revisionId: data.revisionId, previousRevisionId: previous, language: data.language,
+                        slug: revision.slug, previousSlug: before?.slug ?? null,
+                    },
                 });
                 return { revisionId: data.revisionId };
             });
@@ -388,7 +521,7 @@ export function createScriptum(options) {
         }),
         completeTranslation: (ctx, raw) => command("completeTranslation", ctx, async (meter) => {
             const data = parse(input.completion, raw);
-            await validContent(data.result);
+            const checked = await validContent(data.result);
             meter.usage = data.usage;
             const org = ctx.organizationId;
             const known = await findOperation(ctx, data.operationId);
@@ -400,7 +533,7 @@ export function createScriptum(options) {
                 const operation = (await tx.getOperation(org, data.operationId, true));
                 if (operation.status === "completed") {
                     const existing = (await tx.getProposal(org, operation.proposalId, false));
-                    return { proposalId: existing.id, state: existing.state, created: false };
+                    return { proposalId: existing.id, state: existing.state, created: false, mediaKeys: await mediaKeysOf(existing.result) };
                 }
                 const { usage } = data;
                 const issues = [];
@@ -412,6 +545,7 @@ export function createScriptum(options) {
                     issues.push({ path: "usage.durationMs", message: "Exceeds the frozen limit" });
                 if (issues.length > 0)
                     fail("invalid_input", "The result exceeds the limits frozen in the request", issues);
+                const mediaKeys = await verifyMedia(tx, org, checked);
                 await lockPost(tx, org, operation.postId, "share");
                 const current = (await currentRevisionId(tx, org, operation.postId, operation.sourceLanguage)) === operation.sourceRevisionId
                     && (await currentRevisionId(tx, org, operation.postId, operation.targetLanguage)) === operation.targetBaseRevisionId;
@@ -433,6 +567,7 @@ export function createScriptum(options) {
                 };
                 await tx.insertProposal(org, proposal);
                 await checkpoint("proposal.inserted");
+                await tx.completeOperation(org, operation.id, proposal.id);
                 await tx.insertEvent(org, {
                     type: "proposal.created",
                     postId: operation.postId,
@@ -444,8 +579,7 @@ export function createScriptum(options) {
                         state: proposal.state,
                     },
                 });
-                await tx.completeOperation(org, operation.id, proposal.id);
-                return { proposalId: proposal.id, state: proposal.state, created: true };
+                return { proposalId: proposal.id, state: proposal.state, created: true, mediaKeys };
             });
         }),
         acceptProposal: (ctx, raw) => command("acceptProposal", ctx, async (meter) => {
@@ -453,6 +587,7 @@ export function createScriptum(options) {
             human(ctx);
             const org = ctx.organizationId;
             const known = await findProposal(ctx, proposalId);
+            const checked = await validContent(known.result);
             const checks = [
                 { principal: actor(ctx), action: "proposal.decide", language: known.targetLanguage, postId: known.postId },
                 { principal: actor(ctx), action: "revision.edit", language: known.targetLanguage, postId: known.postId },
@@ -472,19 +607,21 @@ export function createScriptum(options) {
                 const revisionId = randomUUID();
                 await tx.insertRevision(org, {
                     id: revisionId, postId: proposal.postId, language: proposal.targetLanguage, state: "draft",
-                    parentRevisionId: proposal.targetBaseRevisionId, authorId: ctx.actor.id, ...proposal.result,
+                    parentRevisionId: proposal.targetBaseRevisionId, authorId: ctx.actor.id, ...contentOf(proposal.result),
                     translatedFromLanguage: proposal.sourceLanguage, translatedFromRevisionId: proposal.sourceRevisionId,
-                    proposalId: proposal.id,
+                    proposalId: proposal.id, documentFormat: checked.format, restoredFromRevisionId: null,
                 });
+                const mediaKeys = await attachMedia(tx, org, revisionId, checked);
                 await tx.setCurrentRevision(org, proposal.postId, proposal.targetLanguage, revisionId);
                 await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
                 await tx.decideProposal(org, proposalId, "accepted", ctx.actor.id, revisionId);
+                const staled = await staleDependents(tx, org, proposal.postId, proposal.targetLanguage);
                 await tx.insertEvent(org, { type: "proposal.accepted", postId: proposal.postId, data: { proposalId, revisionId } });
                 await tx.insertEvent(org, {
                     type: "revision.saved", postId: proposal.postId, data: { revisionId, language: proposal.targetLanguage },
                 });
-                await staleDependents(tx, org, proposal.postId, proposal.targetLanguage);
-                return { revisionId };
+                await staledEvents(tx, org, proposal.postId, proposal.targetLanguage, staled);
+                return { revisionId, mediaKeys };
             });
         }),
         rejectProposal: (ctx, raw) => command("rejectProposal", ctx, async (meter) => {
@@ -520,16 +657,7 @@ export function createScriptum(options) {
             return authorized(ctx, meter, [check], async (tx) => {
                 const variant = (await tx.getVariant(org, data.postId, data.language)) ?? fail("not_found", "Variant not found");
                 const revision = (await tx.getRevision(org, variant.currentRevisionId));
-                let translation = null;
-                if (revision.translatedFromLanguage && revision.translatedFromRevisionId) {
-                    const currentSource = await currentRevisionId(tx, org, data.postId, revision.translatedFromLanguage);
-                    translation = {
-                        sourceLanguage: revision.translatedFromLanguage,
-                        sourceRevisionId: revision.translatedFromRevisionId,
-                        currentSourceRevisionId: currentSource,
-                        outdated: currentSource !== revision.translatedFromRevisionId,
-                    };
-                }
+                const translation = await translationOf(tx, org, revision);
                 return {
                     postId: data.postId,
                     language: data.language,
@@ -541,6 +669,88 @@ export function createScriptum(options) {
                 };
             });
         }),
+        listVariants: (ctx, raw) => command("listVariants", ctx, async (meter) => {
+            const { postId } = parse(input.postRef, raw);
+            undelegated(ctx);
+            const org = ctx.organizationId;
+            meter.policyAttempts = 1;
+            const variants = await read(async (tx) => {
+                if (!(await tx.lockPost(org, postId, "share")))
+                    fail("not_found", "Post not found");
+                return Promise.all((await tx.listVariants(org, postId)).map(async (variant) => {
+                    const revision = (await tx.getRevision(org, variant.currentRevisionId));
+                    return {
+                        language: variant.language,
+                        revisionId: revision.id,
+                        state: revision.state,
+                        publishedRevisionId: variant.publishedRevisionId,
+                        translation: await translationOf(tx, org, revision),
+                    };
+                }));
+            });
+            const allowed = await decide(ctx, variants.map(variant => ({
+                principal: actor(ctx), action: "revision.read", language: variant.language, postId,
+            })));
+            return variants.filter((_, index) => allowed[index]);
+        }),
+        compareRevisions: (ctx, raw) => command("compareRevisions", ctx, async (meter) => {
+            const data = parse(input.compare, raw);
+            undelegated(ctx);
+            const org = ctx.organizationId;
+            const check = { principal: actor(ctx), action: "revision.read", language: data.language, postId: data.postId };
+            return authorized(ctx, meter, [check], async (tx) => {
+                const load = async (revisionId) => {
+                    const revision = await tx.getRevision(org, revisionId);
+                    return revision && revision.postId === data.postId && revision.language === data.language
+                        ? revision
+                        : fail("not_found", "Revision not found in this post and language");
+                };
+                const from = await load(data.fromRevisionId);
+                const to = await load(data.toRevisionId);
+                for (const [path, revision] of [["fromRevisionId", from], ["toRevisionId", to]]) {
+                    if (topLevel(revision.document).length > limits.documentNodes) {
+                        fail("invalid_input", `Comparison is limited to ${limits.documentNodes} top-level blocks per revision`, [{ path, message: "Too many top-level blocks to compare" }]);
+                    }
+                }
+                return compareRevisions(from, to);
+            });
+        }),
+        restoreRevision: (ctx, raw) => command("restoreRevision", ctx, async (meter) => {
+            const data = parse(input.restore, raw);
+            human(ctx);
+            const org = ctx.organizationId;
+            // Revision content is immutable, so it can be read and validated before the write transaction.
+            const source = await read(tx => tx.getRevision(org, data.revisionId));
+            if (!source || source.postId !== data.postId || source.language !== data.language) {
+                return fail("not_found", "Revision not found in this post and language");
+            }
+            const restored = contentOf(source);
+            const checked = await validContent(restored);
+            const check = { principal: actor(ctx), action: "revision.edit", language: data.language, postId: data.postId };
+            return authorized(ctx, meter, [check], async (tx) => {
+                await lockPost(tx, org, data.postId, "update");
+                if ((await currentRevisionId(tx, org, data.postId, data.language)) !== data.expectedRevisionId) {
+                    fail("conflict", "The revision changed since it was read; compare and resubmit");
+                }
+                const revisionId = randomUUID();
+                await tx.insertRevision(org, {
+                    id: revisionId, postId: data.postId, language: data.language, state: "draft",
+                    parentRevisionId: data.expectedRevisionId, authorId: ctx.actor.id, ...restored,
+                    translatedFromLanguage: source.translatedFromLanguage, translatedFromRevisionId: source.translatedFromRevisionId,
+                    proposalId: null, documentFormat: checked.format, restoredFromRevisionId: source.id,
+                });
+                const mediaKeys = await attachMedia(tx, org, revisionId, checked);
+                await tx.setCurrentRevision(org, data.postId, data.language, revisionId);
+                await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
+                const staled = await staleDependents(tx, org, data.postId, data.language);
+                await tx.insertEvent(org, {
+                    type: "revision.saved", postId: data.postId,
+                    data: { revisionId, language: data.language, restoredFromRevisionId: source.id },
+                });
+                await staledEvents(tx, org, data.postId, data.language, staled);
+                return { revisionId, mediaKeys };
+            });
+        }),
         getPublished: (ctx, raw) => command("getPublished", ctx, async (meter) => {
             const lookup = parse(input.published, raw);
             undelegated(ctx);
@@ -548,17 +758,26 @@ export function createScriptum(options) {
             const notFound = () => fail("not_found", "Nothing is published for this lookup");
             const view = async (tx, publication) => {
                 const revision = (await tx.getRevision(org, publication.revisionId));
+                const others = (await tx.listPostPublications(org, publication.postId)).filter(other => other.language !== publication.language);
                 return {
                     postId: publication.postId,
                     language: publication.language,
                     revisionId: revision.id,
                     publishedAt: publication.publishedAt,
+                    firstPublishedAt: publication.firstPublishedAt,
                     ...contentOf(revision),
+                    mediaKeys: await tx.getRevisionMedia(org, revision.id),
+                    alternates: others.map(other => ({ language: other.language, slug: other.slug })),
                 };
             };
-            const check = (postId) => ({ principal: actor(ctx), action: "publication.read", language: lookup.language, postId });
+            /** Keeps only alternates whose publication the actor may read; the policy is asked per language. */
+            const readableAlternates = async (published) => {
+                const allowed = await decide(ctx, published.alternates.map(alternate => check(published.postId, alternate.language)));
+                return { ...published, alternates: published.alternates.filter((_, index) => allowed[index]) };
+            };
+            const check = (postId, language = lookup.language) => ({ principal: actor(ctx), action: "publication.read", language, postId });
             if ("postId" in lookup) {
-                return authorized(ctx, meter, [check(lookup.postId)], async (tx) => view(tx, (await tx.getPublication(org, lookup.postId, lookup.language)) ?? notFound()));
+                return readableAlternates(await authorized(ctx, meter, [check(lookup.postId)], async (tx) => view(tx, (await tx.getPublication(org, lookup.postId, lookup.language)) ?? notFound())));
             }
             // Resolve the slug, ask the policy about that post, then confirm the slug still points to it.
             for (let attempt = 1; attempt <= POLICY_ATTEMPTS; attempt++) {
@@ -577,10 +796,134 @@ export function createScriptum(options) {
                     throw error;
                 }
                 if (outcome !== MOVED)
-                    return outcome;
+                    return readableAlternates(outcome);
             }
             return fail("unavailable", "The slug changed during the request; retry");
         }),
+        listPublished: (ctx, raw) => command("listPublished", ctx, async (meter) => {
+            const data = parse(input.listPublished, raw);
+            const org = ctx.organizationId;
+            // The cursor is input: it is checked before the delegation, like every other field.
+            const after = data.cursor ? decodeListingCursor(org, data.language, data.cursor) : null;
+            undelegated(ctx);
+            const rows = await authorized(ctx, meter, [{ principal: actor(ctx), action: "publication.read", language: data.language }], async (tx) => {
+                const page = await tx.listPublications(org, data.language, after, data.limit);
+                return Promise.all(page.map(async (publication) => ({ publication, revision: (await tx.getRevision(org, publication.revisionId)) })));
+            });
+            // Post-level policy, as for getPublished: refused posts are left out of the page.
+            const allowed = await decide(ctx, rows.map(({ publication }) => ({
+                principal: actor(ctx), action: "publication.read", language: data.language, postId: publication.postId,
+            })));
+            const items = rows.filter((_, index) => allowed[index]).map(({ publication, revision }) => ({
+                postId: publication.postId,
+                language: publication.language,
+                revisionId: revision.id,
+                slug: publication.slug,
+                title: revision.title,
+                excerpt: revision.excerpt,
+                seo: seoOf(revision.seo),
+                publishedAt: publication.publishedAt,
+                firstPublishedAt: publication.firstPublishedAt,
+            }));
+            const last = rows.at(-1)?.publication;
+            const cursor = rows.length === data.limit && last
+                ? encodeCursor({ v: 1, k: "published", o: tenant(org), l: data.language, t: last.listingKey, p: last.postId })
+                : null;
+            return { items, cursor };
+        }),
+        registerMedia: (ctx, raw) => command("registerMedia", ctx, async (meter) => {
+            const { key } = parse(input.media, raw);
+            human(ctx);
+            const port = options.media ?? fail("invalid_input", "No media storage port is configured");
+            const org = ctx.organizationId;
+            const checks = [{ principal: actor(ctx), action: "media.register", language: ANY_LANGUAGE }];
+            // Authorize before asking the host storage, so a refused actor cannot probe keys.
+            await authorized(ctx, meter, checks, async () => null);
+            let info;
+            try {
+                info = await port.stat({ organizationId: org, key });
+            }
+            catch {
+                return fail("unavailable", "The media storage could not answer; retry");
+            }
+            if (!info)
+                return fail("invalid_input", "The key does not exist in the media storage", [{ path: "key", message: "Unknown key" }]);
+            const valid = input.mediaInfo.safeParse(info);
+            if (!valid.success)
+                fail("invalid_input", "The media storage returned invalid metadata", zodIssues(valid.error));
+            const stat = valid.data;
+            return authorized(ctx, meter, checks, async (tx) => {
+                const info = {
+                    mimeType: stat.mimeType, bytes: stat.bytes,
+                    ...(stat.width === undefined ? {} : { width: stat.width }),
+                    ...(stat.height === undefined ? {} : { height: stat.height }),
+                };
+                const created = await tx.insertMedia(org, { key, ...info, createdBy: ctx.actor.id });
+                const record = created ? info : (await tx.getMedia(org, [key]))[0];
+                if (created)
+                    await tx.insertEvent(org, { type: "media.registered", postId: null, data: { key } });
+                return {
+                    key, mimeType: record.mimeType, bytes: record.bytes,
+                    ...(record.width === undefined ? {} : { width: record.width }),
+                    ...(record.height === undefined ? {} : { height: record.height }),
+                    created,
+                };
+            });
+        }),
+        getMediaUsage: (ctx, raw) => command("getMediaUsage", ctx, async (meter) => {
+            const { key } = parse(input.media, raw);
+            undelegated(ctx);
+            const org = ctx.organizationId;
+            const usage = await authorized(ctx, meter, [{ principal: actor(ctx), action: "media.read", language: ANY_LANGUAGE }], async (tx) => {
+                if ((await tx.getMedia(org, [key])).length === 0)
+                    fail("not_found", "Media key not found");
+                return tx.getMediaUsage(org, key);
+            });
+            const allowed = await decide(ctx, [
+                ...usage.revisions.map(item => ({ principal: actor(ctx), action: "revision.read", language: item.language, postId: item.postId })),
+                ...usage.publications.map(item => ({ principal: actor(ctx), action: "publication.read", language: item.language, postId: item.postId })),
+            ]);
+            return {
+                key,
+                revisions: usage.revisions.filter((_, index) => allowed[index]),
+                publications: usage.publications.filter((_, index) => allowed[usage.revisions.length + index]),
+            };
+        }),
+        listEvents: async (raw) => {
+            const parsed = input.listEvents.safeParse(raw);
+            if (!parsed.success)
+                return { ok: false, error: new Failure("invalid_input", "Invalid input", zodIssues(parsed.error)).error };
+            const data = parsed.data;
+            try {
+                const after = data.after ? decodeEventCursor(data.organizationId, data.after) : { position: 0, id: null };
+                const rows = await store.transaction(async (tx) => {
+                    // The event the cursor points to must still be the one delivered. A different or missing event means this
+                    // database is not the one the cursor was read from (an older backup was restored): never skip silently.
+                    if (after.position > 0 && (await tx.getEventId(data.organizationId, after.position)) !== after.id) {
+                        fail("invalid_input", "The cursor does not match this organization's events; was an older backup restored?", [{ path: "after", message: "Reset the consumer to null and rebuild from listPublished" }]);
+                    }
+                    return tx.listEvents(data.organizationId, after.position, data.limit);
+                });
+                const last = rows.at(-1);
+                return {
+                    ok: true,
+                    value: {
+                        events: rows.map(row => ({ type: row.type, postId: row.postId, data: row.data, createdAt: row.createdAt })),
+                        cursor: encodeCursor({
+                            v: 2, k: "events", o: tenant(data.organizationId),
+                            p: last?.position ?? after.position, e: last?.id ?? after.id,
+                        }),
+                    },
+                };
+            }
+            catch (error) {
+                if (error instanceof Failure)
+                    return { ok: false, error: error.error };
+                if (isTransient(error))
+                    return { ok: false, error: new Failure("unavailable", "Persistence is temporarily unavailable; retry").error };
+                throw error;
+            }
+        },
         advancePolicyVersion: organizationId => store.transaction(tx => tx.advancePolicyVersion(organizationId)),
     };
 }

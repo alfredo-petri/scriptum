@@ -54,6 +54,11 @@ export type PolicyAction =
   | "translation.complete"
   | "proposal.read"
   | "proposal.decide"
+  | "media.register"
+  | "media.read"
+
+/** Language sent to the policy for organization-wide resources such as media; never an enabled language. */
+export const ANY_LANGUAGE = "*"
 
 export type Principal =
   | { type: "actor"; id: string; kind: Actor["kind"] }
@@ -91,7 +96,8 @@ export type BlockSchemaResult =
 
 export interface TelemetryEvent {
   command: string
-  outcome: "ok" | ErrorCode
+  /** `internal_error` marks an unexpected (programming) error, which is also thrown to the caller. */
+  outcome: "ok" | ErrorCode | "internal_error"
   durationMs: number
   policyAttempts: number
   packageVersion: string
@@ -99,7 +105,8 @@ export interface TelemetryEvent {
 }
 
 export interface TelemetryPort {
-  record(event: TelemetryEvent): void
+  /** Keep it fast; a thrown error or a rejected promise is ignored and never changes the command result. */
+  record(event: TelemetryEvent): void | Promise<void>
 }
 
 export interface Limits {
@@ -109,7 +116,35 @@ export interface Limits {
   metadataBytes: number
   documentBytes: number
   optionsBytes: number
+  /** Nodes in a registered (Tiptap) document, text nodes included. */
+  documentNodes: number
+  documentDepth: number
+  /** UTF-8 bytes of a code block or diagram source. */
+  codeBytes: number
+  alt: number
+  seoTitle: number
+  seoDescription: number
+  canonicalPath: number
+  mediaPerRevision: number
+  /** Rows and cells per row of a `table` capability node. */
+  tableRows: number
+  tableColumns: number
+  /** Maximum page size of `listPublished` and `listEvents`. */
+  pageSize: number
 }
+
+/** Search metadata of one revision, in its language. */
+export interface Seo {
+  title?: string | undefined
+  description?: string | undefined
+  /** Site-relative path such as `/en/queues`; never an absolute or protocol-relative URL. */
+  canonicalPath?: string | undefined
+  noindex: boolean
+  /** Registered media key for social previews. */
+  imageMediaKey?: string | undefined
+}
+
+export type SeoInput = Omit<Seo, "noindex"> & { noindex?: boolean }
 
 export interface Content {
   title: string
@@ -117,6 +152,8 @@ export interface Content {
   excerpt: string
   metadata: JsonObject
   document: JsonValue
+  /** Optional on input (defaults to `{ noindex: false }`); always present on reads. */
+  seo?: SeoInput
 }
 
 export interface CreatePostInput extends Content {
@@ -224,6 +261,8 @@ export interface CompletionView {
   proposalId: string
   state: ProposalState
   created: boolean
+  /** Registered media keys used by the stored result, sorted. */
+  mediaKeys: string[]
 }
 
 export interface VariantView {
@@ -241,11 +280,129 @@ export interface VariantView {
   } | null
 }
 
+export type PublishedLookup = { postId: string; language: string } | { slug: string; language: string }
+
+export interface PublishedAlternate {
+  language: string
+  slug: string
+}
+
 export interface PublishedView extends Content {
   postId: string
   language: string
   revisionId: string
   publishedAt: Date
+  firstPublishedAt: Date
+  seo: Seo
+  /** Media keys referenced by the document and SEO; resolve URLs in the host. */
+  mediaKeys: string[]
+  /** Other languages of the same post with a publication the actor may read. */
+  alternates: PublishedAlternate[]
 }
 
-export type PublishedLookup = { postId: string; language: string } | { slug: string; language: string }
+export interface ListPublishedInput {
+  language: string
+  /** Opaque cursor from a previous page, or omitted for the first page. */
+  cursor?: string | null
+  limit?: number
+}
+
+export interface PublishedSummary {
+  postId: string
+  language: string
+  revisionId: string
+  slug: string
+  title: string
+  excerpt: string
+  seo: Seo
+  publishedAt: Date
+  firstPublishedAt: Date
+}
+
+export interface PublishedPage {
+  items: PublishedSummary[]
+  /** Pass to the next call; null when there are no more items. */
+  cursor: string | null
+}
+
+export interface ListEventsInput {
+  organizationId: string
+  /** Opaque cursor returned by the previous call, or null to start from the first event. */
+  after: string | null
+  limit?: number
+}
+
+export interface EventView {
+  type: string
+  postId: string | null
+  data: Record<string, string | number | boolean | null>
+  createdAt: Date
+}
+
+export interface EventPage {
+  events: EventView[]
+  /** Always returned: store it and pass it back unchanged. */
+  cursor: string
+}
+
+export interface MediaInfo {
+  mimeType: string
+  bytes: number
+  width?: number
+  height?: number
+}
+
+/** Host storage. Scriptum only asks whether a key exists and what it holds; it never uploads or builds URLs. */
+export interface MediaStoragePort {
+  stat(input: { organizationId: string; key: string }): MediaInfo | null | Promise<MediaInfo | null>
+}
+
+export interface MediaUsage {
+  key: string
+  /** Revisions that reference the key, in languages the actor may read. */
+  revisions: { postId: string; language: string; revisionId: string; state: RevisionState }[]
+  /** Current publications whose revision references the key, in languages the actor may read. */
+  publications: { postId: string; language: string; revisionId: string; slug: string }[]
+}
+
+export interface MediaView extends MediaInfo {
+  key: string
+  created: boolean
+}
+
+export interface CompareInput {
+  postId: string
+  language: string
+  fromRevisionId: string
+  toRevisionId: string
+}
+
+export interface RevisionComparison {
+  fromRevisionId: string
+  toRevisionId: string
+  /** Changed fields in a fixed order: title, slug, excerpt, metadata, seo. */
+  fields: { field: "title" | "slug" | "excerpt" | "metadata" | "seo"; from: JsonValue; to: JsonValue }[]
+  /** Top-level blocks aligned by a longest common subsequence; changed blocks carry their content. */
+  blocks: (
+    | { change: "unchanged"; fromIndex: number; toIndex: number }
+    | { change: "removed"; fromIndex: number; toIndex: null; block: JsonValue }
+    | { change: "added"; fromIndex: null; toIndex: number; block: JsonValue }
+  )[]
+}
+
+export interface RestoreInput {
+  postId: string
+  language: string
+  /** Older revision of the same post and language whose content becomes a new draft. */
+  revisionId: string
+  /** Current revision in this language, as read by the caller. */
+  expectedRevisionId: string
+}
+
+export interface VariantSummary {
+  language: string
+  revisionId: string
+  state: RevisionState
+  publishedRevisionId: string | null
+  translation: VariantView["translation"]
+}

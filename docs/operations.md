@@ -19,13 +19,27 @@ Node 26 LTS, PostgreSQL 16, 17 and 18 (CI runs 16 and 18), `pg` 8.23 or later 8.
 
 Run it as a deploy step, then start the application. v0.2.0 starts from an empty database: v0.1.0 had no tables.
 
+### Upgrading to 0.3.0
+
+`0002_editorial_content.sql` adds the document format, SEO and restore columns, media tables, the publication listing order and per-organization event positions, and the publication history → post foreign key. It numbers existing events per organization in sequence order and fills `first_published_at` from the publication history. It refuses, without changes, a database whose publication history has rows without a post (only possible through manual SQL): fix or delete those rows and migrate again.
+
+**Deploy order.** After this migration every event needs a delivery position, which only 0.3.0 assigns. A 0.2.x instance that writes after the migration commits fails with a `NOT NULL` violation on `position` and its write is rolled back. Upgrade with writes stopped:
+
+1. Stop 0.2.x writers (or enter maintenance mode); reads can continue.
+2. Back up, then run `migrate(pool)` from the 0.3.0 tag.
+3. Start 0.3.0 instances, then resume writes.
+
+Rolling back after step 2 means restoring the backup; 0.2.x cannot write to the migrated schema.
+
 ## Backup, restore and rollback
 
-Take a `pg_dump` before migrating. To roll back the application, deploy the previous tag against the same database only if it shipped the same migrations; otherwise restore the backup taken before migrating. Never edit or delete applied migration files, and never delete `scriptum_` rows to undo a migration: revisions, publications, proposals and events are the audit history.
+Take a `pg_dump` before migrating. Restoring a dump on another server or cluster keeps event cursors valid: delivery positions are data, not transaction IDs. Restoring a backup older than a consumer's saved event cursor loses the events in between, and new writes reuse their positions: `listEvents` detects it by the event identity stored in the cursor and refuses the cursor with `invalid_input`. As part of any restore from an older backup, reset event consumers to `null` and rebuild from `listPublished` ([publishing](publishing.md#backups-and-restores)). To roll back the application, deploy the previous tag against the same database only if it shipped the same migrations; otherwise restore the backup taken before migrating. Never edit or delete applied migration files, and never delete `scriptum_` rows to undo a migration: revisions, publications, proposals and events are the audit history.
 
 ## Concurrency model
 
-Writes to a post serialize on the post row; publication slugs are unique per organization and language; one proposal and one creation event exist per operation; operation keys are unique per organization. All of this is enforced by PostgreSQL constraints and locks, so any number of application instances can share the database. Keep model calls outside Scriptum calls: no command holds a transaction while your worker waits for a provider.
+Writes to a post serialize on the post row. Locks are always taken in the same order — policy version (shared), post, proposal or operation, then the organization's event counter — and no command takes a lock after appending its first event, so the counter is held only for the end of each write. Writes of one organization therefore commit their events one at a time; publication slugs are unique per organization and language; one proposal and one creation event exist per operation; operation keys are unique per organization. All of this is enforced by PostgreSQL constraints and locks, so any number of application instances can share the database. Keep model calls outside Scriptum calls: no command holds a transaction while your worker waits for a provider, and `registerMedia` asks your storage before opening its write transaction.
+
+Reads by slug use two short transactions (resolve, then read under the authorized post) and retry a bounded number of times if the slug moves meanwhile; `listPublished` adds one policy decision per item.
 
 ## Observability
 

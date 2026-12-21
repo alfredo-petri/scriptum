@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm"
-import { bigint, check, foreignKey, index, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core"
-import type { AgentReference, Content, ExecutionLimits, JsonObject, JsonValue, TranslationUsage } from "../core/types.ts"
+import { bigint, check, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core"
+import type { AgentReference, Content, ExecutionLimits, JsonObject, JsonValue, Seo, TranslationUsage } from "../core/types.ts"
 
 /** Mirrors `migrations/`, including constraint names; the parity test compares both against the database. */
 const organizationId = () => text("organization_id").notNull()
@@ -35,7 +35,12 @@ export const revisions = pgTable("scriptum_revisions", {
   translatedFromRevisionId: uuid("translated_from_revision_id"),
   proposalId: uuid("proposal_id"),
   createdAt: createdAt("created_at"),
+  documentFormat: text("document_format", { enum: ["host", "tiptap@1"] }).notNull().default("host"),
+  seo: jsonb("seo").$type<Partial<Seo>>().notNull().default({}),
+  restoredFromRevisionId: uuid("restored_from_revision_id"),
 }, table => [primaryKey({ columns: [table.organizationId, table.id] }),
+  foreignKey({ name: "scriptum_revisions_organization_id_restored_from_revisio_fkey", columns: [table.organizationId, table.restoredFromRevisionId], foreignColumns: [table.organizationId, table.id] }),
+  check("scriptum_revisions_document_format_check", sql`document_format IN ('host', 'tiptap@1')`),
   foreignKey({ name: "scriptum_revisions_organization_id_post_id_fkey", columns: [table.organizationId, table.postId], foreignColumns: [posts.organizationId, posts.id] }),
   foreignKey({ name: "scriptum_revisions_organization_id_parent_revision_id_fkey", columns: [table.organizationId, table.parentRevisionId], foreignColumns: [table.organizationId, table.id] }),
   foreignKey({ name: "scriptum_revisions_organization_id_translated_from_revisio_fkey", columns: [table.organizationId, table.translatedFromRevisionId], foreignColumns: [table.organizationId, table.id] }),
@@ -71,7 +76,9 @@ export const publications = pgTable("scriptum_publications", {
   revisionId: uuid("revision_id").notNull(),
   slug: text("slug").notNull(),
   publishedAt: createdAt("published_at"),
+  firstPublishedAt: createdAt("first_published_at"),
 }, table => [primaryKey({ columns: [table.organizationId, table.postId, table.language] }),
+  index("scriptum_publications_listing").on(table.organizationId, table.language, table.firstPublishedAt, table.postId),
   unique("scriptum_publications_organization_id_language_slug_key").on(table.organizationId, table.language, table.slug),
   foreignKey({ name: "scriptum_publications_organization_id_post_id_fkey", columns: [table.organizationId, table.postId], foreignColumns: [posts.organizationId, posts.id] }),
   foreignKey({ name: "scriptum_publications_organization_id_revision_id_fkey", columns: [table.organizationId, table.revisionId], foreignColumns: [revisions.organizationId, revisions.id] }),
@@ -88,6 +95,7 @@ export const publicationHistory = pgTable("scriptum_publication_history", {
   actorId: text("actor_id").notNull(),
   publishedAt: createdAt("published_at"),
 }, table => [primaryKey({ columns: [table.organizationId, table.id] }),
+  foreignKey({ name: "scriptum_publication_history_organization_id_post_id_fkey", columns: [table.organizationId, table.postId], foreignColumns: [posts.organizationId, posts.id] }),
   foreignKey({ name: "scriptum_publication_history_organization_id_revision_id_fkey", columns: [table.organizationId, table.revisionId], foreignColumns: [revisions.organizationId, revisions.id] }),
 ])
 
@@ -153,8 +161,41 @@ export const events = pgTable("scriptum_events", {
   postId: uuid("post_id"),
   data: jsonb("data").$type<Record<string, string | number | boolean | null>>().notNull(),
   createdAt: createdAt("created_at"),
+  position: bigint("position", { mode: "number" }).notNull(),
+  id: uuid("id").notNull().default(sql`gen_random_uuid()`),
 }, table => [primaryKey({ columns: [table.organizationId, table.sequence] }),
+  unique("scriptum_events_organization_id_position_key").on(table.organizationId, table.position),
   uniqueIndex("scriptum_events_one_proposal_creation").on(table.organizationId, sql`(data ->> 'proposalId')`).where(sql`type = 'proposal.created'`),
+])
+
+export const eventPositions = pgTable("scriptum_event_positions", {
+  organizationId: text("organization_id").primaryKey(),
+  lastPosition: bigint("last_position", { mode: "number" }).notNull(),
+}, () => [check("scriptum_event_positions_last_position_check", sql`last_position >= 0`)])
+
+export const media = pgTable("scriptum_media", {
+  organizationId: organizationId(),
+  key: text("key").notNull(),
+  mimeType: text("mime_type").notNull(),
+  bytes: bigint("bytes", { mode: "number" }).notNull(),
+  width: integer("width"),
+  height: integer("height"),
+  createdBy: text("created_by").notNull(),
+  createdAt: createdAt("created_at"),
+}, table => [primaryKey({ columns: [table.organizationId, table.key] }),
+  check("scriptum_media_bytes_check", sql`bytes >= 0`),
+  check("scriptum_media_width_check", sql`width > 0`),
+  check("scriptum_media_height_check", sql`height > 0`),
+])
+
+export const revisionMedia = pgTable("scriptum_revision_media", {
+  organizationId: organizationId(),
+  revisionId: uuid("revision_id").notNull(),
+  mediaKey: text("media_key").notNull(),
+}, table => [primaryKey({ columns: [table.organizationId, table.revisionId, table.mediaKey] }),
+  foreignKey({ name: "scriptum_revision_media_organization_id_revision_id_fkey", columns: [table.organizationId, table.revisionId], foreignColumns: [revisions.organizationId, revisions.id] }),
+  foreignKey({ name: "scriptum_revision_media_organization_id_media_key_fkey", columns: [table.organizationId, table.mediaKey], foreignColumns: [media.organizationId, media.key] }),
+  index("scriptum_revision_media_by_key").on(table.organizationId, table.mediaKey),
 ])
 
 export const tables = {
@@ -168,4 +209,7 @@ export const tables = {
   operations,
   proposals,
   events,
+  eventPositions,
+  media,
+  revisionMedia,
 }

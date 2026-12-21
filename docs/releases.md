@@ -1,5 +1,21 @@
 # Compatibility
 
+## 0.3.0
+
+Adds editorial content: Tiptap documents validated by a block registry (`content`), media registered by key through your storage port, typed SEO per revision, `listVariants`, `compareRevisions`, `restoreRevision`, `listPublished`, `registerMedia`, `getMediaUsage`, `listEvents` with a gap-free cursor, and authoring MCP tool definitions in `@alfredo-petri/scriptum/mcp`. Migration `0002_editorial_content.sql` is required.
+
+Upgrade steps and behavior changes:
+
+- **Deploy with writes stopped.** After the migration, 0.2.x instances can no longer write (events need a delivery position): stop writers, back up, migrate, start 0.3.0 ([operations](operations.md#upgrading-to-030)). The migration refuses a publication history with rows that have no post.
+- **Documents.** Existing revisions keep the `host` format and stay readable, comparable and publishable whatever you configure: reads and publication do not re-validate stored content. To store new documents as Tiptap JSON, pass `content`. If you also keep `blocks`, **every new document must pass both validators**, so a 0.2 schema that only knows the host format refuses Tiptap documents; in that case remove `blocks` (or widen it to accept both formats). `blocks` alone keeps 0.2 behavior and is deprecated.
+- **Host-format content under a registry.** With `content` set, content in the 0.2 host format can no longer be saved, restored or accepted: `restoreRevision` of a 0.2 revision and `acceptProposal` of a proposal created by 0.2 return `invalid_input`. Edit the content into the new format instead of restoring it, and regenerate those translations (`regenerateTranslation`) to get proposals in the new format.
+- **Attribute schemas.** Attributes and demo props are stored as sent, so a registry schema that would drop a key or transform a value refuses the document ([content](content.md#block-registry)). The deprecated `blocks` validator is not checked this way: make it strict, or unknown keys it strips are still stored.
+- **Custom implementations.** If you implement `StoreTransaction` yourself, add `listVariants`, `getEventId`, `listEvents`, `insertMedia`, `getMedia`, `insertRevisionMedia`, `getRevisionMedia`, `getMediaUsage`, `listPostPublications` and `listPublications`, the new `RevisionRecord` fields (`documentFormat`, `seo`, `restoredFromRevisionId`) and `PublicationRecord.firstPublishedAt`; `insertEvent` must assign gap-free positions per organization and a random identity to each event. If you implement or wrap the `Scriptum` interface (for example in test doubles), add `listVariants`, `compareRevisions`, `restoreRevision`, `listPublished`, `registerMedia`, `getMediaUsage` and `listEvents`, and the `mediaKeys` now returned by `createPost`, `saveDraft`, `restoreRevision`, `acceptProposal` and `completeTranslation`.
+- **Policies.** New actions `media.register` and `media.read`, asked with language `*`. A policy that allows everything grants them automatically; one with an exhaustive `switch` over actions must handle them. Review permissive policies before upgrading.
+- **Events.** Use `listEvents` instead of reading `scriptum_events` by `sequence`, which can skip events. `publication.published` now carries `slug` and `previousSlug`. After restoring a backup older than a consumer's cursor, that cursor is refused: reset the consumer ([publishing](publishing.md#backups-and-restores)).
+- **Telemetry.** A thrown programming error is now recorded with `outcome: "internal_error"` before it propagates; a `record` that returns a rejected promise is ignored. Refused slug lookups have been counted as `not_found` since 0.2.1; update dashboards that relied on `access_denied`.
+- **Deprecated:** the `checkpoint` option and `Checkpoint` type (wrap the `Store` port in tests instead); they will be removed in a later minor release.
+
 ## 0.2.1
 
 Patch release with hardening fixes; no API additions, no new migration, nothing to run besides installing the tag. Behavior changes to review:

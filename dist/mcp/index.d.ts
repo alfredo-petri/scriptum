@@ -1,0 +1,35 @@
+import type { Scriptum } from "../core/service.ts";
+import type { Context, Limits, Result } from "../core/types.ts";
+/** JSON Schema of a tool's arguments (draft 2020-12), always an object at the top level. */
+export type ToolInputSchema = {
+    type: "object";
+    [keyword: string]: unknown;
+};
+/**
+ * One authoring tool, ready to mount on your own MCP server. Scriptum ships no transport and no SDK:
+ * authenticate the MCP session in your host, build the trusted `Context`, then call `call(context, args)`.
+ * Arguments are validated by the same service as every other channel.
+ */
+export interface AuthoringTool {
+    name: string;
+    title: string;
+    description: string;
+    inputSchema: ToolInputSchema;
+    annotations: {
+        readOnlyHint: boolean;
+        destructiveHint: boolean;
+        idempotentHint: boolean;
+        openWorldHint: false;
+    };
+    call(context: Context, args: unknown): Promise<Result<unknown>>;
+}
+export interface AuthoringToolsOptions {
+    /** The same enabled languages and limits passed to `createScriptum`, so schemas match server validation. */
+    languages: string[];
+    limits?: Partial<Limits>;
+}
+/**
+ * Definitions of the authoring tools over the editorial commands. Host-only calls (`listEvents`,
+ * `advancePolicyVersion`, `migrate`) are not tools: they have no user context.
+ */
+export declare function createAuthoringTools(scriptum: Scriptum, options: AuthoringToolsOptions): AuthoringTool[];

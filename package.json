@@ -1,6 +1,6 @@
 {
   "name": "@alfredo-petri/scriptum",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Headless multilingual editorial core with translation proposals, PostgreSQL adapter and documentation MCP",
   "private": true,
   "license": "MIT",
@@ -17,6 +17,10 @@
     "./postgres": {
       "types": "./dist/postgres/index.d.ts",
       "default": "./dist/postgres/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/index.d.ts",
+      "default": "./dist/mcp/index.js"
     }
   },
   "files": [
@@ -39,8 +43,13 @@
   },
   "devDependencies": {
     "@changesets/cli": "3.2.0",
+    "@tiptap/core": "3.35.3",
+    "@tiptap/extension-table": "3.35.3",
+    "@tiptap/pm": "3.35.3",
+    "@tiptap/starter-kit": "3.35.3",
     "@types/node": "26.6.12",
     "@types/pg": "8.23.1",
+    "happy-dom": "21.0.4",
     "pg": "8.23.1",
     "typescript": "6.0.3",
     "vitest": "4.1.12"

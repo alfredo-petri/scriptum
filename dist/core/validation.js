@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { mediaKeyPattern } from "./blocks.js";
 export const defaultLimits = {
     title: 300,
     slug: 200,
@@ -7,6 +8,17 @@ export const defaultLimits = {
     metadataBytes: 16 * 1024,
     documentBytes: 512 * 1024,
     optionsBytes: 4 * 1024,
+    documentNodes: 5_000,
+    documentDepth: 16,
+    codeBytes: 64 * 1024,
+    alt: 1_000,
+    seoTitle: 300,
+    seoDescription: 1_000,
+    canonicalPath: 2_000,
+    mediaPerRevision: 200,
+    tableRows: 200,
+    tableColumns: 20,
+    pageSize: 100,
 };
 export const defaultExecutionLimits = {
     maxOutputTokens: 8_000,
@@ -20,12 +32,22 @@ const jsonObject = z.record(z.string(), json);
 export const bytes = (value) => Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
 export function schemas(limits, languages) {
     const language = z.string().refine(value => languages.includes(value), "Language is not enabled");
+    const mediaKey = z.string().regex(mediaKeyPattern, "Use letters, digits, '/', '_', '.' and '-' (up to 512)");
+    const seo = z.object({
+        title: z.string().trim().min(1).max(limits.seoTitle).optional(),
+        description: z.string().max(limits.seoDescription).optional(),
+        canonicalPath: z.string().max(limits.canonicalPath)
+            .regex(/^\/(?!\/)[^\s\\]*$/, "Use a site path starting with a single '/'").optional(),
+        noindex: z.boolean().default(false),
+        imageMediaKey: mediaKey.optional(),
+    }).strict();
     const content = z.object({
         title: z.string().trim().min(1).max(limits.title),
         slug: z.string().max(limits.slug).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Use lowercase letters, digits and hyphens"),
         excerpt: z.string().max(limits.excerpt),
         metadata: jsonObject.refine(value => bytes(value) <= limits.metadataBytes, "Metadata is too large"),
         document: json.refine(value => bytes(value) <= limits.documentBytes, "Document is too large"),
+        seo: seo.default({ noindex: false }),
     }).strict();
     const positive = z.number().int().positive();
     const agent = z.object({
@@ -34,9 +56,28 @@ export function schemas(limits, languages) {
         skills: z.array(reference).max(32),
         model: reference,
     }).strict();
+    const cursor = z.string().min(1).max(512);
     return {
         language,
         content,
+        mediaKey,
+        media: z.object({ key: mediaKey }).strict(),
+        mediaInfo: z.object({
+            mimeType: z.string().regex(/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i).max(255),
+            bytes: z.number().int().nonnegative(),
+            width: z.number().int().positive().optional(),
+            height: z.number().int().positive().optional(),
+        }),
+        listPublished: z.object({
+            language,
+            cursor: cursor.nullable().optional(),
+            limit: z.number().int().min(1).max(limits.pageSize).default(20),
+        }).strict(),
+        listEvents: z.object({
+            organizationId: z.string().min(1).max(200),
+            after: cursor.nullable(),
+            limit: z.number().int().min(1).max(limits.pageSize).default(limits.pageSize),
+        }).strict(),
         createPost: content.extend({ language }).strict(),
         saveDraft: content.extend({ postId: id, language, expectedRevisionId: id.nullable() }).strict(),
         revisionRef: z.object({ postId: id, language, revisionId: id }).strict(),
@@ -77,6 +118,9 @@ export function schemas(limits, languages) {
         proposalRef: z.object({ proposalId: id }).strict(),
         operationRef: z.object({ operationId: id }).strict(),
         variantRef: z.object({ postId: id, language }).strict(),
+        postRef: z.object({ postId: id }).strict(),
+        compare: z.object({ postId: id, language, fromRevisionId: id, toRevisionId: id }).strict(),
+        restore: z.object({ postId: id, language, revisionId: id, expectedRevisionId: id }).strict(),
         published: z.union([
             z.object({ postId: id, language }).strict(),
             z.object({ slug: z.string().min(1).max(limits.slug), language }).strict(),

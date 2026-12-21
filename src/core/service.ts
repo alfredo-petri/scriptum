@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto"
 import type { z } from "zod"
-import type { OperationRecord, ProposalRecord, PublicationRecord, Store, StoreTransaction } from "./store.ts"
+import { compareRevisions, topLevel } from "./compare.ts"
+import { checkDefinition, checkDocument, DOCUMENT_FORMAT, type BlocksDefinition } from "./blocks.ts"
+import type { DocumentFormat, OperationRecord, ProposalRecord, PublicationRecord, RevisionRecord, Store, StoreTransaction } from "./store.ts"
 import type {
   AuthorizationRequest,
   BlockSchema,
@@ -17,8 +19,22 @@ import type {
   PolicyPort,
   Principal,
   ProposalView,
+  ListEventsInput,
+  ListPublishedInput,
+  EventPage,
+  CompareInput,
+  MediaStoragePort,
+  MediaUsage,
+  RestoreInput,
+  RevisionComparison,
+  VariantSummary,
+  MediaView,
   PublishedLookup,
+  PublishedPage,
+  PublishedSummary,
   PublishedView,
+  MediaInfo,
+  Seo,
   PublishInput,
   RegenerationRequest,
   Result,
@@ -26,32 +42,50 @@ import type {
   RevisionState,
   SaveDraftInput,
   ScriptumError,
+  TelemetryEvent,
   TelemetryPort,
   TranslationJob,
   TranslationRequest,
   TranslationUsage,
   VariantView,
 } from "./types.ts"
-import { defaultLimits, digest, schemas, validateDocument, zodIssues } from "./validation.ts"
+import { ANY_LANGUAGE } from "./types.ts"
+import { defaultLimits, digest, id, schemas, validateDocument, zodIssues } from "./validation.ts"
 import { packageVersion } from "./version.ts"
 
-/** Named points where tests may pause or inject faults. Do not use in production. */
+/**
+ * Named points where tests may pause or inject faults. Do not use in production.
+ * @deprecated Since 0.3.0; wrap the `Store` port instead. Removed in a later minor release.
+ */
 export type Checkpoint = "authorized" | "policy.locked" | "operation.before-insert" | "proposal.inserted"
 
 export interface ScriptumOptions {
   store: Store
   policy: PolicyPort
-  blocks: BlockSchema
+  /**
+   * Block registry for Tiptap JSON documents (stored as `tiptap@1`). Required unless `blocks` is set.
+   * Build it with `defineBlocks`.
+   */
+  content?: BlocksDefinition
+  /**
+   * Standard Schema validator for host-format documents (0.2). When `content` is also set, both must accept a document.
+   * @deprecated Prefer `content`; kept for documents in the host format.
+   */
+  blocks?: BlockSchema
+  /** Host media storage; required to register media and to store documents that reference it. */
+  media?: MediaStoragePort
   /** Languages enabled by the host (BCP 47). */
   languages: string[]
   telemetry?: TelemetryPort
   limits?: Partial<Limits>
+  /** @deprecated Since 0.3.0; wrap the `Store` port to pause or inject faults in tests. */
   checkpoint?: (name: Checkpoint) => void | Promise<void>
 }
 
 export interface Scriptum {
-  createPost(ctx: Context, input: CreatePostInput): Promise<Result<{ postId: string; revisionId: string }>>
-  saveDraft(ctx: Context, input: SaveDraftInput): Promise<Result<{ revisionId: string }>>
+  /** `mediaKeys`: registered keys used by the new revision (document and SEO), sorted. */
+  createPost(ctx: Context, input: CreatePostInput): Promise<Result<{ postId: string; revisionId: string; mediaKeys: string[] }>>
+  saveDraft(ctx: Context, input: SaveDraftInput): Promise<Result<{ revisionId: string; mediaKeys: string[] }>>
   submitForReview(ctx: Context, input: RevisionRef): Promise<Result<{ revisionId: string; state: RevisionState }>>
   approve(ctx: Context, input: RevisionRef): Promise<Result<{ revisionId: string; state: RevisionState }>>
   publish(ctx: Context, input: PublishInput): Promise<Result<{ revisionId: string }>>
@@ -59,11 +93,28 @@ export interface Scriptum {
   regenerateTranslation(ctx: Context, input: RegenerationRequest): Promise<Result<OperationView>>
   getTranslationJob(ctx: Context, input: { operationId: string }): Promise<Result<TranslationJob>>
   completeTranslation(ctx: Context, input: CompletionInput): Promise<Result<CompletionView>>
-  acceptProposal(ctx: Context, input: { proposalId: string }): Promise<Result<{ revisionId: string }>>
+  acceptProposal(ctx: Context, input: { proposalId: string }): Promise<Result<{ revisionId: string; mediaKeys: string[] }>>
   rejectProposal(ctx: Context, input: { proposalId: string }): Promise<Result<{ proposalId: string }>>
   getProposal(ctx: Context, input: { proposalId: string }): Promise<Result<ProposalView>>
   getVariant(ctx: Context, input: { postId: string; language: string }): Promise<Result<VariantView>>
   getPublished(ctx: Context, input: PublishedLookup): Promise<Result<PublishedView>>
+  /** Lists publications in one language, newest first publication first, with a stable cursor. */
+  listPublished(ctx: Context, input: ListPublishedInput): Promise<Result<PublishedPage>>
+  /** Every language of a post the actor may read, with state, publication and translation origin. */
+  listVariants(ctx: Context, input: { postId: string }): Promise<Result<VariantSummary[]>>
+  /** Field and block differences between two revisions of the same post and language. */
+  compareRevisions(ctx: Context, input: CompareInput): Promise<Result<RevisionComparison>>
+  /** New draft with the content of an older revision of the same language; approval is not inherited. */
+  restoreRevision(ctx: Context, input: RestoreInput): Promise<Result<{ revisionId: string; mediaKeys: string[] }>>
+  /** Revisions and publications that reference a media key, limited to languages the actor may read. */
+  getMediaUsage(ctx: Context, input: { key: string }): Promise<Result<MediaUsage>>
+  /** Registers a key from the host storage so documents can reference it. */
+  registerMedia(ctx: Context, input: { key: string }): Promise<Result<MediaView>>
+  /**
+   * Host call without a context: events of one organization in delivery order. Each committed event is
+   * returned exactly once to a reader that always passes back the returned cursor.
+   */
+  listEvents(input: ListEventsInput): Promise<Result<EventPage>>
   /** Call after the host commits a revocation; decisions taken under older versions stop producing effects. */
   advancePolicyVersion(organizationId: string): Promise<number>
 }
@@ -101,10 +152,55 @@ interface Meter {
 }
 
 const RETRY = Symbol("retry")
+
+/** Opaque cursors: versioned, bound to the organization (by digest) and, for listings, to the language. */
+type CursorBody =
+  | { v: 2; k: "events"; o: string; p: number; e: string | null }
+  | { v: 1; k: "published"; o: string; l: string; t: string; p: string }
+
+const tenant = (organizationId: string) => digest(["scriptum.cursor", organizationId]).slice(0, 16)
+const encodeCursor = (body: CursorBody) => `c1.${Buffer.from(JSON.stringify(body)).toString("base64url")}`
+
+function decodeCursor(cursor: string): Record<string, unknown> {
+  const invalid = () => fail("invalid_input", "Unknown or malformed cursor", [{ path: "cursor", message: "Pass back a cursor returned by Scriptum" }])
+  if (!cursor.startsWith("c1.")) return invalid()
+  try {
+    const body: unknown = JSON.parse(Buffer.from(cursor.slice(3), "base64url").toString("utf8"))
+    return typeof body === "object" && body !== null && !Array.isArray(body) ? body as Record<string, unknown> : invalid()
+  } catch {
+    return invalid()
+  }
+}
+
+/**
+ * Event cursors (version 2) carry the position and the identity of the last delivered event. Version 1 was
+ * only emitted by pre-release builds of 0.3.0 and is refused like any unknown cursor.
+ */
+function decodeEventCursor(organizationId: string, cursor: string): { position: number; id: string | null } {
+  const body = decodeCursor(cursor)
+  const valid = body.v === 2 && body.k === "events" && body.o === tenant(organizationId)
+    && Number.isSafeInteger(body.p) && (body.p as number) >= 0
+    && (body.p === 0 ? body.e === null : typeof body.e === "string" && id.safeParse(body.e).success)
+  if (!valid) return fail("invalid_input", "The cursor does not belong to this organization's events", [{ path: "after", message: "Invalid cursor" }])
+  return { position: body.p as number, id: body.e as string | null }
+}
+
+function decodeListingCursor(organizationId: string, language: string, cursor: string) {
+  const body = decodeCursor(cursor)
+  const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/
+  if (body.v !== 1 || body.k !== "published" || body.o !== tenant(organizationId) || body.l !== language
+    || typeof body.t !== "string" || !iso.test(body.t) || typeof body.p !== "string" || !id.safeParse(body.p).success) {
+    return fail("invalid_input", "The cursor does not belong to this listing", [{ path: "cursor", message: "Invalid cursor" }])
+  }
+  return { firstPublishedAt: body.t, postId: body.p }
+}
 const MOVED = Symbol("moved")
 
 export function createScriptum(options: ScriptumOptions): Scriptum {
   const { store, policy, blocks, telemetry } = options
+  const registry = options.content
+  if (!registry && !blocks) throw new Error("createScriptum needs a block registry (`content`) or a `blocks` schema")
+  if (registry) checkDefinition(registry)
   const limits: Limits = { ...defaultLimits, ...options.limits }
   const input = schemas(limits, options.languages)
   const checkpoint = async (name: Checkpoint) => { await options.checkpoint?.(name) }
@@ -112,9 +208,9 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
   async function command<T>(name: string, ctx: Context, work: (meter: Meter) => Promise<T>): Promise<Result<T>> {
     const started = performance.now()
     const meter: Meter = { policyAttempts: 0 }
-    const finish = (outcome: "ok" | ErrorCode) => {
+    const finish = (outcome: TelemetryEvent["outcome"]) => {
       try {
-        telemetry?.record({
+        const pending: unknown = telemetry?.record({
           command: name,
           outcome,
           durationMs: Math.round(performance.now() - started),
@@ -122,6 +218,8 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           packageVersion,
           ...(meter.usage ? { usage: meter.usage } : {}),
         })
+        // An async implementation may reject later; that must never become an unhandled rejection.
+        if (pending instanceof Promise) pending.catch(() => {})
       } catch {
         // Telemetry is best effort: the command outcome is already decided and possibly committed.
       }
@@ -135,7 +233,10 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       const failure = error instanceof Failure
         ? error
         : isTransient(error) ? new Failure("unavailable", "Persistence is temporarily unavailable; retry the same request") : null
-      if (!failure) throw error
+      if (!failure) {
+        finish("internal_error")
+        throw error
+      }
       finish(failure.error.code)
       return { ok: false, error: failure.error }
     }
@@ -147,9 +248,60 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
     return parsed.data as z.output<S>
   }
 
-  async function validContent(content: Content) {
-    const issues = await validateDocument(blocks, content)
-    if (issues.length > 0) fail("invalid_input", "Document does not match the registered block schema", issues)
+  interface CheckedContent {
+    format: DocumentFormat
+    /** Media key → accepted MIME types of each use, including the SEO image. */
+    media: Map<string, (readonly string[])[]>
+  }
+
+  async function validContent(content: Content): Promise<CheckedContent> {
+    const issues: Issue[] = []
+    let media = new Map<string, (readonly string[])[]>()
+    if (registry) {
+      const checked = await checkDocument(registry, content.document, limits)
+      issues.push(...checked.issues)
+      media = checked.media
+    }
+    if (blocks) issues.push(...await validateDocument(blocks, content))
+    if (issues.length > 0) fail("invalid_input", "Document does not match the registered blocks", issues)
+    const image = content.seo?.imageMediaKey
+    if (image) media.set(image, [...(media.get(image) ?? []), ["image/*"]])
+    if (media.size > limits.mediaPerRevision) fail("invalid_input", `More than ${limits.mediaPerRevision} media keys`)
+    return { format: registry ? DOCUMENT_FORMAT : "host", media }
+  }
+
+  /** Media keys referenced by stored content, without validating it again (redeliveries return the stored result's keys). */
+  async function mediaKeysOf(content: Content): Promise<string[]> {
+    const keys = new Set(registry ? (await checkDocument(registry, content.document, limits)).media.keys() : [])
+    if (content.seo?.imageMediaKey) keys.add(content.seo.imageMediaKey)
+    return [...keys].sort()
+  }
+
+  const accepts = (types: readonly string[], mimeType: string) =>
+    types.some(type => (type.endsWith("/*") ? mimeType.startsWith(type.slice(0, -1)) : type === mimeType))
+
+  /** Inside the write transaction: every key must be registered in the organization with an accepted type. */
+  async function verifyMedia(tx: StoreTransaction, org: string, checked: CheckedContent) {
+    const keys = [...checked.media.keys()].sort()
+    if (keys.length === 0) return keys
+    const found = new Map((await tx.getMedia(org, keys)).map(record => [record.key, record]))
+    const issues: Issue[] = []
+    for (const key of keys) {
+      const record = found.get(key)
+      if (!record) issues.push({ path: "document", message: `Media key "${key}" is not registered` })
+      else if (!checked.media.get(key)!.every(types => accepts(types, record.mimeType))) {
+        issues.push({ path: "document", message: `Media key "${key}" has an unaccepted type ${record.mimeType}` })
+      }
+    }
+    if (issues.length > 0) fail("invalid_input", "Media references are not valid", issues)
+    return keys
+  }
+
+  /** Links the revision to its media and returns the keys, sorted, for the command result (R2). */
+  async function attachMedia(tx: StoreTransaction, org: string, revisionId: string, checked: CheckedContent) {
+    const keys = await verifyMedia(tx, org, checked)
+    await tx.insertRevisionMedia(org, revisionId, keys)
+    return keys
   }
 
   const actor = (ctx: Context): Principal => ({ type: "actor", id: ctx.actor.id, kind: ctx.actor.kind })
@@ -209,6 +361,30 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
 
   const read = <T>(work: (tx: StoreTransaction) => Promise<T>) => store.transaction(work)
 
+  /** Origin of a translated revision and whether its source moved on (D02: a signal only). */
+  async function translationOf(tx: StoreTransaction, org: string, revision: RevisionRecord): Promise<VariantView["translation"]> {
+    if (!revision.translatedFromLanguage || !revision.translatedFromRevisionId) return null
+    const currentSource = await currentRevisionId(tx, org, revision.postId, revision.translatedFromLanguage)
+    return {
+      sourceLanguage: revision.translatedFromLanguage,
+      sourceRevisionId: revision.translatedFromRevisionId,
+      currentSourceRevisionId: currentSource,
+      outdated: currentSource !== revision.translatedFromRevisionId,
+    }
+  }
+
+  /** Per-item policy decisions for reads that filter instead of failing (alternates, listings). */
+  async function decide(ctx: Context, checks: Check[]): Promise<boolean[]> {
+    if (checks.length === 0) return []
+    const policyVersion = await read(tx => tx.readPolicyVersion(ctx.organizationId))
+    try {
+      return await Promise.all(checks.map(async check =>
+        (await policy.authorize({ organizationId: ctx.organizationId, policyVersion, ...check })) === true))
+    } catch {
+      return fail("unavailable", "The access policy could not decide; retry")
+    }
+  }
+
   async function currentRevisionId(tx: StoreTransaction, organizationId: string, postId: string, language: string) {
     return (await tx.getVariant(organizationId, postId, language))?.currentRevisionId ?? null
   }
@@ -217,8 +393,12 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
     if (!(await tx.lockPost(organizationId, postId, mode))) fail("not_found", "Post not found")
   }
 
-  async function staleDependents(tx: StoreTransaction, organizationId: string, postId: string, language: string) {
-    for (const proposalId of await tx.staleDependentProposals(organizationId, postId, language)) {
+  /** Locks and updates rows, so it runs before the first event of the transaction (lock rule). */
+  const staleDependents = (tx: StoreTransaction, organizationId: string, postId: string, language: string) =>
+    tx.staleDependentProposals(organizationId, postId, language)
+
+  async function staledEvents(tx: StoreTransaction, organizationId: string, postId: string, language: string, proposalIds: string[]) {
+    for (const proposalId of proposalIds) {
       await tx.insertEvent(organizationId, { type: "proposal.staled", postId, data: { proposalId, language } })
     }
   }
@@ -329,24 +509,27 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
     targetBaseRevisionId: proposal.targetBaseRevisionId,
     agentVersion: proposal.agentVersion,
     state: proposal.state,
-    result: proposal.result,
+    result: contentOf(proposal.result),
     usage: proposal.usage,
     decidedBy: proposal.decidedBy,
     acceptedRevisionId: proposal.acceptedRevisionId,
   })
 
-  const contentOf = (record: Content): Content => ({
+  const seoOf = (seo: Content["seo"]): Seo => ({ ...seo, noindex: seo?.noindex ?? false })
+
+  const contentOf = (record: Content): Content & { seo: Seo } => ({
     title: record.title,
     slug: record.slug,
     excerpt: record.excerpt,
     metadata: record.metadata,
     document: record.document,
+    seo: seoOf(record.seo),
   })
 
   return {
     createPost: (ctx, raw) => command("createPost", ctx, async meter => {
       const data = parse(input.createPost, raw)
-      await validContent(data)
+      const checked = await validContent(data)
       human(ctx)
       const org = ctx.organizationId
       return authorized(ctx, meter, [{ principal: actor(ctx), action: "post.create", language: data.language }], async tx => {
@@ -356,17 +539,19 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
         await tx.insertRevision(org, {
           id: revisionId, postId, language: data.language, state: "draft", parentRevisionId: null, authorId: ctx.actor.id,
           ...contentOf(data), translatedFromLanguage: null, translatedFromRevisionId: null, proposalId: null,
+          documentFormat: checked.format, restoredFromRevisionId: null,
         })
+        const mediaKeys = await attachMedia(tx, org, revisionId, checked)
         await tx.setCurrentRevision(org, postId, data.language, revisionId)
         await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id })
         await tx.insertEvent(org, { type: "revision.saved", postId, data: { revisionId, language: data.language } })
-        return { postId, revisionId }
+        return { postId, revisionId, mediaKeys }
       })
     }),
 
     saveDraft: (ctx, raw) => command("saveDraft", ctx, async meter => {
       const data = parse(input.saveDraft, raw)
-      await validContent(data)
+      const checked = await validContent(data)
       human(ctx)
       const org = ctx.organizationId
       const check: Check = { principal: actor(ctx), action: "revision.edit", language: data.language, postId: data.postId }
@@ -383,12 +568,15 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           translatedFromLanguage: parent?.translatedFromLanguage ?? null,
           translatedFromRevisionId: parent?.translatedFromRevisionId ?? null,
           proposalId: null,
+          documentFormat: checked.format, restoredFromRevisionId: null,
         })
+        const mediaKeys = await attachMedia(tx, org, revisionId, checked)
         await tx.setCurrentRevision(org, data.postId, data.language, revisionId)
         await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id })
+        const staled = await staleDependents(tx, org, data.postId, data.language)
         await tx.insertEvent(org, { type: "revision.saved", postId: data.postId, data: { revisionId, language: data.language } })
-        await staleDependents(tx, org, data.postId, data.language)
-        return { revisionId }
+        await staledEvents(tx, org, data.postId, data.language, staled)
+        return { revisionId, mediaKeys }
       })
     }),
 
@@ -418,7 +606,8 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
         }
         const revision = (await tx.getRevision(org, data.revisionId))!
         if (revision.state !== "approved") fail("conflict", "Only an approved revision can be published")
-        const previous = (await tx.getPublication(org, data.postId, data.language))?.revisionId ?? null
+        const before = await tx.getPublication(org, data.postId, data.language)
+        const previous = before?.revisionId ?? null
         if (previous !== data.expectedPublishedRevisionId) fail("conflict", "The publication changed since it was read")
         const published = await tx.setPublication(org, {
           postId: data.postId, language: data.language, revisionId: data.revisionId, slug: revision.slug,
@@ -429,7 +618,10 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
         await tx.insertEvent(org, {
           type: "publication.published",
           postId: data.postId,
-          data: { revisionId: data.revisionId, previousRevisionId: previous, language: data.language },
+          data: {
+            revisionId: data.revisionId, previousRevisionId: previous, language: data.language,
+            slug: revision.slug, previousSlug: before?.slug ?? null,
+          },
         })
         return { revisionId: data.revisionId }
       })
@@ -482,7 +674,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
 
     completeTranslation: (ctx, raw) => command("completeTranslation", ctx, async meter => {
       const data = parse(input.completion, raw)
-      await validContent(data.result)
+      const checked = await validContent(data.result)
       meter.usage = data.usage
       const org = ctx.organizationId
       const known = await findOperation(ctx, data.operationId)
@@ -494,7 +686,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
         const operation = (await tx.getOperation(org, data.operationId, true))!
         if (operation.status === "completed") {
           const existing = (await tx.getProposal(org, operation.proposalId!, false))!
-          return { proposalId: existing.id, state: existing.state, created: false }
+          return { proposalId: existing.id, state: existing.state, created: false, mediaKeys: await mediaKeysOf(existing.result) }
         }
         const { usage } = data
         const issues: Issue[] = []
@@ -502,6 +694,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
         if (usage.costMicros > operation.limits.maxCostMicros) issues.push({ path: "usage.costMicros", message: "Exceeds the frozen limit" })
         if (usage.durationMs > operation.limits.timeoutMs) issues.push({ path: "usage.durationMs", message: "Exceeds the frozen limit" })
         if (issues.length > 0) fail("invalid_input", "The result exceeds the limits frozen in the request", issues)
+        const mediaKeys = await verifyMedia(tx, org, checked)
         await lockPost(tx, org, operation.postId, "share")
         const current = (await currentRevisionId(tx, org, operation.postId, operation.sourceLanguage)) === operation.sourceRevisionId
           && (await currentRevisionId(tx, org, operation.postId, operation.targetLanguage)) === operation.targetBaseRevisionId
@@ -523,6 +716,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
         }
         await tx.insertProposal(org, proposal)
         await checkpoint("proposal.inserted")
+        await tx.completeOperation(org, operation.id, proposal.id)
         await tx.insertEvent(org, {
           type: "proposal.created",
           postId: operation.postId,
@@ -534,8 +728,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
             state: proposal.state,
           },
         })
-        await tx.completeOperation(org, operation.id, proposal.id)
-        return { proposalId: proposal.id, state: proposal.state, created: true }
+        return { proposalId: proposal.id, state: proposal.state, created: true, mediaKeys }
       })
     }),
 
@@ -544,6 +737,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       human(ctx)
       const org = ctx.organizationId
       const known = await findProposal(ctx, proposalId)
+      const checked = await validContent(known.result)
       const checks: Check[] = [
         { principal: actor(ctx), action: "proposal.decide", language: known.targetLanguage, postId: known.postId },
         { principal: actor(ctx), action: "revision.edit", language: known.targetLanguage, postId: known.postId },
@@ -560,19 +754,21 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
         const revisionId = randomUUID()
         await tx.insertRevision(org, {
           id: revisionId, postId: proposal.postId, language: proposal.targetLanguage, state: "draft",
-          parentRevisionId: proposal.targetBaseRevisionId, authorId: ctx.actor.id, ...proposal.result,
+          parentRevisionId: proposal.targetBaseRevisionId, authorId: ctx.actor.id, ...contentOf(proposal.result),
           translatedFromLanguage: proposal.sourceLanguage, translatedFromRevisionId: proposal.sourceRevisionId,
-          proposalId: proposal.id,
+          proposalId: proposal.id, documentFormat: checked.format, restoredFromRevisionId: null,
         })
+        const mediaKeys = await attachMedia(tx, org, revisionId, checked)
         await tx.setCurrentRevision(org, proposal.postId, proposal.targetLanguage, revisionId)
         await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id })
         await tx.decideProposal(org, proposalId, "accepted", ctx.actor.id, revisionId)
+        const staled = await staleDependents(tx, org, proposal.postId, proposal.targetLanguage)
         await tx.insertEvent(org, { type: "proposal.accepted", postId: proposal.postId, data: { proposalId, revisionId } })
         await tx.insertEvent(org, {
           type: "revision.saved", postId: proposal.postId, data: { revisionId, language: proposal.targetLanguage },
         })
-        await staleDependents(tx, org, proposal.postId, proposal.targetLanguage)
-        return { revisionId }
+        await staledEvents(tx, org, proposal.postId, proposal.targetLanguage, staled)
+        return { revisionId, mediaKeys }
       })
     }),
 
@@ -609,16 +805,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       return authorized(ctx, meter, [check], async tx => {
         const variant = (await tx.getVariant(org, data.postId, data.language)) ?? fail("not_found", "Variant not found")
         const revision = (await tx.getRevision(org, variant.currentRevisionId))!
-        let translation: VariantView["translation"] = null
-        if (revision.translatedFromLanguage && revision.translatedFromRevisionId) {
-          const currentSource = await currentRevisionId(tx, org, data.postId, revision.translatedFromLanguage)
-          translation = {
-            sourceLanguage: revision.translatedFromLanguage,
-            sourceRevisionId: revision.translatedFromRevisionId,
-            currentSourceRevisionId: currentSource,
-            outdated: currentSource !== revision.translatedFromRevisionId,
-          }
-        }
+        const translation = await translationOf(tx, org, revision)
         return {
           postId: data.postId,
           language: data.language,
@@ -631,6 +818,91 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       })
     }),
 
+    listVariants: (ctx, raw) => command("listVariants", ctx, async meter => {
+      const { postId } = parse(input.postRef, raw)
+      undelegated(ctx)
+      const org = ctx.organizationId
+      meter.policyAttempts = 1
+      const variants = await read(async tx => {
+        if (!(await tx.lockPost(org, postId, "share"))) fail("not_found", "Post not found")
+        return Promise.all((await tx.listVariants(org, postId)).map(async variant => {
+          const revision = (await tx.getRevision(org, variant.currentRevisionId))!
+          return {
+            language: variant.language,
+            revisionId: revision.id,
+            state: revision.state,
+            publishedRevisionId: variant.publishedRevisionId,
+            translation: await translationOf(tx, org, revision),
+          }
+        }))
+      })
+      const allowed = await decide(ctx, variants.map(variant => ({
+        principal: actor(ctx), action: "revision.read" as const, language: variant.language, postId,
+      })))
+      return variants.filter((_, index) => allowed[index])
+    }),
+
+    compareRevisions: (ctx, raw) => command("compareRevisions", ctx, async meter => {
+      const data = parse(input.compare, raw)
+      undelegated(ctx)
+      const org = ctx.organizationId
+      const check: Check = { principal: actor(ctx), action: "revision.read", language: data.language, postId: data.postId }
+      return authorized(ctx, meter, [check], async tx => {
+        const load = async (revisionId: string) => {
+          const revision = await tx.getRevision(org, revisionId)
+          return revision && revision.postId === data.postId && revision.language === data.language
+            ? revision
+            : fail("not_found", "Revision not found in this post and language")
+        }
+        const from = await load(data.fromRevisionId)
+        const to = await load(data.toRevisionId)
+        for (const [path, revision] of [["fromRevisionId", from], ["toRevisionId", to]] as const) {
+          if (topLevel(revision.document).length > limits.documentNodes) {
+            fail("invalid_input", `Comparison is limited to ${limits.documentNodes} top-level blocks per revision`,
+              [{ path, message: "Too many top-level blocks to compare" }])
+          }
+        }
+        return compareRevisions(from, to)
+      })
+    }),
+
+    restoreRevision: (ctx, raw) => command("restoreRevision", ctx, async meter => {
+      const data = parse(input.restore, raw)
+      human(ctx)
+      const org = ctx.organizationId
+      // Revision content is immutable, so it can be read and validated before the write transaction.
+      const source = await read(tx => tx.getRevision(org, data.revisionId))
+      if (!source || source.postId !== data.postId || source.language !== data.language) {
+        return fail("not_found", "Revision not found in this post and language")
+      }
+      const restored = contentOf(source)
+      const checked = await validContent(restored)
+      const check: Check = { principal: actor(ctx), action: "revision.edit", language: data.language, postId: data.postId }
+      return authorized(ctx, meter, [check], async tx => {
+        await lockPost(tx, org, data.postId, "update")
+        if ((await currentRevisionId(tx, org, data.postId, data.language)) !== data.expectedRevisionId) {
+          fail("conflict", "The revision changed since it was read; compare and resubmit")
+        }
+        const revisionId = randomUUID()
+        await tx.insertRevision(org, {
+          id: revisionId, postId: data.postId, language: data.language, state: "draft",
+          parentRevisionId: data.expectedRevisionId, authorId: ctx.actor.id, ...restored,
+          translatedFromLanguage: source.translatedFromLanguage, translatedFromRevisionId: source.translatedFromRevisionId,
+          proposalId: null, documentFormat: checked.format, restoredFromRevisionId: source.id,
+        })
+        const mediaKeys = await attachMedia(tx, org, revisionId, checked)
+        await tx.setCurrentRevision(org, data.postId, data.language, revisionId)
+        await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id })
+        const staled = await staleDependents(tx, org, data.postId, data.language)
+        await tx.insertEvent(org, {
+          type: "revision.saved", postId: data.postId,
+          data: { revisionId, language: data.language, restoredFromRevisionId: source.id },
+        })
+        await staledEvents(tx, org, data.postId, data.language, staled)
+        return { revisionId, mediaKeys }
+      })
+    }),
+
     getPublished: (ctx, raw) => command("getPublished", ctx, async meter => {
       const lookup = parse(input.published, raw)
       undelegated(ctx)
@@ -638,18 +910,27 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       const notFound = () => fail("not_found", "Nothing is published for this lookup")
       const view = async (tx: StoreTransaction, publication: PublicationRecord): Promise<PublishedView> => {
         const revision = (await tx.getRevision(org, publication.revisionId))!
+        const others = (await tx.listPostPublications(org, publication.postId)).filter(other => other.language !== publication.language)
         return {
           postId: publication.postId,
           language: publication.language,
           revisionId: revision.id,
           publishedAt: publication.publishedAt,
+          firstPublishedAt: publication.firstPublishedAt,
           ...contentOf(revision),
+          mediaKeys: await tx.getRevisionMedia(org, revision.id),
+          alternates: others.map(other => ({ language: other.language, slug: other.slug })),
         }
       }
-      const check = (postId: string): Check => ({ principal: actor(ctx), action: "publication.read", language: lookup.language, postId })
+      /** Keeps only alternates whose publication the actor may read; the policy is asked per language. */
+      const readableAlternates = async (published: PublishedView): Promise<PublishedView> => {
+        const allowed = await decide(ctx, published.alternates.map(alternate => check(published.postId, alternate.language)))
+        return { ...published, alternates: published.alternates.filter((_, index) => allowed[index]) }
+      }
+      const check = (postId: string, language = lookup.language): Check => ({ principal: actor(ctx), action: "publication.read", language, postId })
       if ("postId" in lookup) {
-        return authorized(ctx, meter, [check(lookup.postId)], async tx =>
-          view(tx, (await tx.getPublication(org, lookup.postId, lookup.language)) ?? notFound()))
+        return readableAlternates(await authorized(ctx, meter, [check(lookup.postId)], async tx =>
+          view(tx, (await tx.getPublication(org, lookup.postId, lookup.language)) ?? notFound())))
       }
       // Resolve the slug, ask the policy about that post, then confirm the slug still points to it.
       for (let attempt = 1; attempt <= POLICY_ATTEMPTS; attempt++) {
@@ -665,10 +946,130 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           if (error instanceof Failure && error.error.code === "access_denied") return notFound()
           throw error
         }
-        if (outcome !== MOVED) return outcome
+        if (outcome !== MOVED) return readableAlternates(outcome)
       }
       return fail("unavailable", "The slug changed during the request; retry")
     }),
+
+    listPublished: (ctx, raw) => command("listPublished", ctx, async meter => {
+      const data = parse(input.listPublished, raw)
+      const org = ctx.organizationId
+      // The cursor is input: it is checked before the delegation, like every other field.
+      const after = data.cursor ? decodeListingCursor(org, data.language, data.cursor) : null
+      undelegated(ctx)
+      const rows = await authorized(ctx, meter, [{ principal: actor(ctx), action: "publication.read", language: data.language }], async tx => {
+        const page = await tx.listPublications(org, data.language, after, data.limit)
+        return Promise.all(page.map(async publication => ({ publication, revision: (await tx.getRevision(org, publication.revisionId))! })))
+      })
+      // Post-level policy, as for getPublished: refused posts are left out of the page.
+      const allowed = await decide(ctx, rows.map(({ publication }) => ({
+        principal: actor(ctx), action: "publication.read" as const, language: data.language, postId: publication.postId,
+      })))
+      const items: PublishedSummary[] = rows.filter((_, index) => allowed[index]).map(({ publication, revision }) => ({
+        postId: publication.postId,
+        language: publication.language,
+        revisionId: revision.id,
+        slug: publication.slug,
+        title: revision.title,
+        excerpt: revision.excerpt,
+        seo: seoOf(revision.seo),
+        publishedAt: publication.publishedAt,
+        firstPublishedAt: publication.firstPublishedAt,
+      }))
+      const last = rows.at(-1)?.publication
+      const cursor = rows.length === data.limit && last
+        ? encodeCursor({ v: 1, k: "published", o: tenant(org), l: data.language, t: last.listingKey, p: last.postId })
+        : null
+      return { items, cursor }
+    }),
+
+    registerMedia: (ctx, raw) => command("registerMedia", ctx, async meter => {
+      const { key } = parse(input.media, raw)
+      human(ctx)
+      const port = options.media ?? fail("invalid_input", "No media storage port is configured")
+      const org = ctx.organizationId
+      const checks: Check[] = [{ principal: actor(ctx), action: "media.register", language: ANY_LANGUAGE }]
+      // Authorize before asking the host storage, so a refused actor cannot probe keys.
+      await authorized(ctx, meter, checks, async () => null)
+      let info: MediaInfo | null
+      try {
+        info = await port.stat({ organizationId: org, key })
+      } catch {
+        return fail("unavailable", "The media storage could not answer; retry")
+      }
+      if (!info) return fail("invalid_input", "The key does not exist in the media storage", [{ path: "key", message: "Unknown key" }])
+      const valid = input.mediaInfo.safeParse(info)
+      if (!valid.success) fail("invalid_input", "The media storage returned invalid metadata", zodIssues(valid.error))
+      const stat = valid.data!
+      return authorized(ctx, meter, checks, async tx => {
+        const info: MediaInfo = {
+          mimeType: stat.mimeType, bytes: stat.bytes,
+          ...(stat.width === undefined ? {} : { width: stat.width }),
+          ...(stat.height === undefined ? {} : { height: stat.height }),
+        }
+        const created = await tx.insertMedia(org, { key, ...info, createdBy: ctx.actor.id })
+        const record = created ? info : (await tx.getMedia(org, [key]))[0]!
+        if (created) await tx.insertEvent(org, { type: "media.registered", postId: null, data: { key } })
+        return {
+          key, mimeType: record.mimeType, bytes: record.bytes,
+          ...(record.width === undefined ? {} : { width: record.width }),
+          ...(record.height === undefined ? {} : { height: record.height }),
+          created,
+        }
+      })
+    }),
+
+    getMediaUsage: (ctx, raw) => command("getMediaUsage", ctx, async meter => {
+      const { key } = parse(input.media, raw)
+      undelegated(ctx)
+      const org = ctx.organizationId
+      const usage = await authorized(ctx, meter, [{ principal: actor(ctx), action: "media.read", language: ANY_LANGUAGE }], async tx => {
+        if ((await tx.getMedia(org, [key])).length === 0) fail("not_found", "Media key not found")
+        return tx.getMediaUsage(org, key)
+      })
+      const allowed = await decide(ctx, [
+        ...usage.revisions.map(item => ({ principal: actor(ctx), action: "revision.read" as const, language: item.language, postId: item.postId })),
+        ...usage.publications.map(item => ({ principal: actor(ctx), action: "publication.read" as const, language: item.language, postId: item.postId })),
+      ])
+      return {
+        key,
+        revisions: usage.revisions.filter((_, index) => allowed[index]),
+        publications: usage.publications.filter((_, index) => allowed[usage.revisions.length + index]),
+      }
+    }),
+
+    listEvents: async raw => {
+      const parsed = input.listEvents.safeParse(raw)
+      if (!parsed.success) return { ok: false, error: new Failure("invalid_input", "Invalid input", zodIssues(parsed.error)).error }
+      const data = parsed.data
+      try {
+        const after = data.after ? decodeEventCursor(data.organizationId, data.after) : { position: 0, id: null }
+        const rows = await store.transaction(async tx => {
+          // The event the cursor points to must still be the one delivered. A different or missing event means this
+          // database is not the one the cursor was read from (an older backup was restored): never skip silently.
+          if (after.position > 0 && (await tx.getEventId(data.organizationId, after.position)) !== after.id) {
+            fail("invalid_input", "The cursor does not match this organization's events; was an older backup restored?",
+              [{ path: "after", message: "Reset the consumer to null and rebuild from listPublished" }])
+          }
+          return tx.listEvents(data.organizationId, after.position, data.limit)
+        })
+        const last = rows.at(-1)
+        return {
+          ok: true,
+          value: {
+            events: rows.map(row => ({ type: row.type, postId: row.postId, data: row.data, createdAt: row.createdAt })),
+            cursor: encodeCursor({
+              v: 2, k: "events", o: tenant(data.organizationId),
+              p: last?.position ?? after.position, e: last?.id ?? after.id,
+            }),
+          },
+        }
+      } catch (error) {
+        if (error instanceof Failure) return { ok: false, error: error.error }
+        if (isTransient(error)) return { ok: false, error: new Failure("unavailable", "Persistence is temporarily unavailable; retry").error }
+        throw error
+      }
+    },
 
     advancePolicyVersion: organizationId => store.transaction(tx => tx.advancePolicyVersion(organizationId)),
   }

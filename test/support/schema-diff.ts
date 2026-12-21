@@ -4,10 +4,20 @@ import { is, SQL } from "drizzle-orm"
 type Query = (text: string) => Promise<object[]>
 
 const dialect = new PgDialect()
-const render = (value: unknown) => (is(value, SQL) ? dialect.sqlToQuery(value).sql : JSON.stringify(value))
+/** Renders a Drizzle default the way PostgreSQL prints it back (`'x'::text`, `'{}'::jsonb`, `0`). */
+const render = (value: unknown, type: string) => {
+  if (is(value, SQL)) return dialect.sqlToQuery(value).sql
+  if (typeof value === "number") return String(value)
+  const literal = typeof value === "string" ? value : JSON.stringify(value)
+  return `'${literal.replaceAll("'", "''")}'::${type}`
+}
 
-/** One line per schema fact, so a difference names the exact table, column or constraint. */
-export function drizzleFacts(tables: Record<string, PgTable>): string[] {
+/**
+ * One line per schema fact, so a difference names the exact table, column or constraint.
+ * CHECK expressions and index definitions are canonicalized by PostgreSQL itself: they are created on
+ * temporary copies of the tables in the given session and read back like the real ones (P06).
+ */
+export async function drizzleFacts(tables: Record<string, PgTable>, session: Query): Promise<string[]> {
   const facts: string[] = []
   for (const table of Object.values(tables)) {
     const config = getTableConfig(table)
@@ -17,23 +27,38 @@ export function drizzleFacts(tables: Record<string, PgTable>): string[] {
     facts.push(`${t} primary key (${[...primary, ...columnPrimary].join(", ")})`)
     for (const column of config.columns) {
       const identity = (column as PgColumn & { generatedIdentity?: unknown }).generatedIdentity ? "identity" : null
-      const fallback = column.default === undefined ? "none" : render(column.default)
+      const fallback = column.default === undefined ? "none" : render(column.default, column.getSQLType())
       facts.push(`${t}.${column.name} ${column.getSQLType()} ${column.notNull || column.primary || primary.includes(column.name) ? "not null" : "null"} default ${identity ?? fallback}`)
-      if (column.enumValues) facts.push(`${t}_${column.name}_check enum ${[...column.enumValues].sort().join("|")}`)
     }
     for (const unique of config.uniqueConstraints) facts.push(`${unique.getName()} unique (${unique.columns.map(column => column.name).join(", ")})`)
     for (const key of config.foreignKeys) {
       const ref = key.reference()
       facts.push(`${key.getName()} FOREIGN KEY (${ref.columns.map(c => c.name).join(", ")}) REFERENCES ${getTableConfig(ref.foreignTable).name}(${ref.foreignColumns.map(c => c.name).join(", ")})`)
     }
-    for (const check of config.checks) facts.push(`${check.name} check`)
+    const copy = `scriptum_parity_${t}`
+    await session(`CREATE TEMP TABLE IF NOT EXISTS ${copy} (LIKE ${t})`)
+    for (const check of config.checks) {
+      await session(`ALTER TABLE ${copy} ADD CONSTRAINT ${check.name} CHECK (${dialect.sqlToQuery(check.value).sql})`)
+      const [row] = await session(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
+        WHERE conrelid = 'pg_temp.${copy}'::regclass AND conname = '${check.name}'`) as { def: string }[]
+      facts.push(`${check.name} ${row!.def}`)
+    }
     for (const index of config.indexes) {
       const { name, unique, where, columns } = index.config
-      facts.push(`${name} index ${unique ? "unique" : "plain"} ${where ? "partial" : "full"} (${columns.map(c => ("name" in c ? c.name : "expression")).join(", ")})`)
+      const list = columns.map(c => ("name" in c ? `"${c.name}"` : `(${dialect.sqlToQuery(c as SQL).sql})`)).join(", ")
+      const predicate = where ? ` WHERE ${dialect.sqlToQuery(where).sql}` : ""
+      await session(`CREATE ${unique ? "UNIQUE " : ""}INDEX ${name} ON pg_temp.${copy} (${list})${predicate}`)
+      const [row] = await session(`SELECT pg_get_indexdef(i.oid) AS def FROM pg_class i
+        WHERE i.relname = '${name}' AND i.relnamespace = pg_my_temp_schema()`) as { def: string }[]
+      facts.push(`${name} ${indexShape(row!.def)}`)
     }
+    await session(`DROP TABLE ${copy}`)
   }
   return facts.sort()
 }
+
+/** `CREATE [UNIQUE] INDEX name ON table USING ...` without the names, so copies compare with originals. */
+const indexShape = (def: string) => `${/^CREATE UNIQUE/.test(def) ? "unique" : "plain"} ${def.slice(def.indexOf(" USING "))}`
 
 export async function databaseFacts(query: Query): Promise<string[]> {
   const scope = `n.nspname = 'public' AND c.relname LIKE 'scriptum\\_%' AND c.relname <> 'scriptum_migrations'`
@@ -54,39 +79,17 @@ export async function databaseFacts(query: Query): Promise<string[]> {
     FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE ${scope}`) as { t: string; name: string; type: string; def: string }[]
   for (const constraint of constraints) {
-    const columnsOf = (def: string) => /\(([^)]*)\)/.exec(def)![1]
+    const columnsOf = (def: string) => /\(([^)]*)\)/.exec(def)![1]!.replaceAll('"', "")
     if (constraint.type === "p") facts.push(`${constraint.t} primary key (${columnsOf(constraint.def)})`)
     else if (constraint.type === "u") facts.push(`${constraint.name} unique (${columnsOf(constraint.def)})`)
     else if (constraint.type === "f") facts.push(`${constraint.name} ${constraint.def.replace(/\s+/g, " ")}`)
-    else if (constraint.type === "c") {
-      facts.push(`${constraint.name} check`)
-      const values = [...constraint.def.matchAll(/'([^']*)'::text/g)].map(match => match[1]!)
-      if (values.length > 0 && /ARRAY/.test(constraint.def)) facts.push(`${constraint.name} enum ${values.sort().join("|")}`)
-    }
+    else if (constraint.type === "c") facts.push(`${constraint.name} ${constraint.def}`)
   }
   const indexes = await query(`
-    SELECT i.relname AS name, x.indisunique AS unique, x.indpred IS NOT NULL AS partial, pg_get_indexdef(x.indexrelid) AS def
+    SELECT i.relname AS name, pg_get_indexdef(x.indexrelid) AS def
     FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class c ON c.oid = x.indrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE ${scope} AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = x.indexrelid)`) as
-    { name: string; unique: boolean; partial: boolean; def: string }[]
-  for (const index of indexes) {
-    const list = index.def.slice(index.def.indexOf("USING btree (") + "USING btree (".length)
-    let depth = 1
-    let end = 0
-    while (depth > 0) { const ch = list[end++]; if (ch === "(") depth++; else if (ch === ")") depth-- }
-    const parts: string[] = []
-    let current = ""
-    let level = 0
-    for (const ch of list.slice(0, end - 1)) {
-      if (ch === "," && level === 0) { parts.push(current.trim()); current = ""; continue }
-      if (ch === "(") level++
-      if (ch === ")") level--
-      current += ch
-    }
-    parts.push(current.trim())
-    const names = parts.map(part => (/^[a-z_]+$/.test(part) ? part : "expression"))
-    facts.push(`${index.name} index ${index.unique ? "unique" : "plain"} ${index.partial ? "partial" : "full"} (${names.join(", ")})`)
-  }
+    WHERE ${scope} AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = x.indexrelid)`) as { name: string; def: string }[]
+  for (const index of indexes) facts.push(`${index.name} ${indexShape(index.def)}`)
   return facts.sort()
 }

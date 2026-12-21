@@ -1,5 +1,11 @@
 # Releases
 
+## 0.3.0 — 2026-12-21
+
+### Minor Changes
+
+- 21b5961: Add editorial content: Tiptap documents validated by a host block registry (`defineBlocks`, `createRenderer`), media registered by key through a host storage port with usage reports, typed SEO per revision, `listVariants`, `compareRevisions` (linear memory, up to 5,000 top-level blocks) and `restoreRevision`, public reads per language with alternates and a stable `listPublished` cursor, a gap-free per-organization event cursor (`listEvents`; cursors carry the identity of the last event and are refused after an older backup is restored), `mediaKeys` returned by commands that create revisions or proposals, attribute schemas that must accept stored values unchanged, and authoring MCP tool definitions in `@alfredo-petri/scriptum/mcp`. Migration `0002_editorial_content.sql` is required (stop 0.2.x writers before migrating). Unexpected errors are reported to telemetry as `internal_error`, rejected async telemetry is contained, and the `blocks` option and `checkpoint` hook are deprecated.
+
 ## 0.2.1 — 2026-12-21
 
 ### Patch Changes

@@ -12,6 +12,33 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
         excerpt: z.ZodString;
         metadata: z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>;
         document: z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>;
+        seo: z.ZodDefault<z.ZodObject<{
+            title: z.ZodOptional<z.ZodString>;
+            description: z.ZodOptional<z.ZodString>;
+            canonicalPath: z.ZodOptional<z.ZodString>;
+            noindex: z.ZodDefault<z.ZodBoolean>;
+            imageMediaKey: z.ZodOptional<z.ZodString>;
+        }, z.core.$strict>>;
+    }, z.core.$strict>;
+    mediaKey: z.ZodString;
+    media: z.ZodObject<{
+        key: z.ZodString;
+    }, z.core.$strict>;
+    mediaInfo: z.ZodObject<{
+        mimeType: z.ZodString;
+        bytes: z.ZodNumber;
+        width: z.ZodOptional<z.ZodNumber>;
+        height: z.ZodOptional<z.ZodNumber>;
+    }, z.core.$strip>;
+    listPublished: z.ZodObject<{
+        language: z.ZodString;
+        cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        limit: z.ZodDefault<z.ZodNumber>;
+    }, z.core.$strict>;
+    listEvents: z.ZodObject<{
+        organizationId: z.ZodString;
+        after: z.ZodNullable<z.ZodString>;
+        limit: z.ZodDefault<z.ZodNumber>;
     }, z.core.$strict>;
     createPost: z.ZodObject<{
         title: z.ZodString;
@@ -19,6 +46,13 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
         excerpt: z.ZodString;
         metadata: z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>;
         document: z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>;
+        seo: z.ZodDefault<z.ZodObject<{
+            title: z.ZodOptional<z.ZodString>;
+            description: z.ZodOptional<z.ZodString>;
+            canonicalPath: z.ZodOptional<z.ZodString>;
+            noindex: z.ZodDefault<z.ZodBoolean>;
+            imageMediaKey: z.ZodOptional<z.ZodString>;
+        }, z.core.$strict>>;
         language: z.ZodString;
     }, z.core.$strict>;
     saveDraft: z.ZodObject<{
@@ -27,6 +61,13 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
         excerpt: z.ZodString;
         metadata: z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>;
         document: z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>;
+        seo: z.ZodDefault<z.ZodObject<{
+            title: z.ZodOptional<z.ZodString>;
+            description: z.ZodOptional<z.ZodString>;
+            canonicalPath: z.ZodOptional<z.ZodString>;
+            noindex: z.ZodDefault<z.ZodBoolean>;
+            imageMediaKey: z.ZodOptional<z.ZodString>;
+        }, z.core.$strict>>;
         postId: z.ZodUUID;
         language: z.ZodString;
         expectedRevisionId: z.ZodNullable<z.ZodUUID>;
@@ -75,6 +116,13 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
             excerpt: z.ZodString;
             metadata: z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>;
             document: z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>;
+            seo: z.ZodDefault<z.ZodObject<{
+                title: z.ZodOptional<z.ZodString>;
+                description: z.ZodOptional<z.ZodString>;
+                canonicalPath: z.ZodOptional<z.ZodString>;
+                noindex: z.ZodDefault<z.ZodBoolean>;
+                imageMediaKey: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>>;
         }, z.core.$strict>;
         usage: z.ZodObject<{
             inputTokens: z.ZodNumber;
@@ -92,6 +140,21 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
     variantRef: z.ZodObject<{
         postId: z.ZodUUID;
         language: z.ZodString;
+    }, z.core.$strict>;
+    postRef: z.ZodObject<{
+        postId: z.ZodUUID;
+    }, z.core.$strict>;
+    compare: z.ZodObject<{
+        postId: z.ZodUUID;
+        language: z.ZodString;
+        fromRevisionId: z.ZodUUID;
+        toRevisionId: z.ZodUUID;
+    }, z.core.$strict>;
+    restore: z.ZodObject<{
+        postId: z.ZodUUID;
+        language: z.ZodString;
+        revisionId: z.ZodUUID;
+        expectedRevisionId: z.ZodUUID;
     }, z.core.$strict>;
     published: z.ZodUnion<readonly [z.ZodObject<{
         postId: z.ZodUUID;
