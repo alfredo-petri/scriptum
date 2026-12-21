@@ -221,6 +221,24 @@ Observações não bloqueantes da revisão consolidada do [PR #2](https://github
 | P07 | Commits intermediários da 0.2.1 deixaram `dist/` defasado. | Regra no fluxo: todo commit que muda `src/` inclui o `dist/` reconstruído; a S2a segue isso. |
 | P08 | Não houve arquivo `.changeset` no histórico da 0.2.1. | Regra no fluxo: o Changeset entra em commit próprio antes de `pnpm release:version`. |
 
+## Pendências da revisão da 0.3.0 (entram na S2b, 0.4.0)
+
+Observações não bloqueantes das revisões consolidadas do [PR #3](https://github.com/alfredo-petri/scriptum/pull/3#issuecomment-7904028758) e do [PR #4](https://github.com/alfredo-petri/scriptum/pull/4#issuecomment-7904195477). Cada correção de comportamento entra com teste de regressão vermelho primeiro.
+
+| ID | Observação | Ação na S2b |
+| --- | --- | --- |
+| P09 | `restoreRevision` e `acceptProposal` validam o conteúdo antes da política; quem não pode editar recebe `issues` com caminhos e tipos de nó. | Antes da decisão da política, devolver `invalid_input` sem `issues` detalhados; os detalhes só depois de autorizar. Teste com ator recusado. |
+| P10 | Comparação de MIME sensível a maiúsculas (`image/PNG` × `image/png`). | Correção: normalizar para minúsculas no registro e na comparação, com regressão. |
+| P11 | MIME da imagem de SEO fixo em `image/*`, enquanto a R2 pede tipos configuráveis por capacidade. | Opção `seoImageTypes` (padrão `image/*`), documentada e testada. |
+| P12 | `seo.canonicalPath` aceita caracteres de controle. | Correção: recusar caracteres de controle, como `isSafeHref`, com regressão. |
+| P13 | O teste de migração não verifica os IDs dos eventos anteriores à 0.3.0. | Teste: IDs não nulos e únicos após `0002`. |
+| P14 | `compareRevisions` calcula a diferença dentro da transação que trava a política. | Carregar as revisões sob a trava e comparar depois do commit; teste que não há trava durante o cálculo. |
+| P15 | Na reentrega de `completeTranslation`, `mediaKeys` é recalculado com o registro atual. | Correção: gravar as chaves com a proposta e devolver as gravadas; regressão com registro alterado entre as entregas. |
+| P16 | Serialização por organização das escritas de eventos (Q18 opção a). | Documentar no `operations.md` como monitorar (telemetria por comando, espera de trava no contador). |
+| P17 | Atualização a partir da 0.2.x exige parar as escritas. | Manter o aviso; a migração da S2b declara se exige parada (meta: não exigir). |
+| P18 | Harness: a contagem fixa antes de `end()` pode fechar cedo se houver remoção por ociosidade em curso. | Contar os clientes identificados (eventos `connect`/`remove`). |
+| P19 | Harness: cliente que falha ao conectar não emite `remove`; o teardown só cai no `hookTimeout`. | Timeout próprio em `close()` com mensagem clara. |
+
 ## Proposta de divisão
 
 | Parte | Conteúdo | Aceite | PR e versão (Q07, Q22) |
