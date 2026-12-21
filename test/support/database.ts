@@ -16,15 +16,29 @@ export interface TestDatabase {
  * the pool, before they disconnect; a `DROP DATABASE … WITH (FORCE)` issued then terminates them (57P01), and
  * the pool re-emits that error with no listener, which fails the run as an unhandled error.
  */
-async function close(pool: pg.Pool) {
-  const open = pool.totalCount
-  let removed = 0
-  const closed = new Promise<void>(resolve => {
-    if (open === 0) return resolve()
-    pool.on("remove", () => { if (++removed === open) resolve() })
+export function trackPool(pool: {
+  on(event: "connect" | "remove", listener: (client: pg.PoolClient) => void): unknown
+  end(): Promise<void>
+}, timeoutMs = 10_000) {
+  const connected = new Set<pg.PoolClient>()
+  const drained = Promise.withResolvers<void>()
+  let ended = false
+  pool.on("connect", client => connected.add(client))
+  pool.on("remove", client => {
+    connected.delete(client)
+    if (ended && !connected.size) drained.resolve()
   })
-  await pool.end()
-  await closed
+  return async () => {
+    let timer: NodeJS.Timeout | undefined
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Pool teardown exceeded ${timeoutMs} ms: ${connected.size} client(s) still connected`)), timeoutMs)
+    })
+    try {
+      await Promise.race([pool.end(), deadline])
+      ended = true
+      if (connected.size) await Promise.race([drained.promise, deadline])
+    } finally { clearTimeout(timer) }
+  }
 }
 
 /** Creates an exclusive database on the disposable server. */
@@ -37,12 +51,12 @@ export async function createTestDatabase(): Promise<TestDatabase> {
   await adminClient.end()
   const url = new URL(admin)
   url.pathname = `/${name}`
-  const pools: pg.Pool[] = []
+  const pools: Array<() => Promise<void>> = []
   return {
     url: url.toString(),
     pool() {
       const pool = new pg.Pool({ connectionString: url.toString(), max: 4 })
-      pools.push(pool)
+      pools.push(trackPool(pool))
       return pool
     },
     async fresh(text, values) {
@@ -55,7 +69,7 @@ export async function createTestDatabase(): Promise<TestDatabase> {
       }
     },
     async drop() {
-      await Promise.all(pools.map(close))
+      await Promise.all(pools.map(close => close()))
       const client = new pg.Client({ connectionString: admin })
       await client.connect()
       await client.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
