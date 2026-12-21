@@ -53,8 +53,15 @@ it.each([["editor", viaUi], ["MCP", viaMcp]] as const)("R2: commands that create
     postId, sourceLanguage: "en", sourceRevisionId: (restored as unknown as { revisionId: string }).revisionId,
     targetLanguage: "pt-BR", targetBaseRevisionId: null, agent,
   })) as { operationId: string }
-  const { proposalId } = unwrap(await call(org.executor, "complete_translation", {
+  const completed = unwrap(await call(org.executor, "complete_translation", {
     operationId, result: fields("F", "f", doc(image("img/a", "A em português"))), usage,
-  })) as { proposalId: string }
+  })) as { proposalId: string; mediaKeys: string[] }
+  expect(completed.mediaKeys).toEqual(["img/a"])
+  const { proposalId } = completed
+  // A redelivery returns the keys of the stored result, not of the new attempt.
+  const again = unwrap(await call(org.executor, "complete_translation", {
+    operationId, result: fields("F2", "f", doc(image("img/b", "B"))), usage,
+  })) as { created: boolean; mediaKeys: string[] }
+  expect(again).toMatchObject({ created: false, mediaKeys: ["img/a"] })
   expect((unwrap(await call(org.editor, "accept_proposal", { proposalId })) as { mediaKeys: string[] }).mediaKeys).toEqual(["img/a"])
 })
