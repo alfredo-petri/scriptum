@@ -52,7 +52,10 @@ export interface World {
   close(): Promise<void>
 }
 
-export async function createWorld(instanceCount = 2): Promise<World> {
+/** Extra service options, such as the block registry and the media storage port. */
+export type WorldOptions = Record<string, unknown>
+
+export async function createWorld(instanceCount = 2, extra: WorldOptions = {}): Promise<World> {
   const db = await createTestDatabase()
   try {
     await migrate(db.pool())
@@ -72,6 +75,7 @@ export async function createWorld(instanceCount = 2): Promise<World> {
       languages: ["en", "pt-BR", "es"],
       telemetry: { record: event => { telemetry.push(event) } },
       checkpoint: name => hooks[name]?.(index),
+      ...extra,
     }))
   }
   return { db, policy, instances, hooks, telemetry, close: () => db.drop() }
