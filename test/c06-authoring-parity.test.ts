@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, it } from "vitest"
 import type { Context, JsonValue, Result, Scriptum } from "../src/index.ts"
 import { createAuthoringTools, type AuthoringTool } from "../src/mcp/index.ts"
 import { doc, image, paragraph, permissiveBlocks, referenceBlocks, text } from "./support/blocks.ts"
-import { createWorld, organization, unwrap, type Organization, type World } from "./support/world.ts"
+import { agent, createWorld, organization, unwrap, type Organization, type World } from "./support/world.ts"
 
 const storage = new Map<string, { mimeType: string; bytes: number }>()
 const media = { stat: ({ organizationId, key }: { organizationId: string; key: string }) => storage.get(`${organizationId}|${key}`) ?? null }
@@ -27,7 +27,8 @@ const commands: Record<string, keyof Scriptum> = {
   publish_revision: "publish", restore_revision: "restoreRevision", list_variants: "listVariants", compare_revisions: "compareRevisions",
   get_published: "getPublished", list_published: "listPublished", register_media: "registerMedia", get_media_usage: "getMediaUsage",
   create_term: "createTerm", move_term: "moveTerm", localize_term: "localizeTerm", archive_term: "archiveTerm", list_terms: "listTerms",
-  get_variant: "getVariant",
+  get_variant: "getVariant", schedule_publication: "schedulePublication", cancel_schedule: "cancelSchedule",
+  acknowledge_source: "acknowledgeSource", unpublish: "unpublish",
 }
 
 /** Editor screens call the service directly with the same command vocabulary. */
@@ -86,10 +87,21 @@ async function scenario(channel: (ctx: Context) => Entry, org: Organization) {
   const ref = { postId, language: "en", revisionId: e1 }
   await step("submit", editor("submit_for_review", ref))
   await step("approve", editor("approve_revision", ref))
+  world.policy.grant(org.id, grant, ["publication.schedule", "publication.unpublish"], ["en"])
+  const scheduling = { ...ref, expectedPublishedRevisionId: null, publishAt: new Date(Date.now() + 86_400_000).toISOString() }
+  await step("schedule.denied", outsider("schedule_publication", scheduling))
+  const scheduled = unwrap(await step<{ scheduleId: string }>("schedule", editor("schedule_publication", scheduling)))
+  await step("cancel", editor("cancel_schedule", scheduled))
+  const { operationId } = unwrap(await service.requestTranslation(org.editor, { postId, sourceLanguage: "en", sourceRevisionId: e1, targetLanguage: "pt-BR", targetBaseRevisionId: null, agent }))
+  const { proposalId } = unwrap(await service.completeTranslation(org.executor, { operationId, result: fields("Q", "q", doc(paragraph(text("Q")))), usage: { inputTokens: 1, outputTokens: 1, costMicros: 1, durationMs: 1 } }))
+  const translation = unwrap(await service.acceptProposal(org.editor, { proposalId }))
   await step("publish", editor("publish_revision", { ...ref, expectedPublishedRevisionId: null }))
   const { revisionId: e2 } = unwrap(await step<{ revisionId: string }>("save", editor("save_draft", {
     postId, language: "en", expectedRevisionId: e1, ...fields("Queues 2", "queues", doc(paragraph(text("New")))),
   })))
+  const ack = { postId, language: "pt-BR", sourceRevisionId: e2, expectedRevisionId: translation.revisionId }
+  await step("ack.denied", executor("acknowledge_source", ack))
+  await step("ack", editor("acknowledge_source", ack))
   await step("save.stale", editor("save_draft", { postId, language: "en", expectedRevisionId: e1, ...fields("Q", "queues", doc(paragraph(text("x")))) }))
   await step("compare", editor("compare_revisions", { postId, language: "en", fromRevisionId: e1, toRevisionId: e2 }))
   await step("compare.foreign", editor("compare_revisions", { postId, language: "en", fromRevisionId: e1, toRevisionId: randomUUID() }))
@@ -111,6 +123,9 @@ async function scenario(channel: (ctx: Context) => Entry, org: Organization) {
   })) {
     await step(`delegated ${name}`, executor(name, args))
   }
+  const withdraw = { postId, language: "en", expectedPublishedRevisionId: e1 }
+  await step("withdraw.denied", outsider("unpublish", withdraw))
+  await step("withdraw", editor("unpublish", withdraw))
   return trace
 }
 
@@ -132,6 +147,8 @@ it("C06: the editor and the exported MCP tools produce the same outcomes and eff
   expect(mcpTrace).toEqual(uiTrace)
   expect(await effects(viaMcp)).toEqual(await effects(viaUi))
   expect(uiTrace).toMatchObject({
+    "schedule.denied": "access_denied", schedule: "ok", cancel: "ok", "ack.denied": "access_denied", ack: "ok",
+    "withdraw.denied": "access_denied", withdraw: "ok",
     move: "ok", "move.language": "access_denied", "move.agent": "access_denied", "move.cycle": "invalid_input", "move.deep": "invalid_input",
     localize: "ok", archive: "ok", terms: "ok",
     "media.denied": "access_denied", "media.urlKey": "invalid_input", media: "ok", "media.again": "ok",
@@ -161,6 +178,7 @@ it.each([["create_post", "seo"], ["move_term", "parentId"]])("C12: dropping an a
 it("C06: tool definitions are JSON objects for every context command and none for host-only calls", () => {
   const names = tools.map(tool => tool.name).sort()
   expect(names).toEqual([
+    "schedule_publication", "cancel_schedule", "acknowledge_source", "unpublish",
     "create_term", "move_term", "localize_term", "archive_term", "list_terms",
     "accept_proposal", "approve_revision", "compare_revisions", "complete_translation", "create_post", "get_media_usage",
     "get_proposal", "get_published", "get_translation_job", "get_variant", "list_published", "list_variants",
