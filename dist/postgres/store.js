@@ -1,6 +1,6 @@
-import { and, eq, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { events, operations, policyVersions, posts, proposals, publicationHistory, publications, revisions, transitions, variants, } from "./schema.js";
+import { eventPositions, events, media, operations, policyVersions, posts, proposals, publicationHistory, publications, revisionMedia, revisions, transitions, variants, } from "./schema.js";
 function isUniqueViolation(error, constraint) {
     for (let current = error; current; current = current.cause) {
         const candidate = current;
@@ -24,6 +24,25 @@ const toRevision = (row) => ({
     translatedFromLanguage: row.translatedFromLanguage,
     translatedFromRevisionId: row.translatedFromRevisionId,
     proposalId: row.proposalId,
+    documentFormat: row.documentFormat,
+    seo: { noindex: false, ...row.seo },
+    restoredFromRevisionId: row.restoredFromRevisionId,
+});
+const toPublication = (row) => ({
+    postId: row.postId,
+    language: row.language,
+    revisionId: row.revisionId,
+    slug: row.slug,
+    publishedAt: row.publishedAt,
+    firstPublishedAt: row.firstPublishedAt,
+});
+const toMedia = (row) => ({
+    key: row.key,
+    mimeType: row.mimeType,
+    bytes: row.bytes,
+    ...(row.width === null ? {} : { width: row.width }),
+    ...(row.height === null ? {} : { height: row.height }),
+    createdBy: row.createdBy,
 });
 const toOperation = (row) => ({
     id: row.id,
@@ -125,11 +144,11 @@ function transactionPrimitives(tx) {
         },
         async getPublication(organizationId, postId, language) {
             const [row] = await tx.select().from(publications).where(and(eq(publications.organizationId, organizationId), eq(publications.postId, postId), eq(publications.language, language)));
-            return row ? { postId: row.postId, language: row.language, revisionId: row.revisionId, slug: row.slug, publishedAt: row.publishedAt } : null;
+            return row ? toPublication(row) : null;
         },
         async findPublicationBySlug(organizationId, language, slug) {
             const [row] = await tx.select().from(publications).where(and(eq(publications.organizationId, organizationId), eq(publications.language, language), eq(publications.slug, slug)));
-            return row ? { postId: row.postId, language: row.language, revisionId: row.revisionId, slug: row.slug, publishedAt: row.publishedAt } : null;
+            return row ? toPublication(row) : null;
         },
         async setPublication(organizationId, publication, actorId, previousRevisionId) {
             try {
@@ -192,7 +211,52 @@ function transactionPrimitives(tx) {
             return rows.map(row => row.id);
         },
         async insertEvent(organizationId, event) {
-            await tx.insert(events).values({ organizationId, type: event.type, postId: event.postId, data: event.data });
+            const [counter] = await tx.insert(eventPositions).values({ organizationId, lastPosition: 1 })
+                .onConflictDoUpdate({ target: eventPositions.organizationId, set: { lastPosition: sql `${eventPositions.lastPosition} + 1` } })
+                .returning({ position: eventPositions.lastPosition });
+            await tx.insert(events).values({ organizationId, type: event.type, postId: event.postId, data: event.data, position: counter.position });
+        },
+        async listEvents(organizationId, after, limit) {
+            const rows = await tx.select().from(events)
+                .where(and(eq(events.organizationId, organizationId), gt(events.position, after)))
+                .orderBy(asc(events.position)).limit(limit);
+            return rows.map(row => ({ position: row.position, type: row.type, postId: row.postId, data: row.data, createdAt: row.createdAt }));
+        },
+        async insertMedia(organizationId, record) {
+            const rows = await tx.insert(media).values({
+                organizationId, key: record.key, mimeType: record.mimeType, bytes: record.bytes,
+                width: record.width ?? null, height: record.height ?? null, createdBy: record.createdBy,
+            }).onConflictDoNothing({ target: [media.organizationId, media.key] }).returning({ key: media.key });
+            return rows.length === 1;
+        },
+        async getMedia(organizationId, keys) {
+            if (keys.length === 0)
+                return [];
+            const rows = await tx.select().from(media).where(and(eq(media.organizationId, organizationId), inArray(media.key, keys)));
+            return rows.map(toMedia);
+        },
+        async insertRevisionMedia(organizationId, revisionId, keys) {
+            if (keys.length === 0)
+                return;
+            await tx.insert(revisionMedia).values(keys.map(mediaKey => ({ organizationId, revisionId, mediaKey })));
+        },
+        async getRevisionMedia(organizationId, revisionId) {
+            const rows = await tx.select({ key: revisionMedia.mediaKey }).from(revisionMedia)
+                .where(and(eq(revisionMedia.organizationId, organizationId), eq(revisionMedia.revisionId, revisionId)))
+                .orderBy(asc(revisionMedia.mediaKey));
+            return rows.map(row => row.key);
+        },
+        async listPostPublications(organizationId, postId) {
+            const rows = await tx.select().from(publications)
+                .where(and(eq(publications.organizationId, organizationId), eq(publications.postId, postId)))
+                .orderBy(asc(publications.language));
+            return rows.map(toPublication);
+        },
+        async listPublications(organizationId, language, after, limit) {
+            // Microsecond-exact key: JavaScript dates would truncate it and break the keyset.
+            const exact = sql `to_char(${publications.firstPublishedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+            const rows = await tx.select({ row: publications, key: exact }).from(publications).where(and(eq(publications.organizationId, organizationId), eq(publications.language, language), after ? or(lt(publications.firstPublishedAt, sql `${after.firstPublishedAt}::timestamptz`), and(eq(publications.firstPublishedAt, sql `${after.firstPublishedAt}::timestamptz`), lt(publications.postId, after.postId))) : undefined)).orderBy(desc(publications.firstPublishedAt), desc(publications.postId)).limit(limit);
+            return rows.map(({ row, key }) => ({ ...toPublication(row), listingKey: key }));
         },
     };
 }

@@ -1,11 +1,23 @@
+import { type BlocksDefinition } from "./blocks.ts";
 import type { Store } from "./store.ts";
-import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, Limits, OperationView, PolicyPort, ProposalView, PublishedLookup, PublishedView, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
+import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, Limits, OperationView, PolicyPort, ProposalView, ListEventsInput, ListPublishedInput, EventPage, MediaStoragePort, MediaView, PublishedLookup, PublishedPage, PublishedView, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
 /** Named points where tests may pause or inject faults. Do not use in production. */
 export type Checkpoint = "authorized" | "policy.locked" | "operation.before-insert" | "proposal.inserted";
 export interface ScriptumOptions {
     store: Store;
     policy: PolicyPort;
-    blocks: BlockSchema;
+    /**
+     * Block registry for Tiptap JSON documents (stored as `tiptap@1`). Required unless `blocks` is set.
+     * Build it with `defineBlocks`.
+     */
+    content?: BlocksDefinition;
+    /**
+     * Standard Schema validator for host-format documents (0.2). When `content` is also set, both must accept a document.
+     * @deprecated Prefer `content`; kept for documents in the host format.
+     */
+    blocks?: BlockSchema;
+    /** Host media storage; required to register media and to store documents that reference it. */
+    media?: MediaStoragePort;
     /** Languages enabled by the host (BCP 47). */
     languages: string[];
     telemetry?: TelemetryPort;
@@ -55,6 +67,17 @@ export interface Scriptum {
         language: string;
     }): Promise<Result<VariantView>>;
     getPublished(ctx: Context, input: PublishedLookup): Promise<Result<PublishedView>>;
+    /** Lists publications in one language, newest first publication first, with a stable cursor. */
+    listPublished(ctx: Context, input: ListPublishedInput): Promise<Result<PublishedPage>>;
+    /** Registers a key from the host storage so documents can reference it. */
+    registerMedia(ctx: Context, input: {
+        key: string;
+    }): Promise<Result<MediaView>>;
+    /**
+     * Host call without a context: events of one organization in delivery order. Each committed event is
+     * returned exactly once to a reader that always passes back the returned cursor.
+     */
+    listEvents(input: ListEventsInput): Promise<Result<EventPage>>;
     /** Call after the host commits a revocation; decisions taken under older versions stop producing effects. */
     advancePolicyVersion(organizationId: string): Promise<number>;
 }

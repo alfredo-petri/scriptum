@@ -1,4 +1,4 @@
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getTableConfig } from "drizzle-orm/pg-core"
@@ -16,6 +16,8 @@ async function database() {
   return db
 }
 
+const shipped = ["0001_editorial_core.sql", "0002_editorial_content.sql"]
+
 const scriptumTables = (db: TestDatabase) => db.fresh<{ table_name: string }>(
   "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE 'scriptum_%' ORDER BY 1",
 )
@@ -23,7 +25,7 @@ const scriptumTables = (db: TestDatabase) => db.fresh<{ table_name: string }>(
 function directory(files: Record<string, string>) {
   const dir = mkdtempSync(join(tmpdir(), "scriptum-migrations-"))
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
-  copyFileSync(join(migrationsDirectory, "0001_editorial_core.sql"), join(dir, "0001_editorial_core.sql"))
+  for (const file of readdirSync(migrationsDirectory)) copyFileSync(join(migrationsDirectory, file), join(dir, file))
   for (const [name, sql] of Object.entries(files)) writeFileSync(join(dir, name), sql)
   return dir
 }
@@ -31,10 +33,10 @@ function directory(files: Record<string, string>) {
 it("A08: migrates an empty database once, including concurrent runs", async () => {
   const db = await database()
   const results = await Promise.all([migrate(db.pool()), migrate(db.pool())])
-  expect(results.map(result => result.applied).sort()).toEqual([[], ["0001_editorial_core.sql"]])
+  expect(results.map(result => result.applied).sort()).toEqual([[], shipped])
   expect(await migrate(db.pool())).toEqual({ applied: [] })
-  expect(await db.fresh("SELECT name FROM scriptum_migrations")).toEqual([{ name: "0001_editorial_core.sql" }])
-  expect((await scriptumTables(db)).length).toBe(11)
+  expect(await db.fresh("SELECT name FROM scriptum_migrations ORDER BY name")).toEqual(shipped.map(name => ({ name })))
+  expect((await scriptumTables(db)).length).toBe(14)
 })
 
 it("A08: a failing migration leaves no partial schema and the next run recovers", async () => {
@@ -42,7 +44,7 @@ it("A08: a failing migration leaves no partial schema and the next run recovers"
   const broken = directory({ "0002_broken.sql": "CREATE TABLE scriptum_partial (id int); SELECT 1 / 0;" })
   await expect(migrate(db.pool(), broken)).rejects.toThrow(/division by zero/)
   expect(await scriptumTables(db)).toEqual([])
-  expect(await migrate(db.pool())).toEqual({ applied: ["0001_editorial_core.sql"] })
+  expect(await migrate(db.pool())).toEqual({ applied: shipped })
 })
 
 it("A08: an applied migration that changed is refused", async () => {

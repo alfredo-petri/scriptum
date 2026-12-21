@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, it } from "vitest"
-import type { Result, Scriptum } from "../src/index.ts"
+import type { JsonValue, Result, Scriptum } from "../src/index.ts"
 import { codeBlock, doc, image, paragraph, permissiveBlocks, referenceBlocks, table, text } from "./support/blocks.ts"
 import { createWorld, organization, unwrap, type World } from "./support/world.ts"
 
@@ -16,7 +16,7 @@ beforeAll(async () => {
 afterAll(async () => { await world?.close() })
 
 const code = (result: Result<unknown>) => (result.ok ? "ok" : result.error.code)
-const fields = (title: string, slug: string, document: unknown) => ({ title, slug, excerpt: `${title} excerpt`, metadata: {}, document })
+const fields = (title: string, slug: string, document: unknown) => ({ title, slug, excerpt: `${title} excerpt`, metadata: {}, document: document as JsonValue })
 
 it("C01: only registered blocks are stored, and public reads serve the published revision per language", async () => {
   const org = organization(world)

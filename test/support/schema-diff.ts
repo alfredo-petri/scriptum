@@ -4,7 +4,13 @@ import { is, SQL } from "drizzle-orm"
 type Query = (text: string) => Promise<object[]>
 
 const dialect = new PgDialect()
-const render = (value: unknown) => (is(value, SQL) ? dialect.sqlToQuery(value).sql : JSON.stringify(value))
+/** Renders a Drizzle default the way PostgreSQL prints it back (`'x'::text`, `'{}'::jsonb`, `0`). */
+const render = (value: unknown, type: string) => {
+  if (is(value, SQL)) return dialect.sqlToQuery(value).sql
+  if (typeof value === "number") return String(value)
+  const literal = typeof value === "string" ? value : JSON.stringify(value)
+  return `'${literal.replaceAll("'", "''")}'::${type}`
+}
 
 /** One line per schema fact, so a difference names the exact table, column or constraint. */
 export function drizzleFacts(tables: Record<string, PgTable>): string[] {
@@ -17,7 +23,7 @@ export function drizzleFacts(tables: Record<string, PgTable>): string[] {
     facts.push(`${t} primary key (${[...primary, ...columnPrimary].join(", ")})`)
     for (const column of config.columns) {
       const identity = (column as PgColumn & { generatedIdentity?: unknown }).generatedIdentity ? "identity" : null
-      const fallback = column.default === undefined ? "none" : render(column.default)
+      const fallback = column.default === undefined ? "none" : render(column.default, column.getSQLType())
       facts.push(`${t}.${column.name} ${column.getSQLType()} ${column.notNull || column.primary || primary.includes(column.name) ? "not null" : "null"} default ${identity ?? fallback}`)
       if (column.enumValues) facts.push(`${t}_${column.name}_check enum ${[...column.enumValues].sort().join("|")}`)
     }
@@ -54,7 +60,7 @@ export async function databaseFacts(query: Query): Promise<string[]> {
     FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE ${scope}`) as { t: string; name: string; type: string; def: string }[]
   for (const constraint of constraints) {
-    const columnsOf = (def: string) => /\(([^)]*)\)/.exec(def)![1]
+    const columnsOf = (def: string) => /\(([^)]*)\)/.exec(def)![1]!.replaceAll('"', "")
     if (constraint.type === "p") facts.push(`${constraint.t} primary key (${columnsOf(constraint.def)})`)
     else if (constraint.type === "u") facts.push(`${constraint.name} unique (${columnsOf(constraint.def)})`)
     else if (constraint.type === "f") facts.push(`${constraint.name} ${constraint.def.replace(/\s+/g, " ")}`)
