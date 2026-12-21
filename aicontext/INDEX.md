@@ -8,6 +8,7 @@
 | **Geral** | [Desenvolvimento](desenvolvimento.md) | Processo, qualidade e release |
 | Projetar publicações, traduções, agentes ou adapters | [Arquitetura](arquitetura.md) | Domínios e decisões |
 | Alterar a fundação ou o leitor | [Spec 001](../specs/001-foundation.md) | Aceite e sequência |
+| Alterar o núcleo editorial | [Spec 002](../specs/002-editorial-core.md) | Aprovada (D-003): identidade, revisões, propostas, idempotência e aceite |
 | Orientar consumidores | [Manual](../docs/INDEX.md) | Uso e contrato público |
 | Conferir compatibilidade | [Histórico](../CHANGELOG.md) | Versões entregues |
 | Entender o produto | [README](../README.md) | Escopo atual e início rápido |
