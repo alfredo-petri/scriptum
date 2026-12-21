@@ -1482,6 +1482,25 @@ export declare const proposals: import("drizzle-orm/pg-core").PgTableWithColumns
             identity: undefined;
             generated: undefined;
         }, {}, {}>;
+        mediaKeys: import("drizzle-orm/pg-core").PgColumn<{
+            name: "media_keys";
+            tableName: "scriptum_proposals";
+            dataType: "json";
+            columnType: "PgJsonb";
+            data: string[];
+            driverParam: unknown;
+            notNull: false;
+            hasDefault: false;
+            isPrimaryKey: false;
+            isAutoincrement: false;
+            hasRuntimeDefault: false;
+            enumValues: undefined;
+            baseColumn: never;
+            identity: undefined;
+            generated: undefined;
+        }, {}, {
+            $type: string[];
+        }>;
         result: import("drizzle-orm/pg-core").PgColumn<{
             name: "result";
             tableName: "scriptum_proposals";
@@ -4177,6 +4196,25 @@ export declare const tables: {
                 identity: undefined;
                 generated: undefined;
             }, {}, {}>;
+            mediaKeys: import("drizzle-orm/pg-core").PgColumn<{
+                name: "media_keys";
+                tableName: "scriptum_proposals";
+                dataType: "json";
+                columnType: "PgJsonb";
+                data: string[];
+                driverParam: unknown;
+                notNull: false;
+                hasDefault: false;
+                isPrimaryKey: false;
+                isAutoincrement: false;
+                hasRuntimeDefault: false;
+                enumValues: undefined;
+                baseColumn: never;
+                identity: undefined;
+                generated: undefined;
+            }, {}, {
+                $type: string[];
+            }>;
             result: import("drizzle-orm/pg-core").PgColumn<{
                 name: "result";
                 tableName: "scriptum_proposals";

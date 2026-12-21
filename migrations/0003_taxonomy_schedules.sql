@@ -72,3 +72,6 @@ CREATE INDEX scriptum_schedules_due ON scriptum_schedules (publish_at, id) WHERE
 
 ALTER TABLE scriptum_publication_history ADD COLUMN action text NOT NULL DEFAULT 'publish'
   CHECK (action IN ('publish', 'unpublish'));
+
+-- NULL identifies proposals completed before keys were captured.
+ALTER TABLE scriptum_proposals ADD COLUMN media_keys jsonb;

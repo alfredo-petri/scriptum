@@ -80,6 +80,7 @@ export interface ProposalRecord {
     agentVersion: string;
     executorId: string;
     state: ProposalState;
+    mediaKeys: string[] | null;
     result: Content;
     usage: TranslationUsage;
     decidedBy: string | null;

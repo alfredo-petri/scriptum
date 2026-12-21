@@ -19,6 +19,8 @@ export interface ScriptumOptions {
      * @deprecated Prefer `content`; kept for documents in the host format.
      */
     blocks?: BlockSchema;
+    /** MIME patterns for SEO images, default image/*. */
+    seoImageTypes?: readonly string[];
     /** Host media storage; required to register media and to store documents that reference it. */
     clock?: ClockPort;
     media?: MediaStoragePort;

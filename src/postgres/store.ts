@@ -118,6 +118,7 @@ const toProposal = (row: typeof proposals.$inferSelect): ProposalRecord => ({
   agentVersion: row.agentVersion,
   executorId: row.executorId,
   state: row.state,
+  mediaKeys: row.mediaKeys,
   result: row.result,
   usage: row.usage,
   decidedBy: row.decidedBy,

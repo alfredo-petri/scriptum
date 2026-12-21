@@ -82,6 +82,8 @@ export interface ScriptumOptions {
    * @deprecated Prefer `content`; kept for documents in the host format.
    */
   blocks?: BlockSchema
+  /** MIME patterns for SEO images, default image/*. */
+  seoImageTypes?: readonly string[]
   /** Host media storage; required to register media and to store documents that reference it. */
   clock?: ClockPort
   media?: MediaStoragePort
@@ -292,9 +294,23 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
     if (blocks) issues.push(...await validateDocument(blocks, content))
     if (issues.length > 0) fail("invalid_input", "Document does not match the registered blocks", issues)
     const image = content.seo?.imageMediaKey
-    if (image) media.set(image, [...(media.get(image) ?? []), ["image/*"]])
+    if (image) media.set(image, [...(media.get(image) ?? []), options.seoImageTypes ?? ["image/*"]])
     if (media.size > limits.mediaPerRevision) fail("invalid_input", `More than ${limits.mediaPerRevision} media keys`)
     return { format: registry ? DOCUMENT_FORMAT : "host", media }
+  }
+
+  // Stored content belongs to the host. Reveal validation details only under a current grant.
+  async function validateStored(ctx: Context, meter: Meter, checks: Check[], content: Content) {
+    try { return await validContent(content) }
+    catch (error) {
+      if (!(error instanceof Failure) || error.error.code !== "invalid_input") throw error
+      try { await authorized(ctx, meter, checks, async () => null) }
+      catch (decision) {
+        if (decision instanceof Failure) return fail("invalid_input", "Stored content is invalid")
+        throw decision
+      }
+      throw error
+    }
   }
 
   /** Media keys referenced by stored content, without validating it again (redeliveries return the stored result's keys). */
@@ -305,7 +321,10 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
   }
 
   const accepts = (types: readonly string[], mimeType: string) =>
-    types.some(type => (type.endsWith("/*") ? mimeType.startsWith(type.slice(0, -1)) : type === mimeType))
+    types.some(pattern => {
+      const type = pattern.toLowerCase()
+      return type.endsWith("/*") ? mimeType.toLowerCase().startsWith(type.slice(0, -1)) : type === mimeType.toLowerCase()
+    })
 
   /** Inside the write transaction: every key must be registered in the organization with an accepted type. */
   async function verifyMedia(tx: StoreTransaction, org: string, checked: CheckedContent) {
@@ -674,8 +693,8 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       return fail("not_found", "Revision not found in this post and language")
     }
     const restored = contentOf(source)
-    const checked = await validContent(restored)
     const check: Check = { principal: actor(ctx), action: "revision.edit", language: data.language, postId: data.postId }
+    const checked = await validateStored(ctx, meter, [check], restored)
     return authorized(ctx, meter, [check], async tx => {
       await lockPost(tx, org, data.postId, "update")
       if ((await currentRevisionId(tx, org, data.postId, data.language)) !== data.expectedRevisionId) {
@@ -902,10 +921,10 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
 
     completeTranslation: (ctx, raw) => command("completeTranslation", ctx, async meter => {
       const data = parse(input.completion, raw)
-      const checked = await validContent(data.result)
       meter.usage = data.usage
       const org = ctx.organizationId
       const known = await findOperation(ctx, data.operationId)
+      const checked = known.status === "completed" ? null : await validContent(data.result)
       const checks = executor(ctx, known.delegatorId, [
         { action: "source.read", language: known.sourceLanguage, postId: known.postId },
         { action: "translation.complete", language: known.targetLanguage, postId: known.postId },
@@ -914,8 +933,9 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
         const operation = (await tx.getOperation(org, data.operationId, true))!
         if (operation.status === "completed") {
           const existing = (await tx.getProposal(org, operation.proposalId!, false))!
-          return { proposalId: existing.id, state: existing.state, created: false, mediaKeys: await mediaKeysOf(existing.result) }
+          return { proposalId: existing.id, state: existing.state, created: false, mediaKeys: existing.mediaKeys ?? await mediaKeysOf(existing.result) }
         }
+        if (!checked) return fail("conflict", "Operation state changed; retry")
         const { usage } = data
         const issues: Issue[] = []
         if (usage.outputTokens > operation.limits.maxOutputTokens) issues.push({ path: "usage.outputTokens", message: "Exceeds the frozen limit" })
@@ -938,6 +958,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           agentVersion: operation.agent.version,
           executorId: ctx.actor.id,
           state: current ? "pending" : "stale",
+          mediaKeys,
           result: contentOf(data.result),
           usage,
           decidedBy: null,
@@ -966,12 +987,12 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       human(ctx)
       const org = ctx.organizationId
       const known = await findProposal(ctx, proposalId)
-      const checked = await validContent(known.result)
       const checks: Check[] = [
         { principal: actor(ctx), action: "proposal.decide", language: known.targetLanguage, postId: known.postId },
         { principal: actor(ctx), action: "revision.edit", language: known.targetLanguage, postId: known.postId },
         { principal: actor(ctx), action: "source.read", language: known.sourceLanguage, postId: known.postId },
       ]
+      const checked = await validateStored(ctx, meter, checks, known.result)
       return authorized(ctx, meter, checks, async tx => {
         await lockPost(tx, org, known.postId, "update")
         const proposal = (await tx.getProposal(org, proposalId, true))!
@@ -1077,7 +1098,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       undelegated(ctx)
       const org = ctx.organizationId
       const check: Check = { principal: actor(ctx), action: "revision.read", language: data.language, postId: data.postId }
-      return authorized(ctx, meter, [check], async tx => {
+      const pair = await authorized(ctx, meter, [check], async tx => {
         const load = async (revisionId: string) => {
           const revision = await tx.getRevision(org, revisionId)
           return revision && revision.postId === data.postId && revision.language === data.language
@@ -1092,8 +1113,9 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
               [{ path, message: "Too many top-level blocks to compare" }])
           }
         }
-        return compareRevisions(from, to)
+        return { from, to }
       })
+      return compareRevisions(pair.from, pair.to)
     }),
 
     restoreRevision: (ctx, raw) => command("restoreRevision", ctx, meter => copyDraft(ctx, meter, parse(input.restore, raw))),
@@ -1292,7 +1314,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       const stat = valid.data!
       return authorized(ctx, meter, checks, async tx => {
         const info: MediaInfo = {
-          mimeType: stat.mimeType, bytes: stat.bytes,
+          mimeType: stat.mimeType.toLowerCase(), bytes: stat.bytes,
           ...(stat.width === undefined ? {} : { width: stat.width }),
           ...(stat.height === undefined ? {} : { height: stat.height }),
         }

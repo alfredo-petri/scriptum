@@ -131,6 +131,7 @@ export const proposals = pgTable("scriptum_proposals", {
     agentVersion: text("agent_version").notNull(),
     executorId: text("executor_id").notNull(),
     state: text("state", { enum: ["pending", "accepted", "rejected", "stale"] }).notNull(),
+    mediaKeys: jsonb("media_keys").$type(),
     result: jsonb("result").$type().notNull(),
     usage: jsonb("usage").$type().notNull(),
     decidedBy: text("decided_by"),

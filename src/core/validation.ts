@@ -48,6 +48,7 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     title: z.string().trim().min(1).max(limits.seoTitle).optional(),
     description: z.string().max(limits.seoDescription).optional(),
     canonicalPath: z.string().max(limits.canonicalPath)
+      .regex(/^[^\x00-\x1f\x7f-\x9f]*$/, "Control characters are not allowed")
       .regex(/^\/(?!\/)[^\s\\]*$/, "Use a site path starting with a single '/'").optional(),
     noindex: z.boolean().default(false),
     imageMediaKey: mediaKey.optional(),
