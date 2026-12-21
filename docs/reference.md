@@ -24,6 +24,8 @@ import { createAuthoringTools } from "@alfredo-petri/scriptum/mcp"              
 | `limits` | no | Overrides for [limits](#limits). |
 | `checkpoint` | no | **Deprecated** test hook; wrap the `Store` port instead. Removed in a later minor release. |
 
+Registry schemas (`attrs`, demo `props`) must accept stored values unchanged: keys they would drop or values they would transform are refused. The deprecated `blocks` validator only reports issues, so use a strict schema there or stripped keys are still stored.
+
 `createScriptum` throws at start-up when neither `content` nor `blocks` is set, or when the registry cannot be enforced (for example a child type that is not registered, or a `link` mark without the `link` capability).
 
 ## Commands
@@ -72,7 +74,13 @@ Errors never echo content or identifiers from other organizations. Programming e
 
 ### Order of checks
 
-Each command checks, in this order, and stops at the first failure: **context** (`invalid_input`) → **input** (`invalid_input`) → **human or delegation requirement** (`access_denied`) → **policy** (`access_denied`) → **lookup and state** (`not_found`, `conflict`, `stale`). So a delegated context with malformed input gets `invalid_input`, not `access_denied`.
+Each command checks, in this order, and stops at the first failure: **context** (`invalid_input`) → **input**, including the document and block registry (`invalid_input`) → **human or delegation requirement** (`access_denied`) → **policy** (`access_denied`) → **lookup and state** (`not_found`, `conflict`, `stale`). So a delegated context with malformed input gets `invalid_input`, not `access_denied`.
+
+Commands that act on stored content load it before asking the policy, because the language and the content come from it:
+
+- `acceptProposal`: context → input → human → **proposal lookup** (`not_found`) → **validation of its result** against the current registry (`invalid_input`) → policy → state (`stale`, `conflict`).
+- `restoreRevision`: context → input → human → **revision lookup** in that post and language (`not_found`) → **validation of its content** against the current registry (`invalid_input`) → policy → state (`conflict`).
+- `getProposal`, `rejectProposal`, `getTranslationJob`, `completeTranslation` and `regenerateTranslation` also look up the proposal or operation before the policy.
 
 ### What an answer reveals
 
@@ -83,6 +91,7 @@ Identifiers are random UUIDs and are not secret inside one organization; slugs a
 | `getVariant`, `getPublished` by `postId`, `compareRevisions`, `getMediaUsage` | `not_found` | `access_denied` (the policy is asked before the lookup) | `access_denied` |
 | `getPublished` by slug | `not_found` | `not_found` (refusals look like unknown slugs) | `access_denied` |
 | `getProposal`, `listVariants` | `not_found` | `not_found` (resolved first); an existing proposal is `access_denied`, refused languages are left out of the list | `access_denied` |
+| `restoreRevision`, `acceptProposal` (writes) | `not_found` | `not_found` (resolved first); an existing one is `access_denied`, or `invalid_input` if its content no longer passes the registry | `access_denied` (human required) |
 
 `listVariants`, `listPublished`, `getMediaUsage` and the `alternates` of `getPublished` leave out what the policy refuses instead of failing.
 
