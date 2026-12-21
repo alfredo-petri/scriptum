@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, expect, it } from "vitest"
 import type { Context, JsonValue, Result, Scriptum } from "../src/index.ts"
 import { doc, paragraph, permissiveBlocks, referenceBlocks, text } from "./support/blocks.ts"
-import { createWorld, organization, unwrap, type Organization, type World } from "./support/world.ts"
+import { agent, createWorld, organization, unwrap, type Organization, type World } from "./support/world.ts"
 
 let world: World
 let service: Scriptum
 beforeAll(async () => {
-  world = await createWorld(1, { content: referenceBlocks, blocks: permissiveBlocks })
+  world = await createWorld(2, { content: referenceBlocks, blocks: permissiveBlocks })
   service = world.instances[0]!
 })
 afterAll(async () => { await world?.close() })
@@ -75,7 +75,6 @@ it("C08: revisions carry their terms; archived terms cannot be assigned but old 
     taxonomy: [{ termId: category, kind: "category", name: "Queues", slug: "queues" }, { termId: tag, kind: "tag", name: "Kafka", slug: "kafka" }],
   })
   expect(code(await service.createPost(org.editor, { language: "en", ...fields("Wrong kind", "w", { categories: [tag] }) }))).toBe("invalid_input")
-  expect(code(await service.createPost(org.editor, { language: "en", ...fields("Too many", "m", { tags: Array.from({ length: 33 }, () => tag) }) }))).toBe("invalid_input")
   const foreign = curator(organization(world))
   const { termId: theirs } = unwrap(await service.createTerm(foreign.editor, { kind: "tag", language: "en", name: "x", slug: "x" }))
   expect(code(await service.createPost(org.editor, { language: "en", ...fields("Foreign", "f", { tags: [theirs] }) }))).toBe("invalid_input")
@@ -109,4 +108,113 @@ it("C08: public listings show only terms used by publications in the language, a
   expect(filtered.items.map(item => item.postId)).toEqual([first.postId])
   expect(unwrap(await service.listPublished(org.editor, { language: "en", tag: draftOnly })).items).toEqual([])
   expect(code(await service.listTerms(org.executor, { language: "en" }))).toBe("access_denied")
+})
+
+import { createScriptum } from "../src/index.ts"
+import { createPostgresStore } from "../src/postgres/index.ts"
+
+function configured(limits: { termDepth?: number; termTags?: number }) {
+  return createScriptum({ store: createPostgresStore({ pool: world.db.pool() }), policy: world.policy,
+    languages: ["en", "pt-BR"], content: referenceBlocks, blocks: permissiveBlocks, limits })
+}
+async function tagOf(org: Organization, slug: string) {
+  return unwrap(await service.createTerm(org.editor, { language: "en", kind: "tag", name: slug, slug })).termId
+}
+async function listed(org: Organization, slug: string, tags: string[], categories: string[] = []) {
+  const ref = unwrap(await service.createPost(org.editor, { language: "en", ...fields(slug, slug, { categories, tags }) }))
+  await publish(org.editor, ref.postId, "en", ref.revisionId)
+  return ref.postId
+}
+
+it("C08: exact kind, including intersected category and tag", async () => {
+  const org = curator(organization(world))
+  const tag = await tagOf(org, "tag")
+  const { termId: category } = unwrap(await service.createTerm(org.editor, { language: "en", kind: "category", name: "C", slug: "c" }))
+  const post = await listed(org, "both", [tag], [category])
+  await listed(org, "single", [tag])
+  for (const query of [{ category: tag }, { tag: category }, { category: tag, tag }, { category, tag: category }]) {
+    expect.soft(unwrap(await service.listPublished(org.editor, { language: "en", ...query })).items).toEqual([])
+  }
+  expect(unwrap(await service.listPublished(org.editor, { language: "en", category, tag })).items.map(i => i.postId)).toEqual([post])
+})
+
+it("C08: a denied post contributes no exclusive terms but shared terms survive", async () => {
+  const org = curator(organization(world))
+  const shared = await tagOf(org, "shared")
+  const hidden = await listed(org, "hidden", [shared, await tagOf(org, "secret")])
+  await listed(org, "visible", [shared])
+  world.policy.denyPost(org.id, `actor:${org.editor.actor.id}`, "publication.read", hidden)
+  expect(unwrap(await service.listTerms(org.editor, { language: "en", scope: "public" })).map(t => t.slug)).toEqual(["shared"])
+})
+
+it("C08: a 0.3 cursor continues only the unfiltered listing", async () => {
+  const org = curator(organization(world))
+  const tag = await tagOf(org, "tag")
+  const first = await listed(org, "first", [tag])
+  await listed(org, "second", [tag])
+  const page = unwrap(await service.listPublished(org.editor, { language: "en", limit: 1 }))
+  const body = JSON.parse(Buffer.from(page.cursor!.slice(3), "base64url").toString())
+  delete body.f
+  const cursor = `c1.${Buffer.from(JSON.stringify(body)).toString("base64url")}`
+  for (const filter of [{ tag }, { category: tag }]) {
+    expect(code(await service.listPublished(org.editor, { language: "en", cursor, ...filter }))).toBe("invalid_input")
+  }
+  expect(unwrap(await service.listPublished(org.editor, { language: "en", cursor })).items.map(i => i.postId)).toEqual([first])
+})
+
+it("C08: archive owns the lock until commit; a racing assignment leaves no post, revision or event", async () => {
+  const org = curator(organization(world))
+  const tag = await tagOf(org, "race")
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  world.hooks["event.inserted"] = index => {
+    if (index === 0) { entered.resolve(); return release.promise }
+  }
+  const archive = service.archiveTerm(org.editor, { termId: tag })
+  await entered.promise
+  const write = world.instances[1]!.createPost(org.editor, { language: "en", ...fields("X", "x", { tags: [tag] }) })
+  try {
+    await expect.poll(async () => world.db.fresh(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`)).toHaveLength(1)
+  } finally {
+    release.resolve()
+    delete world.hooks["event.inserted"]
+  }
+  unwrap(await archive)
+  expect(code(await write)).toBe("invalid_input")
+  for (const table of ["posts", "revisions", "revision_terms"]) expect(await world.db.fresh(`SELECT 1 FROM scriptum_${table} WHERE organization_id=$1`, [org.id])).toEqual([])
+  expect(await world.db.fresh("SELECT type FROM scriptum_events WHERE organization_id=$1 ORDER BY position", [org.id])).toEqual([{ type: "term.localized" }, { type: "term.archived" }])
+  expect(world.lockViolations).toEqual([])
+})
+
+it("C08: reduced assignment limits also apply to restore and acceptance", async () => {
+  const org = curator(organization(world))
+  const strict = configured({ termTags: 1 })
+  const result = fields("X", "x", { tags: [await tagOf(org, "a"), await tagOf(org, "b")] })
+  const { postId, revisionId } = unwrap(await service.createPost(org.editor, { language: "en", ...result }))
+  const { operationId } = unwrap(await service.requestTranslation(org.editor, { postId, sourceLanguage: "en", sourceRevisionId: revisionId, targetLanguage: "pt-BR", targetBaseRevisionId: null, agent }))
+  const { proposalId } = unwrap(await service.completeTranslation(org.executor, { operationId, result, usage: { inputTokens: 1, outputTokens: 1, costMicros: 1, durationMs: 1 } }))
+  expect.soft(code(await strict.acceptProposal(org.editor, { proposalId }))).toBe("invalid_input")
+  expect.soft(code(await strict.restoreRevision(org.editor, { postId, language: "en", revisionId, expectedRevisionId: revisionId }))).toBe("invalid_input")
+  expect(await world.db.fresh("SELECT id FROM scriptum_revisions WHERE organization_id=$1", [org.id])).toEqual([{ id: revisionId }])
+})
+
+it("C08: absolute depth cap for creation and subtree moves even with termDepth 4", async () => {
+  const org = curator(organization(world))
+  const loose = configured({ termDepth: 4 })
+  const create = (slug: string, parentId: string | null = null) => loose.createTerm(org.editor, { kind: "category", language: "en", slug, name: slug, parentId })
+  const root = unwrap(await create("a")).termId
+  const child = unwrap(await create("b", root)).termId
+  const leaf = unwrap(await create("c", child)).termId
+  const subtree = unwrap(await create("d")).termId
+  unwrap(await create("e", subtree))
+  expect.soft(code(await create("f", leaf))).toBe("invalid_input")
+  expect(code(await loose.moveTerm(org.editor, { termId: subtree, parentId: child }))).toBe("invalid_input")
+})
+
+it("C08: 32 distinct valid tags fit but 33 do not", async () => {
+  const org = curator(organization(world))
+  const tags = []
+  for (let i = 0; i < 33; i++) tags.push(await tagOf(org, `tag-${i}`))
+  expect(code(await service.createPost(org.editor, { language: "en", ...fields("X", "x", { tags }) }))).toBe("invalid_input")
+  unwrap(await service.createPost(org.editor, { language: "en", ...fields("X", "x", { tags: tags.slice(1) }) }))
 })
