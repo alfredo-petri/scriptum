@@ -104,3 +104,7 @@ SELECT organization_id, max(position) FROM scriptum_events GROUP BY organization
 ALTER TABLE scriptum_events
   ALTER COLUMN position SET NOT NULL,
   ADD CONSTRAINT scriptum_events_organization_id_position_key UNIQUE (organization_id, position);
+
+-- Random identity of each event, carried by cursors: after restoring an older backup, new events reuse
+-- positions but never identities, so a cursor saved before the restore is detected instead of skipping events.
+ALTER TABLE scriptum_events ADD COLUMN id uuid NOT NULL DEFAULT gen_random_uuid();

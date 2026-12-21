@@ -19,6 +19,8 @@ export interface MediaRecord extends MediaInfo {
     createdBy: string;
 }
 export interface StoredEvent {
+    /** Random identity: positions can be reused after restoring an older backup, identities never are. */
+    id: string;
     position: number;
     type: string;
     postId: string | null;
@@ -123,8 +125,8 @@ export interface StoreTransaction {
      * organization's position counter until commit, so no lock may be taken after it.
      */
     insertEvent(organizationId: string, event: DomainEvent): Promise<void>;
-    /** Last delivery position assigned in the organization (0 before its first event). */
-    lastEventPosition(organizationId: string): Promise<number>;
+    /** Identity of the event at a delivery position, or null when there is none. */
+    getEventId(organizationId: string, position: number): Promise<string | null>;
     /** Events with a position greater than `after`, in position order. */
     listEvents(organizationId: string, after: number, limit: number): Promise<StoredEvent[]>;
     /** Inserts unless the key exists; returns whether this call created the row. */

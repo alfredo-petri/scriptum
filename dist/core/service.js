@@ -36,12 +36,18 @@ function decodeCursor(cursor) {
         return invalid();
     }
 }
+/**
+ * Event cursors (version 2) carry the position and the identity of the last delivered event. Version 1 was
+ * only emitted by pre-release builds of 0.3.0 and is refused like any unknown cursor.
+ */
 function decodeEventCursor(organizationId, cursor) {
     const body = decodeCursor(cursor);
-    if (body.v !== 1 || body.k !== "events" || body.o !== tenant(organizationId) || !Number.isSafeInteger(body.p) || body.p < 0) {
+    const valid = body.v === 2 && body.k === "events" && body.o === tenant(organizationId)
+        && Number.isSafeInteger(body.p) && body.p >= 0
+        && (body.p === 0 ? body.e === null : typeof body.e === "string" && id.safeParse(body.e).success);
+    if (!valid)
         return fail("invalid_input", "The cursor does not belong to this organization's events", [{ path: "after", message: "Invalid cursor" }]);
-    }
-    return body.p;
+    return { position: body.p, id: body.e };
 }
 function decodeListingCursor(organizationId, language, cursor) {
     const body = decodeCursor(cursor);
@@ -874,20 +880,24 @@ export function createScriptum(options) {
                 return { ok: false, error: new Failure("invalid_input", "Invalid input", zodIssues(parsed.error)).error };
             const data = parsed.data;
             try {
-                const after = data.after ? decodeEventCursor(data.organizationId, data.after) : 0;
+                const after = data.after ? decodeEventCursor(data.organizationId, data.after) : { position: 0, id: null };
                 const rows = await store.transaction(async (tx) => {
-                    // A cursor beyond the last position comes from a newer database than this one (restored older backup).
-                    if (after > (await tx.lastEventPosition(data.organizationId))) {
-                        fail("invalid_input", "The cursor is ahead of this organization's events; was an older backup restored?", [{ path: "after", message: "Reset the consumer and rebuild from listPublished" }]);
+                    // The event the cursor points to must still be the one delivered. A different or missing event means this
+                    // database is not the one the cursor was read from (an older backup was restored): never skip silently.
+                    if (after.position > 0 && (await tx.getEventId(data.organizationId, after.position)) !== after.id) {
+                        fail("invalid_input", "The cursor does not match this organization's events; was an older backup restored?", [{ path: "after", message: "Reset the consumer to null and rebuild from listPublished" }]);
                     }
-                    return tx.listEvents(data.organizationId, after, data.limit);
+                    return tx.listEvents(data.organizationId, after.position, data.limit);
                 });
-                const position = rows.at(-1)?.position ?? after;
+                const last = rows.at(-1);
                 return {
                     ok: true,
                     value: {
                         events: rows.map(row => ({ type: row.type, postId: row.postId, data: row.data, createdAt: row.createdAt })),
-                        cursor: encodeCursor({ v: 1, k: "events", o: tenant(data.organizationId), p: position }),
+                        cursor: encodeCursor({
+                            v: 2, k: "events", o: tenant(data.organizationId),
+                            p: last?.position ?? after.position, e: last?.id ?? after.id,
+                        }),
                     },
                 };
             }

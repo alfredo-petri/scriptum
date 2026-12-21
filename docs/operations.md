@@ -33,7 +33,7 @@ Rolling back after step 2 means restoring the backup; 0.2.x cannot write to the 
 
 ## Backup, restore and rollback
 
-Take a `pg_dump` before migrating. Restoring a dump on another server or cluster keeps event cursors valid: delivery positions are data, not transaction IDs. Restoring an older backup than a consumer's saved cursor loses the events in between: reset that consumer and rebuild from `listPublished` ([publishing](publishing.md#backups-and-restores)). To roll back the application, deploy the previous tag against the same database only if it shipped the same migrations; otherwise restore the backup taken before migrating. Never edit or delete applied migration files, and never delete `scriptum_` rows to undo a migration: revisions, publications, proposals and events are the audit history.
+Take a `pg_dump` before migrating. Restoring a dump on another server or cluster keeps event cursors valid: delivery positions are data, not transaction IDs. Restoring a backup older than a consumer's saved event cursor loses the events in between, and new writes reuse their positions: `listEvents` detects it by the event identity stored in the cursor and refuses the cursor with `invalid_input`. As part of any restore from an older backup, reset event consumers to `null` and rebuild from `listPublished` ([publishing](publishing.md#backups-and-restores)). To roll back the application, deploy the previous tag against the same database only if it shipped the same migrations; otherwise restore the backup taken before migrating. Never edit or delete applied migration files, and never delete `scriptum_` rows to undo a migration: revisions, publications, proposals and events are the audit history.
 
 ## Concurrency model
 

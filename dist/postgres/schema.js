@@ -150,6 +150,7 @@ export const events = pgTable("scriptum_events", {
     data: jsonb("data").$type().notNull(),
     createdAt: createdAt("created_at"),
     position: bigint("position", { mode: "number" }).notNull(),
+    id: uuid("id").notNull().default(sql `gen_random_uuid()`),
 }, table => [primaryKey({ columns: [table.organizationId, table.sequence] }),
     unique("scriptum_events_organization_id_position_key").on(table.organizationId, table.position),
     uniqueIndex("scriptum_events_one_proposal_creation").on(table.organizationId, sql `(data ->> 'proposalId')`).where(sql `type = 'proposal.created'`),
