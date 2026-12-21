@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto"
-import { readFileSync } from "node:fs"
 import type { z } from "zod"
 import type { OperationRecord, ProposalRecord, PublicationRecord, Store, StoreTransaction } from "./store.ts"
 import type {
@@ -34,6 +33,7 @@ import type {
   VariantView,
 } from "./types.ts"
 import { defaultLimits, digest, schemas, validateDocument, zodIssues } from "./validation.ts"
+import { packageVersion } from "./version.ts"
 
 /** Named points where tests may pause or inject faults. Do not use in production. */
 export type Checkpoint = "authorized" | "policy.locked" | "operation.before-insert" | "proposal.inserted"
@@ -68,7 +68,6 @@ export interface Scriptum {
   advancePolicyVersion(organizationId: string): Promise<number>
 }
 
-const packageVersion: string = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version
 const POLICY_ATTEMPTS = 3
 
 class Failure extends Error {

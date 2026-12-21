@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { defaultLimits, digest, schemas, validateDocument, zodIssues } from "./validation.js";
-const packageVersion = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
+import { packageVersion } from "./version.js";
 const POLICY_ATTEMPTS = 3;
 class Failure extends Error {
     error;
@@ -20,6 +19,7 @@ function isTransient(error) {
     return false;
 }
 const RETRY = Symbol("retry");
+const MOVED = Symbol("moved");
 export function createScriptum(options) {
     const { store, policy, blocks, telemetry } = options;
     const limits = { ...defaultLimits, ...options.limits };
@@ -28,14 +28,21 @@ export function createScriptum(options) {
     async function command(name, ctx, work) {
         const started = performance.now();
         const meter = { policyAttempts: 0 };
-        const finish = (outcome) => telemetry?.record({
-            command: name,
-            outcome,
-            durationMs: Math.round(performance.now() - started),
-            policyAttempts: meter.policyAttempts,
-            packageVersion,
-            ...(meter.usage ? { usage: meter.usage } : {}),
-        });
+        const finish = (outcome) => {
+            try {
+                telemetry?.record({
+                    command: name,
+                    outcome,
+                    durationMs: Math.round(performance.now() - started),
+                    policyAttempts: meter.policyAttempts,
+                    packageVersion,
+                    ...(meter.usage ? { usage: meter.usage } : {}),
+                });
+            }
+            catch {
+                // Telemetry is best effort: the command outcome is already decided and possibly committed.
+            }
+        };
         try {
             parse(input.context, ctx);
             const value = await work(meter);
@@ -68,6 +75,11 @@ export function createScriptum(options) {
         if (ctx.actor.kind !== "human" || ctx.delegationId !== undefined) {
             fail("access_denied", "This action requires an explicit human decision");
         }
+    }
+    /** Delegated executors only read their translation job (spec 002, rules 1 and 5). */
+    function undelegated(ctx) {
+        if (ctx.delegationId !== undefined)
+            fail("access_denied", "A delegated executor may only read its translation job");
     }
     function executor(ctx, delegatorId, checks) {
         if (ctx.actor.kind !== "agent" || ctx.delegationId === undefined)
@@ -495,12 +507,14 @@ export function createScriptum(options) {
         }),
         getProposal: (ctx, raw) => command("getProposal", ctx, async (meter) => {
             const { proposalId } = parse(input.proposalRef, raw);
+            undelegated(ctx);
             const known = await findProposal(ctx, proposalId);
             const check = { principal: actor(ctx), action: "proposal.read", language: known.targetLanguage, postId: known.postId };
             return authorized(ctx, meter, [check], async (tx) => proposalView((await tx.getProposal(ctx.organizationId, proposalId, false))));
         }),
         getVariant: (ctx, raw) => command("getVariant", ctx, async (meter) => {
             const data = parse(input.variantRef, raw);
+            undelegated(ctx);
             const org = ctx.organizationId;
             const check = { principal: actor(ctx), action: "revision.read", language: data.language, postId: data.postId };
             return authorized(ctx, meter, [check], async (tx) => {
@@ -529,17 +543,10 @@ export function createScriptum(options) {
         }),
         getPublished: (ctx, raw) => command("getPublished", ctx, async (meter) => {
             const lookup = parse(input.published, raw);
+            undelegated(ctx);
             const org = ctx.organizationId;
-            const check = {
-                principal: actor(ctx), action: "publication.read", language: lookup.language,
-                ...("postId" in lookup ? { postId: lookup.postId } : {}),
-            };
-            return authorized(ctx, meter, [check], async (tx) => {
-                const publication = "postId" in lookup
-                    ? await tx.getPublication(org, lookup.postId, lookup.language)
-                    : await tx.findPublicationBySlug(org, lookup.language, lookup.slug);
-                if (!publication)
-                    return fail("not_found", "Nothing is published for this lookup");
+            const notFound = () => fail("not_found", "Nothing is published for this lookup");
+            const view = async (tx, publication) => {
                 const revision = (await tx.getRevision(org, publication.revisionId));
                 return {
                     postId: publication.postId,
@@ -548,7 +555,31 @@ export function createScriptum(options) {
                     publishedAt: publication.publishedAt,
                     ...contentOf(revision),
                 };
-            });
+            };
+            const check = (postId) => ({ principal: actor(ctx), action: "publication.read", language: lookup.language, postId });
+            if ("postId" in lookup) {
+                return authorized(ctx, meter, [check(lookup.postId)], async (tx) => view(tx, (await tx.getPublication(org, lookup.postId, lookup.language)) ?? notFound()));
+            }
+            // Resolve the slug, ask the policy about that post, then confirm the slug still points to it.
+            for (let attempt = 1; attempt <= POLICY_ATTEMPTS; attempt++) {
+                const found = (await read(tx => tx.findPublicationBySlug(org, lookup.language, lookup.slug))) ?? notFound();
+                let outcome;
+                try {
+                    outcome = await authorized(ctx, meter, [check(found.postId)], async (tx) => {
+                        const publication = await tx.findPublicationBySlug(org, lookup.language, lookup.slug);
+                        return publication?.postId === found.postId ? view(tx, publication) : MOVED;
+                    });
+                }
+                catch (error) {
+                    // A slug is guessable: an unreadable post behaves like an unknown slug.
+                    if (error instanceof Failure && error.error.code === "access_denied")
+                        return notFound();
+                    throw error;
+                }
+                if (outcome !== MOVED)
+                    return outcome;
+            }
+            return fail("unavailable", "The slug changed during the request; retry");
         }),
         advancePolicyVersion: organizationId => store.transaction(tx => tx.advancePolicyVersion(organizationId)),
     };
