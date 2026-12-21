@@ -270,6 +270,13 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
     return { format: registry ? DOCUMENT_FORMAT : "host", media }
   }
 
+  /** Media keys referenced by stored content, without validating it again (redeliveries return the stored result's keys). */
+  async function mediaKeysOf(content: Content): Promise<string[]> {
+    const keys = new Set(registry ? (await checkDocument(registry, content.document, limits)).media.keys() : [])
+    if (content.seo?.imageMediaKey) keys.add(content.seo.imageMediaKey)
+    return [...keys].sort()
+  }
+
   const accepts = (types: readonly string[], mimeType: string) =>
     types.some(type => (type.endsWith("/*") ? mimeType.startsWith(type.slice(0, -1)) : type === mimeType))
 
@@ -679,7 +686,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
         const operation = (await tx.getOperation(org, data.operationId, true))!
         if (operation.status === "completed") {
           const existing = (await tx.getProposal(org, operation.proposalId!, false))!
-          return { proposalId: existing.id, state: existing.state, created: false }
+          return { proposalId: existing.id, state: existing.state, created: false, mediaKeys: await mediaKeysOf(existing.result) }
         }
         const { usage } = data
         const issues: Issue[] = []
@@ -687,7 +694,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
         if (usage.costMicros > operation.limits.maxCostMicros) issues.push({ path: "usage.costMicros", message: "Exceeds the frozen limit" })
         if (usage.durationMs > operation.limits.timeoutMs) issues.push({ path: "usage.durationMs", message: "Exceeds the frozen limit" })
         if (issues.length > 0) fail("invalid_input", "The result exceeds the limits frozen in the request", issues)
-        await verifyMedia(tx, org, checked)
+        const mediaKeys = await verifyMedia(tx, org, checked)
         await lockPost(tx, org, operation.postId, "share")
         const current = (await currentRevisionId(tx, org, operation.postId, operation.sourceLanguage)) === operation.sourceRevisionId
           && (await currentRevisionId(tx, org, operation.postId, operation.targetLanguage)) === operation.targetBaseRevisionId
@@ -721,7 +728,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
             state: proposal.state,
           },
         })
-        return { proposalId: proposal.id, state: proposal.state, created: true }
+        return { proposalId: proposal.id, state: proposal.state, created: true, mediaKeys }
       })
     }),
 

@@ -57,7 +57,7 @@ it("A02: a redelivery after a commit without response returns the first result",
   const { operationId } = await requested(org)
   const first = unwrap(await one.completeTranslation(org.executor, { operationId, result: content("Filas A", "filas-a"), usage }))
   const again = unwrap(await two.completeTranslation(org.executor, { operationId, result: content("Filas B", "filas-b"), usage }))
-  expect(again).toEqual({ proposalId: first.proposalId, state: "pending", created: false })
+  expect(again).toEqual({ proposalId: first.proposalId, state: "pending", created: false, mediaKeys: [] })
   expect(unwrap(await one.getProposal(org.editor, { proposalId: first.proposalId })).result.title).toBe("Filas A")
   expect(await durable(org)).toEqual({ proposals: 1, created: 1, status: "completed" })
 })

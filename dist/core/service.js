@@ -133,6 +133,13 @@ export function createScriptum(options) {
             fail("invalid_input", `More than ${limits.mediaPerRevision} media keys`);
         return { format: registry ? DOCUMENT_FORMAT : "host", media };
     }
+    /** Media keys referenced by stored content, without validating it again (redeliveries return the stored result's keys). */
+    async function mediaKeysOf(content) {
+        const keys = new Set(registry ? (await checkDocument(registry, content.document, limits)).media.keys() : []);
+        if (content.seo?.imageMediaKey)
+            keys.add(content.seo.imageMediaKey);
+        return [...keys].sort();
+    }
     const accepts = (types, mimeType) => types.some(type => (type.endsWith("/*") ? mimeType.startsWith(type.slice(0, -1)) : type === mimeType));
     /** Inside the write transaction: every key must be registered in the organization with an accepted type. */
     async function verifyMedia(tx, org, checked) {
@@ -526,7 +533,7 @@ export function createScriptum(options) {
                 const operation = (await tx.getOperation(org, data.operationId, true));
                 if (operation.status === "completed") {
                     const existing = (await tx.getProposal(org, operation.proposalId, false));
-                    return { proposalId: existing.id, state: existing.state, created: false };
+                    return { proposalId: existing.id, state: existing.state, created: false, mediaKeys: await mediaKeysOf(existing.result) };
                 }
                 const { usage } = data;
                 const issues = [];
@@ -538,7 +545,7 @@ export function createScriptum(options) {
                     issues.push({ path: "usage.durationMs", message: "Exceeds the frozen limit" });
                 if (issues.length > 0)
                     fail("invalid_input", "The result exceeds the limits frozen in the request", issues);
-                await verifyMedia(tx, org, checked);
+                const mediaKeys = await verifyMedia(tx, org, checked);
                 await lockPost(tx, org, operation.postId, "share");
                 const current = (await currentRevisionId(tx, org, operation.postId, operation.sourceLanguage)) === operation.sourceRevisionId
                     && (await currentRevisionId(tx, org, operation.postId, operation.targetLanguage)) === operation.targetBaseRevisionId;
@@ -572,7 +579,7 @@ export function createScriptum(options) {
                         state: proposal.state,
                     },
                 });
-                return { proposalId: proposal.id, state: proposal.state, created: true };
+                return { proposalId: proposal.id, state: proposal.state, created: true, mediaKeys };
             });
         }),
         acceptProposal: (ctx, raw) => command("acceptProposal", ctx, async (meter) => {

@@ -30,7 +30,7 @@ Registry schemas (`attrs`, demo `props`) must accept stored values unchanged: ke
 
 ## Commands
 
-Every command takes `(context, input)` and resolves to a `Result`. Inputs are validated on the server; unknown properties are rejected. Commands that create a revision return its `mediaKeys`: the registered keys used by the document and SEO, sorted. Content fields are `title`, `slug`, `excerpt`, `metadata`, `document` and optional `seo` ([SEO](content.md#seo)).
+Every command takes `(context, input)` and resolves to a `Result`. Inputs are validated on the server; unknown properties are rejected. Commands that create a revision or a proposal return its `mediaKeys`: the registered keys used by the document and SEO, sorted. Content fields are `title`, `slug`, `excerpt`, `metadata`, `document` and optional `seo` ([SEO](content.md#seo)).
 
 | Command | Input | Success value |
 | --- | --- | --- |
@@ -44,7 +44,7 @@ Every command takes `(context, input)` and resolves to a `Result`. Inputs are va
 | `requestTranslation` | `postId`, `sourceLanguage`, `sourceRevisionId`, `targetLanguage`, `targetBaseRevisionId` or `null`, `agent`, `options?`, `limits?` | `{ operationId, status, created, proposal }` |
 | `regenerateTranslation` | `previousOperationId`, `intentId`, `sourceRevisionId`, `targetBaseRevisionId` or `null` | same as above |
 | `getTranslationJob` | `operationId` | frozen source content, target, agent, options and limits |
-| `completeTranslation` | `operationId`, `result` (content fields), `usage` | `{ proposalId, state, created }` |
+| `completeTranslation` | `operationId`, `result` (content fields), `usage` | `{ proposalId, state, created, mediaKeys }` (keys of the stored result, also on redelivery) |
 | `acceptProposal` | `proposalId` | `{ revisionId, mediaKeys }` of the new draft |
 | `rejectProposal` | `proposalId` | `{ proposalId }` |
 | `getProposal` | `proposalId` | proposal, bases, result, usage and decision |

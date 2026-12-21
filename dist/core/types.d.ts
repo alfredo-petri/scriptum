@@ -240,6 +240,8 @@ export interface CompletionView {
     proposalId: string;
     state: ProposalState;
     created: boolean;
+    /** Registered media keys used by the stored result, sorted. */
+    mediaKeys: string[];
 }
 export interface VariantView {
     postId: string;
