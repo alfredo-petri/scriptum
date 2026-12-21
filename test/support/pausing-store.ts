@@ -25,10 +25,13 @@ const lockFree = (method: string, args: unknown[]) =>
 /** Reports calls that may take locks after the transaction appended its first event (spec 003, lock rule). */
 function watch(tx: StoreTransaction, report: (method: string) => void): StoreTransaction {
   let evented = false
+  let taxonomyLocked = false
   const watched = {} as Record<string, unknown>
   for (const [method, fn] of Object.entries(tx) as [string, (...args: unknown[]) => Promise<unknown>][]) {
     watched[method] = async (...args: unknown[]) => {
       if (evented && !lockFree(method, args)) report(method)
+      if (method === "lockTaxonomy") taxonomyLocked = true
+      if (method === "lockPost" && taxonomyLocked) report("post after taxonomy")
       const result = await fn(...args)
       if (method === "insertEvent") evented = true
       return result
