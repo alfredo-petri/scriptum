@@ -5,7 +5,8 @@ import { ANY_LANGUAGE } from "./types.js";
 import { defaultLimits, digest, id, schemas, validateDocument, zodIssues } from "./validation.js";
 import { packageVersion } from "./version.js";
 const POLICY_ATTEMPTS = 3;
-class Failure extends Error {
+/** Internal error type shared by service classification; not re-exported from the package entry. */
+export class Failure extends Error {
     error;
     constructor(code, message, issues) {
         super(message);
@@ -20,6 +21,10 @@ function isTransient(error) {
             return true;
     }
     return false;
+}
+/** One classification for due-runner items and listing: the full transient predicate plus Failure unavailable. */
+function isTransientError(error) {
+    return isTransient(error) || (error instanceof Failure && error.error.code === "unavailable");
 }
 const RETRY = Symbol("retry");
 const tenant = (organizationId) => digest(["scriptum.cursor", organizationId]).slice(0, 16);
@@ -70,26 +75,30 @@ export function createScriptum(options) {
     limits.termDepth = Number.isFinite(limits.termDepth) ? Math.min(3, limits.termDepth) : 3;
     const input = schemas(limits, options.languages);
     const checkpoint = async (name) => { await options.checkpoint?.(name); };
+    /** Telemetry is best effort per event: a thrown error or rejected promise never changes a result. */
+    const emitTelemetry = (event) => {
+        try {
+            const pending = telemetry?.record(event);
+            // An async implementation may reject later; that must never become an unhandled rejection.
+            if (pending instanceof Promise)
+                pending.catch(() => { });
+        }
+        catch {
+            // Ignore telemetry failures; later events and the persisted state remain authoritative.
+        }
+    };
     async function command(name, ctx, work) {
         const started = performance.now();
         const meter = { policyAttempts: 0 };
         const finish = (outcome) => {
-            try {
-                const pending = telemetry?.record({
-                    command: name,
-                    outcome,
-                    durationMs: Math.round(performance.now() - started),
-                    policyAttempts: meter.policyAttempts,
-                    packageVersion,
-                    ...(meter.usage ? { usage: meter.usage } : {}),
-                });
-                // An async implementation may reject later; that must never become an unhandled rejection.
-                if (pending instanceof Promise)
-                    pending.catch(() => { });
-            }
-            catch {
-                // Telemetry is best effort: the command outcome is already decided and possibly committed.
-            }
+            emitTelemetry({
+                command: name,
+                outcome,
+                durationMs: Math.round(performance.now() - started),
+                policyAttempts: meter.policyAttempts,
+                packageVersion,
+                ...(meter.usage ? { usage: meter.usage } : {}),
+            });
         };
         try {
             parse(input.context, ctx);
@@ -427,17 +436,18 @@ export function createScriptum(options) {
             },
         };
     }
-    async function runSchedule(candidate) {
+    async function runSchedule(candidate, onPolicyAttempt) {
         const { organizationId: org, postId, language, actorId, id: scheduleId } = candidate;
         for (let attempt = 0; attempt < POLICY_ATTEMPTS; attempt++) {
             const policyVersion = await read(tx => tx.readPolicyVersion(org));
             let allowed;
             try {
+                onPolicyAttempt();
                 allowed = await policy.authorize({ organizationId: org, policyVersion, postId, language,
                     principal: { type: "actor", kind: "human", id: actorId }, action: "publication.publish" });
             }
             catch {
-                return "unavailable";
+                return { outcome: "unavailable" };
             }
             const outcome = await store.transaction(async (tx) => {
                 if (await tx.lockPolicyVersion(org) !== policyVersion)
@@ -445,7 +455,7 @@ export function createScriptum(options) {
                 await lockPost(tx, org, postId, "update");
                 const row = await tx.getSchedule(org, scheduleId, "skip");
                 if (!row || row.state !== "scheduled" || row.publishAt > now())
-                    return "skipped";
+                    return { outcome: "skipped" };
                 const data = { scheduleId, language, revisionId: row.revisionId };
                 let event;
                 try {
@@ -454,22 +464,22 @@ export function createScriptum(options) {
                     event = await publishLocked(tx, org, row, actorId);
                 }
                 catch (error) {
-                    if (!(error instanceof Failure) || !["access_denied", "conflict"].includes(error.error.code))
+                    if (!(error instanceof Failure) || (error.error.code !== "access_denied" && error.error.code !== "conflict"))
                         throw error;
-                    const code = error.error.code;
+                    const code = error.error.code === "access_denied" ? "access_denied" : "conflict";
                     await tx.finishSchedule(org, scheduleId, "failed", code);
                     await tx.insertEvent(org, { type: "schedule.failed", postId, data: { ...data, code } });
-                    return "failed";
+                    return { outcome: "failed", failureCode: code };
                 }
                 await tx.finishSchedule(org, scheduleId, "executed", null);
                 await tx.insertEvent(org, event);
                 await tx.insertEvent(org, { type: "schedule.executed", postId, data });
-                return "executed";
+                return { outcome: "executed" };
             });
             if (outcome !== RETRY)
                 return outcome;
         }
-        return "unavailable";
+        return { outcome: "unavailable" };
     }
     const contentOf = (record) => ({
         title: record.title,
@@ -706,25 +716,74 @@ export function createScriptum(options) {
             });
         }),
         runDuePublications: async (raw) => {
+            const started = performance.now();
+            const finishInvocation = (outcome) => {
+                emitTelemetry({
+                    command: "runDuePublications",
+                    outcome,
+                    durationMs: Math.round(performance.now() - started),
+                    policyAttempts: 0,
+                    packageVersion,
+                });
+            };
             try {
-                const { limit } = parse(input.due, raw);
-                const candidates = await read(tx => tx.listDue(now(), limit));
+                let limit;
+                try {
+                    ({ limit } = parse(input.due, raw));
+                }
+                catch (error) {
+                    if (error instanceof Failure) {
+                        finishInvocation(error.error.code);
+                        return { ok: false, error: error.error };
+                    }
+                    throw error;
+                }
+                let candidates;
+                try {
+                    candidates = await read(tx => tx.listDue(now(), limit));
+                }
+                catch (error) {
+                    if (error instanceof Failure && error.error.code === "unavailable") {
+                        finishInvocation("unavailable");
+                        return { ok: false, error: error.error };
+                    }
+                    if (isTransient(error)) {
+                        finishInvocation("unavailable");
+                        return { ok: false, error: new Failure("unavailable", "Cannot list due schedules").error };
+                    }
+                    throw error;
+                }
                 const report = { executed: 0, failed: 0, skipped: 0, unavailable: 0 };
                 for (const row of candidates) {
+                    const itemStarted = performance.now();
+                    let attempts = 0;
+                    let outcome = "unavailable";
+                    let telemetryOutcome = "unavailable";
                     try {
-                        report[await runSchedule(row)]++;
+                        const run = await runSchedule(row, () => { attempts += 1; });
+                        outcome = run.outcome;
+                        telemetryOutcome = run.outcome === "failed"
+                            ? run.failureCode
+                            : run.outcome === "executed" || run.outcome === "skipped" ? "ok" : "unavailable";
                     }
-                    catch {
-                        report.unavailable++;
-                    } // Rolled back; the next invocation may retry this row.
+                    catch (error) {
+                        // Unexpected defects stay contained per item and are counted in the legacy unavailable bucket.
+                        telemetryOutcome = isTransientError(error) ? "unavailable" : "internal_error";
+                    }
+                    report[outcome] += 1;
+                    emitTelemetry({
+                        command: "runDuePublications.item",
+                        outcome: telemetryOutcome,
+                        durationMs: Math.round(performance.now() - itemStarted),
+                        policyAttempts: attempts,
+                        packageVersion,
+                    });
                 }
+                finishInvocation("ok");
                 return { ok: true, value: report };
             }
             catch (error) {
-                if (error instanceof Failure)
-                    return { ok: false, error: error.error };
-                if (isTransient(error))
-                    return { ok: false, error: new Failure("unavailable", "Cannot list due schedules").error };
+                finishInvocation("internal_error");
                 throw error;
             }
         },

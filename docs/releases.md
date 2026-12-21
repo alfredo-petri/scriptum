@@ -1,5 +1,13 @@
 # Compatibility
 
+## 0.4.1
+
+Patch with no migration, no API changes and no writer shutdown. Behavior to review:
+
+- `runDuePublications` now emits telemetry: one `runDuePublications` invocation event and one `runDuePublications.item` event per examined item, with the existing `command`, `outcome`, `durationMs`, `policyAttempts` and `packageVersion` fields only. Item `ok` covers executed and skipped items, terminal failures use `access_denied`/`conflict`, transient failures use `unavailable` and unexpected item defects use `internal_error` while still counting in the legacy `unavailable` counter. The report keeps exactly `executed`, `failed`, `skipped` and `unavailable`; no identifier, content or cursor enters telemetry, and a failing telemetry port is ignored per event.
+- Unexpected item defects stay contained and later items run. Transient classification reuses the full `isTransient` predicate (`08*`, `40*` including `40001`/`40P01`, `53*`, `57P*`, connection codes) plus `Failure` `unavailable`. Invalid input returns `invalid_input` before listing; transient listing failures return retryable `unavailable`; unexpected listing errors are recorded as `internal_error` and rethrown (H06b).
+- Update dashboards to separate `internal_error` from `unavailable`. Rotation, detailed reports and additive APIs remain planned for the first milestone of 0.5.0; the issue item remains open until then.
+
 ## 0.4.0
 
 - Localized categories and tags, immutable revision assignments, exact public filters, scheduled publication, translation acknowledgement and language-specific withdrawal. All nine new editor commands have MCP tools; the due runner is host-only.

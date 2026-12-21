@@ -1,6 +1,6 @@
 # Editorial workflow
 
-How posts, language variants, revisions and publications behave in v0.4.0. Document bodies, media and SEO are described in [content](content.md); public reads and events in [publishing](publishing.md). Commands are listed in the [reference](reference.md#commands); the [quickstart](quickstart.md) runs the whole flow.
+How posts, language variants, revisions and publications behave in v0.4.1. Document bodies, media and SEO are described in [content](content.md); public reads and events in [publishing](publishing.md). Commands are listed in the [reference](reference.md#commands); the [quickstart](quickstart.md) runs the whole flow.
 
 ## Storage and identity
 
