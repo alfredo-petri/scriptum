@@ -2,7 +2,7 @@ import { z } from "zod";
 import { defaultLimits, schemas } from "../core/validation.js";
 /**
  * Definitions of the authoring tools over the editorial commands. Host-only calls (`listEvents`,
- * `advancePolicyVersion`, `migrate`) are not tools: they have no user context.
+ * `runDuePublications`, `advancePolicyVersion`, `migrate`) are not tools: they have no user context.
  */
 export function createAuthoringTools(scriptum, options) {
     const input = schemas({ ...defaultLimits, ...options.limits }, options.languages);
@@ -11,7 +11,7 @@ export function createAuthoringTools(scriptum, options) {
         title,
         description,
         inputSchema: { ...z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }), type: "object" },
-        annotations: { readOnlyHint: kind === "read", destructiveHint: false, idempotentHint: kind !== "write", openWorldHint: false },
+        annotations: { readOnlyHint: kind === "read", destructiveHint: name === "unpublish", idempotentHint: kind !== "write", openWorldHint: false },
         // The service validates `args`; the cast only hands them over.
         call: (context, args) => run(context, args),
     });
@@ -21,6 +21,10 @@ export function createAuthoringTools(scriptum, options) {
         tool("submit_for_review", "Submit for review", "Move the current draft of a language to review.", input.revisionRef, "idempotent-write", (ctx, args) => scriptum.submitForReview(ctx, args)),
         tool("approve_revision", "Approve revision", "Approve the revision under review. Requires a human decision.", input.revisionRef, "idempotent-write", (ctx, args) => scriptum.approve(ctx, args)),
         tool("publish_revision", "Publish revision", "Publish an approved revision in its language, naming the publication you saw.", input.publish, "idempotent-write", (ctx, args) => scriptum.publish(ctx, args)),
+        tool("schedule_publication", "Schedule publication", "Schedule an approved revision at a future instant with time zone.", input.schedule, "write", scriptum.schedulePublication),
+        tool("cancel_schedule", "Cancel schedule", "Cancel an active schedule by ID.", input.cancel, "write", scriptum.cancelSchedule),
+        tool("acknowledge_source", "Acknowledge source", "Create a draft acknowledging the current source revision.", input.acknowledge, "write", scriptum.acknowledgeSource),
+        tool("unpublish", "Withdraw publication", "Remove the expected publication in this language and release the slug.", input.unpublish, "write", scriptum.unpublish),
         tool("restore_revision", "Restore revision", "Create a new draft with the content of an older revision of the same language.", input.restore, "write", (ctx, args) => scriptum.restoreRevision(ctx, args)),
         tool("request_translation", "Request translation", "Request a translation of the current source revision; equivalent requests converge.", input.translation, "idempotent-write", (ctx, args) => scriptum.requestTranslation(ctx, args)),
         tool("regenerate_translation", "Regenerate translation", "Request another translation on purpose, with a new intent ID.", input.regeneration, "idempotent-write", (ctx, args) => scriptum.regenerateTranslation(ctx, args)),

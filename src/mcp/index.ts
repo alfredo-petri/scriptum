@@ -30,7 +30,7 @@ type Kind = "read" | "write" | "idempotent-write"
 
 /**
  * Definitions of the authoring tools over the editorial commands. Host-only calls (`listEvents`,
- * `advancePolicyVersion`, `migrate`) are not tools: they have no user context.
+ * `runDuePublications`, `advancePolicyVersion`, `migrate`) are not tools: they have no user context.
  */
 export function createAuthoringTools(scriptum: Scriptum, options: AuthoringToolsOptions): AuthoringTool[] {
   const input = schemas({ ...defaultLimits, ...options.limits }, options.languages)
@@ -42,7 +42,7 @@ export function createAuthoringTools(scriptum: Scriptum, options: AuthoringTools
     title,
     description,
     inputSchema: { ...z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }), type: "object" } as ToolInputSchema,
-    annotations: { readOnlyHint: kind === "read", destructiveHint: false, idempotentHint: kind !== "write", openWorldHint: false },
+    annotations: { readOnlyHint: kind === "read", destructiveHint: name === "unpublish", idempotentHint: kind !== "write", openWorldHint: false },
     // The service validates `args`; the cast only hands them over.
     call: (context, args) => run(context, args as A),
   })
@@ -58,6 +58,10 @@ export function createAuthoringTools(scriptum: Scriptum, options: AuthoringTools
       (ctx, args) => scriptum.approve(ctx, args as never)),
     tool("publish_revision", "Publish revision", "Publish an approved revision in its language, naming the publication you saw.", input.publish, "idempotent-write",
       (ctx, args) => scriptum.publish(ctx, args as never)),
+    tool("schedule_publication", "Schedule publication", "Schedule an approved revision at a future instant with time zone.", input.schedule, "write", scriptum.schedulePublication),
+    tool("cancel_schedule", "Cancel schedule", "Cancel an active schedule by ID.", input.cancel, "write", scriptum.cancelSchedule),
+    tool("acknowledge_source", "Acknowledge source", "Create a draft acknowledging the current source revision.", input.acknowledge, "write", scriptum.acknowledgeSource),
+    tool("unpublish", "Withdraw publication", "Remove the expected publication in this language and release the slug.", input.unpublish, "write", scriptum.unpublish),
     tool("restore_revision", "Restore revision", "Create a new draft with the content of an older revision of the same language.", input.restore, "write",
       (ctx, args) => scriptum.restoreRevision(ctx, args as never)),
     tool("request_translation", "Request translation", "Request a translation of the current source revision; equivalent requests converge.", input.translation, "idempotent-write",
