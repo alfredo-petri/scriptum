@@ -87,11 +87,13 @@ export type BlockSchemaResult = {
 export interface TelemetryEvent {
     command: string;
     /**
-     * `internal_error` marks an unexpected (programming) error, which is also thrown to the caller.
-     * `runDuePublications` emits one and `runDuePublications.item` one per examined item: item
-     * `executed`/`skipped` use `ok`, terminal failures use `access_denied`/`conflict`, transient
-     * failures `unavailable`, and unexpected item defects `internal_error` (still counted in the
-     * legacy report's `unavailable`). No event carries identifiers or content.
+     * `internal_error` marks an unexpected error. On commands and unexpected listing failures it is
+     * recorded before the error is rethrown to the caller; on `runDuePublications.item` it records
+     * an unexpected item defect that stays contained for that item (the legacy report still counts
+     * it in `unavailable`). `runDuePublications` emits one invocation event and one
+     * `runDuePublications.item` event per examined item: item `executed`/`skipped` use `ok`,
+     * terminal failures use `access_denied`/`conflict`, transient failures `unavailable`, and
+     * unexpected item defects `internal_error`. No event carries identifiers or content.
      */
     outcome: "ok" | ErrorCode | "internal_error";
     /** Item or invocation duration; policyAttempts is 0 on the invocation event and item attempts on item events. */
