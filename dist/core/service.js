@@ -147,8 +147,11 @@ export function createScriptum(options) {
             fail("invalid_input", "Media references are not valid", issues);
         return keys;
     }
+    /** Links the revision to its media and returns the keys, sorted, for the command result (R2). */
     async function attachMedia(tx, org, revisionId, checked) {
-        await tx.insertRevisionMedia(org, revisionId, await verifyMedia(tx, org, checked));
+        const keys = await verifyMedia(tx, org, checked);
+        await tx.insertRevisionMedia(org, revisionId, keys);
+        return keys;
     }
     const actor = (ctx) => ({ type: "actor", id: ctx.actor.id, kind: ctx.actor.kind });
     function human(ctx) {
@@ -377,11 +380,11 @@ export function createScriptum(options) {
                     ...contentOf(data), translatedFromLanguage: null, translatedFromRevisionId: null, proposalId: null,
                     documentFormat: checked.format, restoredFromRevisionId: null,
                 });
-                await attachMedia(tx, org, revisionId, checked);
+                const mediaKeys = await attachMedia(tx, org, revisionId, checked);
                 await tx.setCurrentRevision(org, postId, data.language, revisionId);
                 await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
                 await tx.insertEvent(org, { type: "revision.saved", postId, data: { revisionId, language: data.language } });
-                return { postId, revisionId };
+                return { postId, revisionId, mediaKeys };
             });
         }),
         saveDraft: (ctx, raw) => command("saveDraft", ctx, async (meter) => {
@@ -405,13 +408,13 @@ export function createScriptum(options) {
                     proposalId: null,
                     documentFormat: checked.format, restoredFromRevisionId: null,
                 });
-                await attachMedia(tx, org, revisionId, checked);
+                const mediaKeys = await attachMedia(tx, org, revisionId, checked);
                 await tx.setCurrentRevision(org, data.postId, data.language, revisionId);
                 await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
                 const staled = await staleDependents(tx, org, data.postId, data.language);
                 await tx.insertEvent(org, { type: "revision.saved", postId: data.postId, data: { revisionId, language: data.language } });
                 await staledEvents(tx, org, data.postId, data.language, staled);
-                return { revisionId };
+                return { revisionId, mediaKeys };
             });
         }),
         submitForReview: (ctx, raw) => command("submitForReview", ctx, async (meter) => {
@@ -595,7 +598,7 @@ export function createScriptum(options) {
                     translatedFromLanguage: proposal.sourceLanguage, translatedFromRevisionId: proposal.sourceRevisionId,
                     proposalId: proposal.id, documentFormat: checked.format, restoredFromRevisionId: null,
                 });
-                await attachMedia(tx, org, revisionId, checked);
+                const mediaKeys = await attachMedia(tx, org, revisionId, checked);
                 await tx.setCurrentRevision(org, proposal.postId, proposal.targetLanguage, revisionId);
                 await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
                 await tx.decideProposal(org, proposalId, "accepted", ctx.actor.id, revisionId);
@@ -605,7 +608,7 @@ export function createScriptum(options) {
                     type: "revision.saved", postId: proposal.postId, data: { revisionId, language: proposal.targetLanguage },
                 });
                 await staledEvents(tx, org, proposal.postId, proposal.targetLanguage, staled);
-                return { revisionId };
+                return { revisionId, mediaKeys };
             });
         }),
         rejectProposal: (ctx, raw) => command("rejectProposal", ctx, async (meter) => {
@@ -716,7 +719,7 @@ export function createScriptum(options) {
                     translatedFromLanguage: source.translatedFromLanguage, translatedFromRevisionId: source.translatedFromRevisionId,
                     proposalId: null, documentFormat: checked.format, restoredFromRevisionId: source.id,
                 });
-                await attachMedia(tx, org, revisionId, checked);
+                const mediaKeys = await attachMedia(tx, org, revisionId, checked);
                 await tx.setCurrentRevision(org, data.postId, data.language, revisionId);
                 await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
                 const staled = await staleDependents(tx, org, data.postId, data.language);
@@ -725,7 +728,7 @@ export function createScriptum(options) {
                     data: { revisionId, language: data.language, restoredFromRevisionId: source.id },
                 });
                 await staledEvents(tx, org, data.postId, data.language, staled);
-                return { revisionId };
+                return { revisionId, mediaKeys };
             });
         }),
         getPublished: (ctx, raw) => command("getPublished", ctx, async (meter) => {

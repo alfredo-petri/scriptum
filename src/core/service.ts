@@ -83,8 +83,9 @@ export interface ScriptumOptions {
 }
 
 export interface Scriptum {
-  createPost(ctx: Context, input: CreatePostInput): Promise<Result<{ postId: string; revisionId: string }>>
-  saveDraft(ctx: Context, input: SaveDraftInput): Promise<Result<{ revisionId: string }>>
+  /** `mediaKeys`: registered keys used by the new revision (document and SEO), sorted. */
+  createPost(ctx: Context, input: CreatePostInput): Promise<Result<{ postId: string; revisionId: string; mediaKeys: string[] }>>
+  saveDraft(ctx: Context, input: SaveDraftInput): Promise<Result<{ revisionId: string; mediaKeys: string[] }>>
   submitForReview(ctx: Context, input: RevisionRef): Promise<Result<{ revisionId: string; state: RevisionState }>>
   approve(ctx: Context, input: RevisionRef): Promise<Result<{ revisionId: string; state: RevisionState }>>
   publish(ctx: Context, input: PublishInput): Promise<Result<{ revisionId: string }>>
@@ -92,7 +93,7 @@ export interface Scriptum {
   regenerateTranslation(ctx: Context, input: RegenerationRequest): Promise<Result<OperationView>>
   getTranslationJob(ctx: Context, input: { operationId: string }): Promise<Result<TranslationJob>>
   completeTranslation(ctx: Context, input: CompletionInput): Promise<Result<CompletionView>>
-  acceptProposal(ctx: Context, input: { proposalId: string }): Promise<Result<{ revisionId: string }>>
+  acceptProposal(ctx: Context, input: { proposalId: string }): Promise<Result<{ revisionId: string; mediaKeys: string[] }>>
   rejectProposal(ctx: Context, input: { proposalId: string }): Promise<Result<{ proposalId: string }>>
   getProposal(ctx: Context, input: { proposalId: string }): Promise<Result<ProposalView>>
   getVariant(ctx: Context, input: { postId: string; language: string }): Promise<Result<VariantView>>
@@ -104,7 +105,7 @@ export interface Scriptum {
   /** Field and block differences between two revisions of the same post and language. */
   compareRevisions(ctx: Context, input: CompareInput): Promise<Result<RevisionComparison>>
   /** New draft with the content of an older revision of the same language; approval is not inherited. */
-  restoreRevision(ctx: Context, input: RestoreInput): Promise<Result<{ revisionId: string }>>
+  restoreRevision(ctx: Context, input: RestoreInput): Promise<Result<{ revisionId: string; mediaKeys: string[] }>>
   /** Revisions and publications that reference a media key, limited to languages the actor may read. */
   getMediaUsage(ctx: Context, input: { key: string }): Promise<Result<MediaUsage>>
   /** Registers a key from the host storage so documents can reference it. */
@@ -284,8 +285,11 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
     return keys
   }
 
+  /** Links the revision to its media and returns the keys, sorted, for the command result (R2). */
   async function attachMedia(tx: StoreTransaction, org: string, revisionId: string, checked: CheckedContent) {
-    await tx.insertRevisionMedia(org, revisionId, await verifyMedia(tx, org, checked))
+    const keys = await verifyMedia(tx, org, checked)
+    await tx.insertRevisionMedia(org, revisionId, keys)
+    return keys
   }
 
   const actor = (ctx: Context): Principal => ({ type: "actor", id: ctx.actor.id, kind: ctx.actor.kind })
@@ -525,11 +529,11 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           ...contentOf(data), translatedFromLanguage: null, translatedFromRevisionId: null, proposalId: null,
           documentFormat: checked.format, restoredFromRevisionId: null,
         })
-        await attachMedia(tx, org, revisionId, checked)
+        const mediaKeys = await attachMedia(tx, org, revisionId, checked)
         await tx.setCurrentRevision(org, postId, data.language, revisionId)
         await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id })
         await tx.insertEvent(org, { type: "revision.saved", postId, data: { revisionId, language: data.language } })
-        return { postId, revisionId }
+        return { postId, revisionId, mediaKeys }
       })
     }),
 
@@ -554,13 +558,13 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           proposalId: null,
           documentFormat: checked.format, restoredFromRevisionId: null,
         })
-        await attachMedia(tx, org, revisionId, checked)
+        const mediaKeys = await attachMedia(tx, org, revisionId, checked)
         await tx.setCurrentRevision(org, data.postId, data.language, revisionId)
         await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id })
         const staled = await staleDependents(tx, org, data.postId, data.language)
         await tx.insertEvent(org, { type: "revision.saved", postId: data.postId, data: { revisionId, language: data.language } })
         await staledEvents(tx, org, data.postId, data.language, staled)
-        return { revisionId }
+        return { revisionId, mediaKeys }
       })
     }),
 
@@ -742,7 +746,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           translatedFromLanguage: proposal.sourceLanguage, translatedFromRevisionId: proposal.sourceRevisionId,
           proposalId: proposal.id, documentFormat: checked.format, restoredFromRevisionId: null,
         })
-        await attachMedia(tx, org, revisionId, checked)
+        const mediaKeys = await attachMedia(tx, org, revisionId, checked)
         await tx.setCurrentRevision(org, proposal.postId, proposal.targetLanguage, revisionId)
         await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id })
         await tx.decideProposal(org, proposalId, "accepted", ctx.actor.id, revisionId)
@@ -752,7 +756,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           type: "revision.saved", postId: proposal.postId, data: { revisionId, language: proposal.targetLanguage },
         })
         await staledEvents(tx, org, proposal.postId, proposal.targetLanguage, staled)
-        return { revisionId }
+        return { revisionId, mediaKeys }
       })
     }),
 
@@ -866,7 +870,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           translatedFromLanguage: source.translatedFromLanguage, translatedFromRevisionId: source.translatedFromRevisionId,
           proposalId: null, documentFormat: checked.format, restoredFromRevisionId: source.id,
         })
-        await attachMedia(tx, org, revisionId, checked)
+        const mediaKeys = await attachMedia(tx, org, revisionId, checked)
         await tx.setCurrentRevision(org, data.postId, data.language, revisionId)
         await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id })
         const staled = await staleDependents(tx, org, data.postId, data.language)
@@ -875,7 +879,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           data: { revisionId, language: data.language, restoredFromRevisionId: source.id },
         })
         await staledEvents(tx, org, data.postId, data.language, staled)
-        return { revisionId }
+        return { revisionId, mediaKeys }
       })
     }),
 

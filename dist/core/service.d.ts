@@ -29,12 +29,15 @@ export interface ScriptumOptions {
     checkpoint?: (name: Checkpoint) => void | Promise<void>;
 }
 export interface Scriptum {
+    /** `mediaKeys`: registered keys used by the new revision (document and SEO), sorted. */
     createPost(ctx: Context, input: CreatePostInput): Promise<Result<{
         postId: string;
         revisionId: string;
+        mediaKeys: string[];
     }>>;
     saveDraft(ctx: Context, input: SaveDraftInput): Promise<Result<{
         revisionId: string;
+        mediaKeys: string[];
     }>>;
     submitForReview(ctx: Context, input: RevisionRef): Promise<Result<{
         revisionId: string;
@@ -57,6 +60,7 @@ export interface Scriptum {
         proposalId: string;
     }): Promise<Result<{
         revisionId: string;
+        mediaKeys: string[];
     }>>;
     rejectProposal(ctx: Context, input: {
         proposalId: string;
@@ -82,6 +86,7 @@ export interface Scriptum {
     /** New draft with the content of an older revision of the same language; approval is not inherited. */
     restoreRevision(ctx: Context, input: RestoreInput): Promise<Result<{
         revisionId: string;
+        mediaKeys: string[];
     }>>;
     /** Revisions and publications that reference a media key, limited to languages the actor may read. */
     getMediaUsage(ctx: Context, input: {

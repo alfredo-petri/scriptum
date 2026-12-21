@@ -28,22 +28,22 @@ import { createAuthoringTools } from "@alfredo-petri/scriptum/mcp"              
 
 ## Commands
 
-Every command takes `(context, input)` and resolves to a `Result`. Inputs are validated on the server; unknown properties are rejected. Content fields are `title`, `slug`, `excerpt`, `metadata`, `document` and optional `seo` ([SEO](content.md#seo)).
+Every command takes `(context, input)` and resolves to a `Result`. Inputs are validated on the server; unknown properties are rejected. Commands that create a revision return its `mediaKeys`: the registered keys used by the document and SEO, sorted. Content fields are `title`, `slug`, `excerpt`, `metadata`, `document` and optional `seo` ([SEO](content.md#seo)).
 
 | Command | Input | Success value |
 | --- | --- | --- |
-| `createPost` | `language` and content fields | `{ postId, revisionId }` |
-| `saveDraft` | `postId`, `language`, `expectedRevisionId` or `null`, content fields | `{ revisionId }` |
+| `createPost` | `language` and content fields | `{ postId, revisionId, mediaKeys }` |
+| `saveDraft` | `postId`, `language`, `expectedRevisionId` or `null`, content fields | `{ revisionId, mediaKeys }` |
 | `submitForReview`, `approve` | `postId`, `language`, `revisionId` | `{ revisionId, state }` |
 | `publish` | `postId`, `language`, `revisionId`, `expectedPublishedRevisionId` or `null` | `{ revisionId }` |
-| `restoreRevision` | `postId`, `language`, `revisionId` (older), `expectedRevisionId` (current) | `{ revisionId }` of the new draft |
+| `restoreRevision` | `postId`, `language`, `revisionId` (older), `expectedRevisionId` (current) | `{ revisionId, mediaKeys }` of the new draft |
 | `compareRevisions` | `postId`, `language`, `fromRevisionId`, `toRevisionId` | `{ fields, blocks }` ([comparison](editorial.md#compare-and-restore)) |
 | `listVariants` | `postId` | languages you may read with revision, state, publication and `translation` |
 | `requestTranslation` | `postId`, `sourceLanguage`, `sourceRevisionId`, `targetLanguage`, `targetBaseRevisionId` or `null`, `agent`, `options?`, `limits?` | `{ operationId, status, created, proposal }` |
 | `regenerateTranslation` | `previousOperationId`, `intentId`, `sourceRevisionId`, `targetBaseRevisionId` or `null` | same as above |
 | `getTranslationJob` | `operationId` | frozen source content, target, agent, options and limits |
 | `completeTranslation` | `operationId`, `result` (content fields), `usage` | `{ proposalId, state, created }` |
-| `acceptProposal` | `proposalId` | `{ revisionId }` of the new draft |
+| `acceptProposal` | `proposalId` | `{ revisionId, mediaKeys }` of the new draft |
 | `rejectProposal` | `proposalId` | `{ proposalId }` |
 | `getProposal` | `proposalId` | proposal, bases, result, usage and decision |
 | `getVariant` | `postId`, `language` | current revision, state, content, `publishedRevisionId`, `translation` |
