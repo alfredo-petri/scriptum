@@ -37,3 +37,9 @@ it("P01/P02: unknown identifiers, refused languages and delegated contexts answe
   // An invalid context is reported before anything else.
   expect(code(await service.getVariant({ organizationId: "", actor: { id: "x", kind: "human" } }, { postId: "bad", language: "xx" }))).toBe("invalid_input")
 })
+
+it("P02: listPublished validates its cursor before refusing a delegated context", async () => {
+  const org = organization(world)
+  expect(code(await service.listPublished(org.executor, { language: "en", cursor: "not-a-cursor" }))).toBe("invalid_input")
+  expect(code(await service.listPublished(org.executor, { language: "en" }))).toBe("access_denied")
+})
