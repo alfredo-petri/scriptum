@@ -434,29 +434,29 @@ function transactionPrimitives(tx: Transaction): StoreTransaction {
       return rows.map(({ loc, term }) => toLocalization(loc, term))
     },
     async listTermLocalizations(organizationId, language, kind, publishedOnly) {
-      const used = sql`EXISTS (SELECT 1 FROM scriptum_revision_terms rt JOIN scriptum_publications p
+      const used = sql<string[]>`ARRAY(SELECT p.post_id FROM scriptum_revision_terms rt JOIN scriptum_publications p
         ON p.organization_id = rt.organization_id AND p.revision_id = rt.revision_id
         WHERE rt.organization_id = ${organizationId} AND rt.term_id = ${termLocalizations.termId} AND p.language = ${language})`
-      const rows = await tx.select({ loc: termLocalizations, term: terms }).from(termLocalizations)
+      const rows = await tx.select({ loc: termLocalizations, term: terms, postIds: publishedOnly ? used : sql<string[]>`ARRAY[]::uuid[]` }).from(termLocalizations)
         .innerJoin(terms, and(eq(terms.organizationId, termLocalizations.organizationId), eq(terms.id, termLocalizations.termId)))
         .where(and(
           eq(termLocalizations.organizationId, organizationId),
           eq(termLocalizations.language, language),
           kind ? eq(termLocalizations.kind, kind) : undefined,
-          publishedOnly ? used : undefined,
+
         ))
         .orderBy(asc(termLocalizations.kind), asc(termLocalizations.slug))
-      return rows.map(({ loc, term }) => toLocalization(loc, term))
+      return rows.map(({ loc, term, postIds }) => ({ ...toLocalization(loc, term), postIds }))
     },
 
-    async listPublications(organizationId, language, after, limit, termIds = []) {
+    async listPublications(organizationId, language, after, limit, filters = {}) {
       // Microsecond-exact key: JavaScript dates would truncate it and break the keyset.
       const exact = sql<string>`to_char(${publications.firstPublishedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`
       const rows = await tx.select({ row: publications, key: exact }).from(publications).where(and(
         eq(publications.organizationId, organizationId),
         eq(publications.language, language),
-        ...termIds.map(termId => sql`EXISTS (SELECT 1 FROM scriptum_revision_terms rt
-          WHERE rt.organization_id = ${publications.organizationId} AND rt.revision_id = ${publications.revisionId} AND rt.term_id = ${termId})`),
+        ...(["category", "tag"] as const).map(kind => !filters[kind] ? undefined : sql`EXISTS (SELECT 1 FROM scriptum_revision_terms rt
+          WHERE rt.organization_id = ${publications.organizationId} AND rt.revision_id = ${publications.revisionId} AND rt.kind = ${kind} AND rt.term_id = ${filters[kind]})`),
         after ? or(
           lt(publications.firstPublishedAt, sql`${after.firstPublishedAt}::timestamptz`),
           and(eq(publications.firstPublishedAt, sql`${after.firstPublishedAt}::timestamptz`), lt(publications.postId, after.postId)),

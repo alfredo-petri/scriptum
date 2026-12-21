@@ -79,7 +79,7 @@ Contexto **Editorial**, com o núcleo da 0.2 como base. Agregados e consistênci
 
 ### R3. Taxonomia (S2b)
 
-- `createTerm`, `localizeTerm` (nome, slug, descrição por idioma), `archiveTerm`; categorias com pai opcional, sem ciclos, profundidade padrão 3; tags planas.
+- `createTerm`, `localizeTerm` (nome, slug, descrição por idioma), `archiveTerm`; categorias com pai opcional, sem ciclos, profundidade máxima 3; tags planas.
 - Atribuição de termos na revisão (`terms: { categories, tags }` nos campos de conteúdo), validada contra termos ativos da organização (Q13).
 - Leitura pública lista só termos com localização no idioma e usados por publicações nesse idioma.
 
@@ -116,7 +116,7 @@ Contexto **Editorial**, com o núcleo da 0.2 como base. Agregados e consistênci
   - **Exatamente uma vez:** quem avança só com o cursor devolvido não pula nem repete evento confirmado; reler do mesmo cursor devolve a mesma página.
   - **Restauração:** depois de `pg_dump`/`pg_restore` (inclusive em outro cluster) e do procedimento em `operations.md`, cursores salvos continuam válidos ou são recusados com erro explícito e reinício documentado; nunca entrega silenciosa com lacuna.
   - **Semântica do PostgreSQL** ([documentação oficial, 9.27.8](https://www.postgresql.org/docs/18/functions-info.html#FUNCTIONS-PG-SNAPSHOT)): `pg_current_xact_id()` atribui o ID na primeira escrita da transação (aqui, no `lockPolicyVersion`, bem antes do `INSERT` do evento); `pg_snapshot_xmin` é o menor ID ainda ativo; `xid8` não dá a volta “durante a vida de uma instalação”, mas pertence à instalação: o dump grava os números antigos e o cluster restaurado tem contador próprio. Ordenar por `sequence` pula eventos (C05); guardar cursor por `xid8` absoluto não resiste à restauração.
-- Catálogo versionado de eventos para invalidação e sitemap: `publication.published` (post, idioma, revisão, anterior, slug, slug anterior), `publication.unpublished` (se Q17), `schedule.created|cancelled|executed|failed`, `term.localized|archived`, `media.registered`. Só identificadores, idiomas, slugs públicos, chaves de mídia (R2) e estados.
+- Catálogo versionado de eventos para invalidação e sitemap: `publication.published` (post, idioma, revisão, anterior, slug, slug anterior), `publication.unpublished` (se Q17), `schedule.created|cancelled|executed|failed`, `term.localized|moved|archived`, `media.registered`. Só identificadores, idiomas, slugs públicos, chaves de mídia (R2) e estados.
 
 ### R9. Paridade UI × MCP
 
@@ -143,6 +143,7 @@ Mesmas regras da spec 002: contexto confiável separado do payload, validação 
 | `listPublished` | S2a (filtros de termo na S2b) | humano ou agente | `publication.read` | Só publicações; paginação estável. |
 | `listEvents` | S2a | host (sem contexto) | — | Contrato do cursor (R8). |
 | `createTerm` / `localizeTerm` / `archiveTerm` | S2b | humano | `taxonomy.manage` | Slug único por organização, tipo e idioma; arquivar não apaga. |
+| `moveTerm(ctx, { termId, parentId })` (emenda aprovada) | S2b | somente humano | `taxonomy.manage` no idioma `*` | Move categoria e subárvore, `null` para raiz. Recusa ciclos e profundidade acima de três mesmo com configuração maior. Emite `term.moved` com `termId` e `parentId`. |
 | `listTerms` | S2b | humano ou agente | `taxonomy.read` / `publication.read` no modo público | — |
 | `schedulePublication` / `cancelSchedule` | S2b | humano | `publication.schedule` | Revisão aprovada e corrente; um ativo por post e idioma; oráculo do cancelamento pela Q03. |
 | `runDuePublications` | S2b | host (sem contexto) | reautoriza quem agendou: `publication.publish` | Mesmo efeito de `publish`, ou `failed` sem efeito. |

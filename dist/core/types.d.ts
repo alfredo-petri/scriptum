@@ -117,6 +117,7 @@ export interface Limits {
     /** Categories and tags per revision, and levels of the category tree. */
     termCategories: number;
     termTags: number;
+    /** May lower the absolute ceiling of three levels. */
     termDepth: number;
     /** Rows and cells per row of a `table` capability node. */
     tableRows: number;

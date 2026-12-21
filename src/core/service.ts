@@ -205,7 +205,7 @@ function decodeEventCursor(organizationId: string, cursor: string): { position: 
 function decodeListingCursor(organizationId: string, language: string, filter: string, cursor: string) {
   const body = decodeCursor(cursor)
   const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/
-  if (body.v !== 1 || body.k !== "published" || body.o !== tenant(organizationId) || body.l !== language || body.f !== filter
+  if (body.v !== 1 || body.k !== "published" || body.o !== tenant(organizationId) || body.l !== language || (body.f === undefined ? "|" : body.f) !== filter
     || typeof body.t !== "string" || !iso.test(body.t) || typeof body.p !== "string" || !id.safeParse(body.p).success) {
     return fail("invalid_input", "The cursor does not belong to this listing", [{ path: "cursor", message: "Invalid cursor" }])
   }
@@ -219,6 +219,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
   if (!registry && !blocks) throw new Error("createScriptum needs a block registry (`content`) or a `blocks` schema")
   if (registry) checkDefinition(registry)
   const limits: Limits = { ...defaultLimits, ...options.limits }
+  limits.termDepth = Number.isFinite(limits.termDepth) ? Math.min(3, limits.termDepth) : 3
   const input = schemas(limits, options.languages)
   const checkpoint = async (name: Checkpoint) => { await options.checkpoint?.(name) }
 
@@ -573,6 +574,8 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       ...(assigned?.tags ?? []).map((termId, index) => ({ termId, kind: "tag" as const, path: `terms.tags.${index}` })),
     ]
     if (wanted.length === 0) return
+    parse(input.content.shape.terms, assigned)
+    await tx.lockTaxonomy(org)
     const found = new Map((await tx.getTerms(org, wanted.map(term => term.termId))).map(term => [term.id, term]))
     const issues: Issue[] = []
     for (const { termId, kind, path } of wanted) {
@@ -1023,7 +1026,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       const after = data.cursor ? decodeListingCursor(org, data.language, filter, data.cursor) : null
       undelegated(ctx)
       const rows = await authorized(ctx, meter, [{ principal: actor(ctx), action: "publication.read", language: data.language }], async tx => {
-        const page = await tx.listPublications(org, data.language, after, data.limit, [data.category, data.tag].filter((term): term is string => term !== undefined))
+        const page = await tx.listPublications(org, data.language, after, data.limit, data)
         return Promise.all(page.map(async publication => ({ publication, revision: (await tx.getRevision(org, publication.revisionId))! })))
       })
       // Post-level policy, as for getPublished: refused posts are left out of the page.
@@ -1126,7 +1129,11 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       const publicScope = data.scope === "public"
       const check: Check = { principal: actor(ctx), action: publicScope ? "publication.read" : "taxonomy.read", language: data.language }
       const rows = await authorized(ctx, meter, [check], tx => tx.listTermLocalizations(org, data.language, data.kind ?? null, publicScope))
-      return rows.map(term => publicScope
+      const ids = [...new Set(rows.flatMap(row => row.postIds))]
+      const decisions = await decide(ctx, ids.map(postId => ({ ...check, postId })))
+      const allowed = new Set(ids.filter((_, i) => decisions[i]))
+      const visible = publicScope ? rows.filter(row => row.postIds.some(id => allowed.has(id))) : rows
+      return visible.map(term => publicScope
         ? { termId: term.termId, kind: term.kind, name: term.name, slug: term.slug, parentId: term.parentId }
         : { termId: term.termId, kind: term.kind, name: term.name, slug: term.slug, parentId: term.parentId, description: term.description, archived: term.archived })
     }),

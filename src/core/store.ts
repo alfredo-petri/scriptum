@@ -205,13 +205,13 @@ export interface StoreTransaction {
   setTermLocalization(organizationId: string, localization: Omit<TermLocalizationRecord, "parentId" | "archived">): Promise<{ previousSlug: string | null } | null>
   getTermLocalizations(organizationId: string, termIds: string[], language: string): Promise<TermLocalizationRecord[]>
   /** Localized terms of the language; with `publishedOnly`, only terms assigned to revisions currently published in it. */
-  listTermLocalizations(organizationId: string, language: string, kind: TermKind | null, publishedOnly: boolean): Promise<TermLocalizationRecord[]>
+  listTermLocalizations(organizationId: string, language: string, kind: TermKind | null, publishedOnly: boolean): Promise<(TermLocalizationRecord & { postIds: string[] })[]>
 
   /**
    * Publications in a language, newest first by first publication, after an exclusive keyset position.
    * `listingKey` is the exact first-publication instant (ISO 8601, microseconds) to build the next position.
    */
-  listPublications(organizationId: string, language: string, after: { firstPublishedAt: string; postId: string } | null, limit: number, termIds?: string[]): Promise<(PublicationRecord & { listingKey: string })[]>
+  listPublications(organizationId: string, language: string, after: { firstPublishedAt: string; postId: string } | null, limit: number, filters?: Partial<Record<TermKind, string | undefined>>): Promise<(PublicationRecord & { listingKey: string })[]>
 }
 
 export interface Store {
