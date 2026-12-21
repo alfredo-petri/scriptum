@@ -6,6 +6,12 @@ export const permissiveBlocks = {
 }
 
 const inline = ["text", "hardBreak"] as const
+const cell = z.object({
+  colspan: z.number().int().min(1).max(20),
+  rowspan: z.number().int().min(1).max(200),
+  colwidth: z.array(z.number().int().positive()).max(20).nullable(),
+  align: z.enum(["left", "center", "right"]).nullable().optional(),
+}).strict().optional()
 const textMarks = ["bold", "italic", "code", "link"] as const
 const blockNodes = ["paragraph", "heading", "bulletList", "orderedList", "blockquote", "horizontalRule",
   "codeBlock", "table", "diagram", "image", "demo"] as const
@@ -17,7 +23,8 @@ export const referenceBlocks = {
     paragraph: { content: inline, marks: textMarks },
     heading: { content: inline, marks: textMarks, attrs: z.object({ level: z.number().int().min(1).max(6) }).strict() },
     bulletList: { content: ["listItem"] },
-    orderedList: { content: ["listItem"], attrs: z.object({ start: z.number().int().min(1) }).strict().optional() },
+    // Tiptap writes `type` (list style) and default cell spans; the registry accepts exactly those attributes.
+    orderedList: { content: ["listItem"], attrs: z.object({ start: z.number().int().min(1), type: z.string().max(16).nullable().optional() }).strict().optional() },
     listItem: { content: ["paragraph", "bulletList", "orderedList"] },
     blockquote: { content: ["paragraph"] },
     hardBreak: {},
@@ -25,8 +32,8 @@ export const referenceBlocks = {
     codeBlock: { capability: "code", languages: ["ts", "js", "sql", "sh", "text"] },
     table: { capability: "table", content: ["tableRow"] },
     tableRow: { content: ["tableHeader", "tableCell"] },
-    tableHeader: { content: ["paragraph"] },
-    tableCell: { content: ["paragraph"] },
+    tableHeader: { content: ["paragraph"], attrs: cell },
+    tableCell: { content: ["paragraph"], attrs: cell },
     diagram: { capability: "diagram", languages: ["mermaid"] },
     image: { capability: "media", mimeTypes: ["image/png", "image/jpeg", "image/webp", "image/avif"] },
     demo: { capability: "demo" },
