@@ -26,6 +26,7 @@ const commands: Record<string, keyof Scriptum> = {
   create_post: "createPost", save_draft: "saveDraft", submit_for_review: "submitForReview", approve_revision: "approve",
   publish_revision: "publish", restore_revision: "restoreRevision", list_variants: "listVariants", compare_revisions: "compareRevisions",
   get_published: "getPublished", list_published: "listPublished", register_media: "registerMedia", get_media_usage: "getMediaUsage",
+  create_term: "createTerm", move_term: "moveTerm", localize_term: "localizeTerm", archive_term: "archiveTerm", list_terms: "listTerms",
   get_variant: "getVariant",
 }
 
@@ -52,6 +53,24 @@ async function scenario(channel: (ctx: Context) => Entry, org: Organization) {
     return value as Result<T>
   }
 
+  const grant = `actor:${org.editor.actor.id}`
+  world.policy.grant(org.id, grant, ["taxonomy.manage", "taxonomy.read"], ["en"])
+  const category = async (slug: string, parentId: string | null = null) => unwrap(await step<{ termId: string }>(slug,
+    editor("create_term", { language: "en", kind: "category", name: slug, slug, parentId }))).termId
+  const root = await category("root")
+  const child = await category("child", root)
+  const leaf = await category("leaf", child)
+  const termId = await category("loose")
+  const move = { termId, parentId: root }
+  await step("move.language", editor("move_term", move))
+  world.policy.grant(org.id, grant, ["taxonomy.manage"], ["*"])
+  await step("move.agent", channel({ ...org.editor, actor: { ...org.editor.actor, kind: "agent" } })("move_term", move))
+  await step("move.cycle", editor("move_term", { termId: root, parentId: child }))
+  await step("move.deep", editor("move_term", { termId, parentId: leaf }))
+  await step("move", editor("move_term", move))
+  await step("localize", editor("localize_term", { termId, language: "en", name: "Moved", slug: "moved" }))
+  await step("archive", editor("archive_term", { termId }))
+  await step("terms", editor("list_terms", { language: "en" }))
   await step("media.denied", outsider("register_media", { key: "img/hero" }))
   await step("media.urlKey", editor("register_media", { key: "https://cdn.example.com/x.png" }))
   await step("media", editor("register_media", { key: "img/hero" }))
@@ -88,7 +107,8 @@ async function scenario(channel: (ctx: Context) => Entry, org: Organization) {
   for (const [name, args] of Object.entries({
     list_variants: { postId }, compare_revisions: { postId, language: "en", fromRevisionId: e1, toRevisionId: e2 },
     get_media_usage: { key: "img/hero" }, list_published: { language: "en" }, get_published: { slug: "queues", language: "en" },
-    get_variant: { postId, language: "en" }, restore_revision: { postId, language: "en", revisionId: e1, expectedRevisionId: e2 },
+    create_term: "createTerm", move_term: "moveTerm", localize_term: "localizeTerm", archive_term: "archiveTerm", list_terms: "listTerms",
+  get_variant: { postId, language: "en" }, restore_revision: { postId, language: "en", revisionId: e1, expectedRevisionId: e2 },
   })) {
     await step(`delegated ${name}`, executor(name, args))
   }
@@ -113,6 +133,8 @@ it("C06: the editor and the exported MCP tools produce the same outcomes and eff
   expect(mcpTrace).toEqual(uiTrace)
   expect(await effects(viaMcp)).toEqual(await effects(viaUi))
   expect(uiTrace).toMatchObject({
+    move: "ok", "move.language": "access_denied", "move.agent": "access_denied", "move.cycle": "invalid_input", "move.deep": "invalid_input",
+    localize: "ok", archive: "ok", terms: "ok",
     "media.denied": "access_denied", "media.urlKey": "invalid_input", media: "ok", "media.again": "ok",
     "href //evil.example.com": "invalid_input", "href /\\evil.example.com": "invalid_input",
     "href javascript:alert(1)": "invalid_input", "href data:text/html,x": "invalid_input",
@@ -126,9 +148,9 @@ it("C06: the editor and the exported MCP tools produce the same outcomes and eff
   })
 })
 
-it("C06: a tool set that drops an argument breaks parity (mutation proof)", async () => {
-  const mutant = tools.map(tool => tool.name !== "create_post" ? tool : {
-    ...tool, call: (ctx: Context, args: unknown) => { const { seo: _seo, ...rest } = args as Args; return tool.call(ctx, rest) },
+it.each([["create_post", "seo"], ["move_term", "parentId"]])("C12: dropping an argument in %s breaks parity", async (name, key) => {
+  const mutant = tools.map(tool => tool.name !== name ? tool : {
+    ...tool, call: (ctx: Context, args: unknown) => { const { [key]: _ignored, ...rest } = args as Args; return tool.call(ctx, rest) },
   })
   const viaUi = organization(world)
   const viaMutant = organization(world)
@@ -140,11 +162,12 @@ it("C06: a tool set that drops an argument breaks parity (mutation proof)", asyn
 it("C06: tool definitions are JSON objects for every context command and none for host-only calls", () => {
   const names = tools.map(tool => tool.name).sort()
   expect(names).toEqual([
+    "create_term", "move_term", "localize_term", "archive_term", "list_terms",
     "accept_proposal", "approve_revision", "compare_revisions", "complete_translation", "create_post", "get_media_usage",
     "get_proposal", "get_published", "get_translation_job", "get_variant", "list_published", "list_variants",
     "publish_revision", "regenerate_translation", "register_media", "reject_proposal", "request_translation",
     "restore_revision", "save_draft", "submit_for_review",
-  ])
+  ].sort())
   for (const tool of tools) {
     expect(tool.inputSchema.type, tool.name).toBe("object")
     expect(() => JSON.parse(JSON.stringify(tool.inputSchema))).not.toThrow()
