@@ -100,8 +100,15 @@ export type BlockSchemaResult =
 
 export interface TelemetryEvent {
   command: string
-  /** `internal_error` marks an unexpected (programming) error, which is also thrown to the caller. */
+  /**
+   * `internal_error` marks an unexpected (programming) error, which is also thrown to the caller.
+   * `runDuePublications` emits one and `runDuePublications.item` one per examined item: item
+   * `executed`/`skipped` use `ok`, terminal failures use `access_denied`/`conflict`, transient
+   * failures `unavailable`, and unexpected item defects `internal_error` (still counted in the
+   * legacy report's `unavailable`). No event carries identifiers or content.
+   */
   outcome: "ok" | ErrorCode | "internal_error"
+  /** Item or invocation duration; policyAttempts is 0 on the invocation event and item attempts on item events. */
   durationMs: number
   policyAttempts: number
   packageVersion: string
@@ -196,6 +203,7 @@ export interface RevisionRef {
 export interface ClockPort { now(): Date }
 export type UnpublishInput = Omit<PublishInput, "revisionId" | "expectedPublishedRevisionId"> & { expectedPublishedRevisionId: string }
 export interface ScheduleInput extends PublishInput { publishAt: string }
+/** Legacy due runner outcomes; `runDuePublications` always returns exactly these four counters. */
 export type DueOutcome = "executed" | "failed" | "skipped" | "unavailable"
 export type DueReport = Record<DueOutcome, number>
 
