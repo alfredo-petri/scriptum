@@ -1,6 +1,6 @@
 {
   "name": "@alfredo-petri/scriptum",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Headless multilingual editorial core with translation proposals, PostgreSQL adapter and documentation MCP",
   "private": true,
   "license": "MIT",
