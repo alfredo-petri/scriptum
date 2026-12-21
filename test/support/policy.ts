@@ -8,6 +8,8 @@ const principalKey = (principal: Principal) => `${principal.type}:${principal.id
  */
 export class HostPolicy implements PolicyPort {
   private readonly grants = new Set<string>()
+  /** Post-level denials that override language grants. */
+  private readonly denials = new Set<string>()
   readonly requests: AuthorizationRequest[] = []
   /** When set, the authority is unreachable and every decision throws. */
   failure: Error | undefined
@@ -31,9 +33,14 @@ export class HostPolicy implements PolicyPort {
     await this.advance(organizationId)
   }
 
+  denyPost(organizationId: string, principal: string, action: PolicyAction, postId: string) {
+    this.denials.add(`${organizationId}|${principal}|${action}|${postId}`)
+  }
+
   authorize(request: AuthorizationRequest) {
     this.requests.push(request)
     if (this.failure) throw this.failure
+    if (this.denials.has(`${request.organizationId}|${principalKey(request.principal)}|${request.action}|${request.postId}`)) return false
     return this.grants.has(`${request.organizationId}|${principalKey(request.principal)}|${request.action}|${request.language}`)
   }
 }
