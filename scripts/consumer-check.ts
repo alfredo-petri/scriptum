@@ -24,7 +24,7 @@ const run = (command: string, args: string[], cwd: string, env: NodeJS.ProcessEn
 
 function candidateSource() {
   const bare = join(work, "scriptum.git")
-  run("git", ["clone", "--quiet", "--bare", root, bare], work)
+  run("git", ["clone", "--quiet", "--bare", "--no-tags", root, bare], work)
   const head = run("git", ["rev-parse", "HEAD"], root).trim()
   run("git", ["tag", `v${version}`, head], bare)
   return `git+file://${bare}#v${version}`

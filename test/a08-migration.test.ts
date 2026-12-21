@@ -3,7 +3,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getTableConfig } from "drizzle-orm/pg-core"
 import { afterEach, expect, it } from "vitest"
-import { migrate, migrationsDirectory, schema } from "../src/postgres/index.ts"
+import { migrate, migrationsDirectory } from "../src/postgres/index.ts"
+import * as schema from "../src/postgres/schema.ts"
 import { createTestDatabase, type TestDatabase } from "./support/database.ts"
 
 const cleanup: (() => unknown)[] = []
