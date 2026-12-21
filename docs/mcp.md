@@ -8,7 +8,7 @@ Use Git, Node 26 LTS and pnpm 11.8.0. Put the two tagged checkouts side by side.
 git clone --branch v0.1.0 https://github.com/alfredo-petri/morphic.git
 git clone --branch v0.1.0 https://github.com/alfredo-petri/scriptum.git
 pnpm --dir morphic install --frozen-lockfile
-pnpm --dir scriptum test
+pnpm --dir scriptum test:docs
 ```
 
 Start `pnpm --silent docs:mcp` from Scriptum or configure a stdio client with absolute paths:

@@ -22,4 +22,6 @@ jobs:
         with:
           package_json_file: morphic/package.json
       - run: pnpm --dir morphic install --frozen-lockfile
-      - run: pnpm --dir scriptum test
+      - run: pnpm --dir scriptum test:docs
+        env:
+          MORPHIC_DIR: ${{ github.workspace }}/morphic
