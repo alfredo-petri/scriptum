@@ -176,7 +176,13 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       const version = await store.transaction(tx => tx.readPolicyVersion(organizationId))
       for (const check of checks) {
         const request: AuthorizationRequest = { organizationId, policyVersion: version, ...check }
-        if (!(await policy.authorize(request))) fail("access_denied", "Access denied")
+        let allowed: boolean
+        try {
+          allowed = await policy.authorize(request)
+        } catch {
+          return fail("unavailable", "The access policy could not decide; retry")
+        }
+        if (!allowed) fail("access_denied", "Access denied")
       }
       await checkpoint("authorized")
       const outcome = await store.transaction(async tx => {
