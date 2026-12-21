@@ -1,4 +1,4 @@
-import type { AgentReference, Content, ExecutionLimits, JsonObject, OperationStatus, ProposalState, MediaInfo, MediaUsage, RevisionState, Seo, TermAssignment, TermKind, TranslationUsage } from "./types.ts";
+import type { AgentReference, Content, ExecutionLimits, JsonObject, OperationStatus, ProposalState, MediaInfo, MediaUsage, PublishInput, RevisionState, Seo, TermAssignment, TermKind, TranslationUsage } from "./types.ts";
 export type DocumentFormat = "host" | "tiptap@1";
 export interface RevisionRecord extends Content {
     id: string;
@@ -85,6 +85,13 @@ export interface ProposalRecord {
     decidedBy: string | null;
     acceptedRevisionId: string | null;
 }
+export interface ScheduleRecord extends PublishInput {
+    id: string;
+    organizationId: string;
+    actorId: string;
+    publishAt: Date;
+    state: "scheduled" | "executed" | "cancelled" | "failed";
+}
 export interface PublicationRecord {
     postId: string;
     language: string;
@@ -124,6 +131,10 @@ export interface StoreTransaction {
         to: RevisionState;
         actorId: string;
     }): Promise<void>;
+    listDue(now: Date, limit: number): Promise<ScheduleRecord[]>;
+    getSchedule(org: string, id: string, lock: "read" | "update" | "skip"): Promise<ScheduleRecord | null>;
+    insertSchedule(row: ScheduleRecord): Promise<boolean>;
+    finishSchedule(org: string, id: string, state: Exclude<ScheduleRecord["state"], "scheduled">, failureCode: string | null): Promise<void>;
     getPublication(organizationId: string, postId: string, language: string): Promise<PublicationRecord | null>;
     findPublicationBySlug(organizationId: string, language: string, slug: string): Promise<PublicationRecord | null>;
     /** Returns false when the slug is already published by another post in the same language. */

@@ -36,7 +36,7 @@ it("A08: migrates an empty database once, including concurrent runs", async () =
   expect(results.map(result => result.applied).sort()).toEqual([[], shipped])
   expect(await migrate(db.pool())).toEqual({ applied: [] })
   expect(await db.fresh("SELECT name FROM scriptum_migrations ORDER BY name")).toEqual(shipped.map(name => ({ name })))
-  expect((await scriptumTables(db)).length).toBe(17)
+  expect((await scriptumTables(db)).length).toBe(18)
 })
 
 it("A08: a failing migration leaves no partial schema and the next run recovers", async () => {

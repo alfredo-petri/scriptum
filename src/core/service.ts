@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import type { z } from "zod"
 import { compareRevisions, topLevel } from "./compare.ts"
 import { checkDefinition, checkDocument, DOCUMENT_FORMAT, type BlocksDefinition } from "./blocks.ts"
-import type { DocumentFormat, OperationRecord, ProposalRecord, PublicationRecord, RevisionRecord, Store, StoreTransaction } from "./store.ts"
+import type { ScheduleRecord, DocumentFormat, OperationRecord, ProposalRecord, PublicationRecord, RevisionRecord, Store, StoreTransaction } from "./store.ts"
 import type {
   AuthorizationRequest,
   BlockSchema,
@@ -42,6 +42,7 @@ import type {
   TermAssignment,
   TermKind,
   TermView,
+  ClockPort, DueReport, DueOutcome, ScheduleInput,
   PublishInput,
   RegenerationRequest,
   Result,
@@ -80,6 +81,7 @@ export interface ScriptumOptions {
    */
   blocks?: BlockSchema
   /** Host media storage; required to register media and to store documents that reference it. */
+  clock?: ClockPort
   media?: MediaStoragePort
   /** Languages enabled by the host (BCP 47). */
   languages: string[]
@@ -95,6 +97,9 @@ export interface Scriptum {
   saveDraft(ctx: Context, input: SaveDraftInput): Promise<Result<{ revisionId: string; mediaKeys: string[] }>>
   submitForReview(ctx: Context, input: RevisionRef): Promise<Result<{ revisionId: string; state: RevisionState }>>
   approve(ctx: Context, input: RevisionRef): Promise<Result<{ revisionId: string; state: RevisionState }>>
+  schedulePublication(ctx: Context, input: ScheduleInput): Promise<Result<{ scheduleId: string }>>
+  cancelSchedule(ctx: Context, input: { scheduleId: string }): Promise<Result<{ scheduleId: string }>>
+  runDuePublications(input: { limit: number }): Promise<Result<DueReport>>
   publish(ctx: Context, input: PublishInput): Promise<Result<{ revisionId: string }>>
   requestTranslation(ctx: Context, input: TranslationRequest): Promise<Result<OperationView>>
   regenerateTranslation(ctx: Context, input: RegenerationRequest): Promise<Result<OperationView>>
@@ -535,6 +540,75 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
 
   const seoOf = (seo: Content["seo"]): Seo => ({ ...seo, noindex: seo?.noindex ?? false })
 
+  const now = () => options.clock?.now() ?? new Date()
+
+  async function publishable(tx: StoreTransaction, org: string, data: PublishInput) {
+    if ((await currentRevisionId(tx, org, data.postId, data.language)) !== data.revisionId) {
+      fail("conflict", "The revision is not the current revision in this language")
+    }
+    const revision = (await tx.getRevision(org, data.revisionId))!
+    if (revision.state !== "approved") fail("conflict", "Only an approved revision can be published")
+    const before = await tx.getPublication(org, data.postId, data.language)
+    const previous = before?.revisionId ?? null
+    if (previous !== data.expectedPublishedRevisionId) fail("conflict", "The publication changed since it was read")
+    return { revision, before, previous }
+  }
+
+  // Caller owns the post lock. Defer events until the schedule, if any, is final.
+  async function publishLocked(tx: StoreTransaction, org: string, data: PublishInput, actorId: string) {
+    const { revision, before, previous } = await publishable(tx, org, data)
+    const published = await tx.setPublication(org, {
+      postId: data.postId, language: data.language, revisionId: data.revisionId, slug: revision.slug,
+    }, actorId, previous)
+    if (!published) fail("conflict", "The slug is already published by another post in this language")
+    await tx.setRevisionState(org, data.revisionId, "published")
+    await tx.insertTransition(org, { revisionId: data.revisionId, from: "approved", to: "published", actorId: actorId })
+    return {
+      type: "publication.published",
+      postId: data.postId,
+      data: {
+        revisionId: data.revisionId, previousRevisionId: previous, language: data.language,
+        slug: revision.slug, previousSlug: before?.slug ?? null,
+      },
+    }
+  }
+
+  async function runSchedule(candidate: ScheduleRecord): Promise<DueOutcome> {
+    const { organizationId: org, postId, language, actorId, id: scheduleId } = candidate
+    for (let attempt = 0; attempt < POLICY_ATTEMPTS; attempt++) {
+      const policyVersion = await read(tx => tx.readPolicyVersion(org))
+      let allowed: boolean
+      try {
+        allowed = await policy.authorize({ organizationId: org, policyVersion, postId, language,
+          principal: { type: "actor", kind: "human", id: actorId }, action: "publication.publish" })
+      } catch { return "unavailable" }
+      const outcome = await store.transaction<DueOutcome | typeof RETRY>(async tx => {
+        if (await tx.lockPolicyVersion(org) !== policyVersion) return RETRY
+        await lockPost(tx, org, postId, "update")
+        const row = await tx.getSchedule(org, scheduleId, "skip")
+        if (!row || row.state !== "scheduled" || row.publishAt > now()) return "skipped"
+        const data = { scheduleId, language, revisionId: row.revisionId }
+        let event
+        try {
+          if (!allowed) fail("access_denied", "Access denied")
+          event = await publishLocked(tx, org, row, actorId)
+        } catch (error) {
+          if (!(error instanceof Failure) || !["access_denied", "conflict"].includes(error.error.code)) throw error
+          const code = error.error.code
+          await tx.finishSchedule(org, scheduleId, "failed", code)
+          await tx.insertEvent(org, { type: "schedule.failed", postId, data: { ...data, code } })
+          return "failed"
+        }
+        await tx.finishSchedule(org, scheduleId, "executed", null)
+        await tx.insertEvent(org, event)
+        await tx.insertEvent(org, { type: "schedule.executed", postId, data })
+        return "executed"
+      })
+      if (outcome !== RETRY) return outcome
+    }
+    return "unavailable"
+  }
+
   const contentOf = (record: Content): Content & { seo: Seo; terms: TermAssignment } => ({
     title: record.title,
     slug: record.slug,
@@ -664,31 +738,63 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       const check: Check = { principal: actor(ctx), action: "publication.publish", language: data.language, postId: data.postId }
       return authorized(ctx, meter, [check], async tx => {
         await lockPost(tx, org, data.postId, "update")
-        if ((await currentRevisionId(tx, org, data.postId, data.language)) !== data.revisionId) {
-          fail("conflict", "The revision is not the current revision in this language")
-        }
-        const revision = (await tx.getRevision(org, data.revisionId))!
-        if (revision.state !== "approved") fail("conflict", "Only an approved revision can be published")
-        const before = await tx.getPublication(org, data.postId, data.language)
-        const previous = before?.revisionId ?? null
-        if (previous !== data.expectedPublishedRevisionId) fail("conflict", "The publication changed since it was read")
-        const published = await tx.setPublication(org, {
-          postId: data.postId, language: data.language, revisionId: data.revisionId, slug: revision.slug,
-        }, ctx.actor.id, previous)
-        if (!published) fail("conflict", "The slug is already published by another post in this language")
-        await tx.setRevisionState(org, data.revisionId, "published")
-        await tx.insertTransition(org, { revisionId: data.revisionId, from: "approved", to: "published", actorId: ctx.actor.id })
-        await tx.insertEvent(org, {
-          type: "publication.published",
-          postId: data.postId,
-          data: {
-            revisionId: data.revisionId, previousRevisionId: previous, language: data.language,
-            slug: revision.slug, previousSlug: before?.slug ?? null,
-          },
-        })
+        await tx.insertEvent(org, await publishLocked(tx, org, data, ctx.actor.id))
         return { revisionId: data.revisionId }
       })
     }),
+
+    schedulePublication: (ctx, raw) => command("schedulePublication", ctx, async meter => {
+      const data = parse(input.schedule, raw)
+      human(ctx)
+      const org = ctx.organizationId
+      const { postId, language, revisionId } = data
+      const publishAt = new Date(data.publishAt)
+      return authorized(ctx, meter, [{ principal: actor(ctx), action: "publication.schedule", language, postId }], async tx => {
+        await lockPost(tx, org, postId, "update")
+        const delay = publishAt.getTime() - now().getTime()
+        if (!(delay > 0 && delay <= limits.scheduleDays * 86_400_000)) fail("invalid_input", "Choose a future instant within the scheduling horizon")
+        await publishable(tx, org, data)
+        const scheduleId = randomUUID()
+        const inserted = await tx.insertSchedule({ ...data, organizationId: org, id: scheduleId, actorId: ctx.actor.id, publishAt, state: "scheduled" })
+        if (!inserted) fail("conflict", "An active schedule already exists")
+        await tx.insertEvent(org, { type: "schedule.created", postId, data: { scheduleId, language, revisionId } })
+        return { scheduleId }
+      })
+    }),
+
+    cancelSchedule: (ctx, raw) => command("cancelSchedule", ctx, async meter => {
+      const { scheduleId } = parse(input.cancel, raw)
+      human(ctx)
+      const org = ctx.organizationId
+      const known = await read(tx => tx.getSchedule(org, scheduleId, "read"))
+      if (!known) return fail("not_found", "Schedule not found")
+      const { postId, language } = known
+      return authorized(ctx, meter, [{ principal: actor(ctx), action: "publication.schedule", language, postId }], async tx => {
+        await lockPost(tx, org, postId, "update")
+        const row = await tx.getSchedule(org, scheduleId, "update")
+        if (row?.state !== "scheduled") fail("conflict", "Schedule is no longer active")
+        await tx.finishSchedule(org, scheduleId, "cancelled", null)
+        await tx.insertEvent(org, { type: "schedule.cancelled", postId, data: { scheduleId, language } })
+        return { scheduleId }
+      })
+    }),
+
+    runDuePublications: async raw => {
+      try {
+        const { limit } = parse(input.due, raw)
+        const candidates = await read(tx => tx.listDue(now(), limit))
+        const report: DueReport = { executed: 0, failed: 0, skipped: 0, unavailable: 0 }
+        for (const row of candidates) {
+          try { report[await runSchedule(row)]++ }
+          catch { report.unavailable++ } // Rolled back; the next invocation may retry this row.
+        }
+        return { ok: true, value: report }
+      } catch (error) {
+        if (error instanceof Failure) return { ok: false, error: error.error }
+        if (isTransient(error)) return { ok: false, error: new Failure("unavailable", "Cannot list due schedules").error }
+        throw error
+      }
+    },
 
     requestTranslation: (ctx, raw) => command("requestTranslation", ctx, async meter => {
       const request = parse(input.translation, raw)

@@ -243,7 +243,27 @@ export const revisionTerms = pgTable("scriptum_revision_terms", {
   index("scriptum_revision_terms_by_term").on(table.organizationId, table.termId),
 ])
 
+export const schedules = pgTable("scriptum_schedules", {
+  organizationId: organizationId(),
+  id: uuid("id").notNull(),
+  postId: uuid("post_id").notNull(),
+  language: text("language").notNull(),
+  revisionId: uuid("revision_id").notNull(),
+  expectedPublishedRevisionId: uuid("expected_published_revision_id"),
+  actorId: text("actor_id").notNull(),
+  publishAt: timestamp("publish_at", { withTimezone: true }).notNull(),
+  state: text("state", { enum: ["scheduled", "executed", "cancelled", "failed"] }).notNull(),
+  failureCode: text("failure_code"),
+}, table => [primaryKey({ columns: [table.organizationId, table.id] }),
+  foreignKey({ name: "scriptum_schedules_organization_id_post_id_fkey", columns: [table.organizationId, table.postId], foreignColumns: [posts.organizationId, posts.id] }),
+  foreignKey({ name: "scriptum_schedules_organization_id_revision_id_fkey", columns: [table.organizationId, table.revisionId], foreignColumns: [revisions.organizationId, revisions.id] }),
+  check("scriptum_schedules_state_check", sql`state IN ('scheduled', 'executed', 'cancelled', 'failed')`),
+  uniqueIndex("scriptum_schedules_active").on(table.organizationId, table.postId, table.language).where(sql`state = 'scheduled'`),
+  index("scriptum_schedules_due").on(table.publishAt, table.id).where(sql`state = 'scheduled'`),
+])
+
 export const tables = {
+  schedules,
   policyVersions,
   posts,
   revisions,

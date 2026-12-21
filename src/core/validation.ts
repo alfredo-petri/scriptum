@@ -18,6 +18,7 @@ export const defaultLimits: Limits = {
   seoDescription: 1_000,
   canonicalPath: 2_000,
   mediaPerRevision: 200,
+  scheduleDays: 365,
   termCategories: 8,
   termTags: 32,
   termDepth: 3,
@@ -99,6 +100,9 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     createPost: content.extend({ language }).strict(),
     saveDraft: content.extend({ postId: id, language, expectedRevisionId: id.nullable() }).strict(),
     revisionRef: z.object({ postId: id, language, revisionId: id }).strict(),
+    schedule: z.object({ postId: id, language, revisionId: id, expectedPublishedRevisionId: id.nullable(), publishAt: z.iso.datetime({ offset: true }) }).strict(),
+    cancel: z.object({ scheduleId: id }).strict(),
+    due: z.object({ limit: z.number().int().positive().max(limits.pageSize) }).strict(),
     publish: z.object({ postId: id, language, revisionId: id, expectedPublishedRevisionId: id.nullable() }).strict(),
     translation: z.object({
       postId: id,

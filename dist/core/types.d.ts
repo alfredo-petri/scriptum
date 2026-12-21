@@ -36,7 +36,7 @@ export type Result<T> = {
 export type RevisionState = "draft" | "review" | "approved" | "published";
 export type ProposalState = "pending" | "accepted" | "rejected" | "stale";
 export type OperationStatus = "requested" | "completed";
-export type PolicyAction = "post.create" | "revision.read" | "revision.edit" | "revision.submit" | "revision.approve" | "publication.publish" | "publication.read" | "source.read" | "translation.request" | "translation.complete" | "proposal.read" | "proposal.decide" | "media.register" | "media.read" | "taxonomy.manage" | "taxonomy.read";
+export type PolicyAction = "post.create" | "revision.read" | "revision.edit" | "revision.submit" | "revision.approve" | "publication.schedule" | "publication.publish" | "publication.read" | "source.read" | "translation.request" | "translation.complete" | "proposal.read" | "proposal.decide" | "media.register" | "media.read" | "taxonomy.manage" | "taxonomy.read";
 /** Language sent to the policy for organization-wide resources such as media; never an enabled language. */
 export declare const ANY_LANGUAGE = "*";
 export type Principal = {
@@ -115,6 +115,7 @@ export interface Limits {
     canonicalPath: number;
     mediaPerRevision: number;
     /** Categories and tags per revision, and levels of the category tree. */
+    scheduleDays: number;
     termCategories: number;
     termTags: number;
     /** May lower the absolute ceiling of three levels. */
@@ -168,6 +169,14 @@ export interface RevisionRef {
     language: string;
     revisionId: string;
 }
+export interface ClockPort {
+    now(): Date;
+}
+export interface ScheduleInput extends PublishInput {
+    publishAt: string;
+}
+export type DueOutcome = "executed" | "failed" | "skipped" | "unavailable";
+export type DueReport = Record<DueOutcome, number>;
 export interface PublishInput extends RevisionRef {
     /** Currently published revision in this language, or null when nothing is published. */
     expectedPublishedRevisionId: string | null;

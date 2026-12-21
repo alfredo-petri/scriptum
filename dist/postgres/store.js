@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, gt, inArray, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, lte, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { eventPositions, events, media, operations, policyVersions, posts, proposals, publicationHistory, publications, revisionMedia, revisionTerms, revisions, termLocalizations, terms, transitions, variants, } from "./schema.js";
+import { eventPositions, events, media, operations, policyVersions, posts, proposals, publicationHistory, publications, revisionMedia, revisionTerms, revisions, schedules, termLocalizations, terms, transitions, variants, } from "./schema.js";
 function isUniqueViolation(error, constraint) {
     for (let current = error; current; current = current.cause) {
         const candidate = current;
@@ -177,6 +177,22 @@ function transactionPrimitives(tx) {
                 toState: transition.to,
                 actorId: transition.actorId,
             });
+        },
+        async listDue(now, limit) {
+            return tx.select().from(schedules).where(and(eq(schedules.state, "scheduled"), lte(schedules.publishAt, now)))
+                .orderBy(asc(schedules.publishAt), asc(schedules.id)).limit(limit);
+        },
+        async getSchedule(org, id, lock) {
+            const query = tx.select().from(schedules).where(and(eq(schedules.organizationId, org), eq(schedules.id, id)));
+            const [row] = await (lock === "read" ? query : query.for("update", lock === "skip" ? { skipLocked: true } : {}));
+            return row ?? null;
+        },
+        async insertSchedule(row) {
+            const inserted = await tx.insert(schedules).values(row).onConflictDoNothing().returning({ id: schedules.id });
+            return inserted.length === 1;
+        },
+        async finishSchedule(org, id, state, failureCode) {
+            await tx.update(schedules).set({ state, failureCode }).where(and(eq(schedules.organizationId, org), eq(schedules.id, id)));
         },
         async getPublication(organizationId, postId, language) {
             const [row] = await tx.select().from(publications).where(and(eq(publications.organizationId, organizationId), eq(publications.postId, postId), eq(publications.language, language)));

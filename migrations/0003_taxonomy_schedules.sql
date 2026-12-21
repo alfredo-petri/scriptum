@@ -51,3 +51,21 @@ END $$;
 CREATE TRIGGER scriptum_revision_terms_immutable
   BEFORE UPDATE OR DELETE ON scriptum_revision_terms
   FOR EACH ROW EXECUTE FUNCTION scriptum_freeze_revision_terms();
+
+CREATE TABLE scriptum_schedules (
+  organization_id text NOT NULL,
+  id uuid NOT NULL,
+  post_id uuid NOT NULL,
+  language text NOT NULL,
+  revision_id uuid NOT NULL,
+  expected_published_revision_id uuid,
+  actor_id text NOT NULL,
+  publish_at timestamptz NOT NULL,
+  state text NOT NULL CHECK (state IN ('scheduled', 'executed', 'cancelled', 'failed')),
+  failure_code text,
+  PRIMARY KEY (organization_id, id),
+  FOREIGN KEY (organization_id, post_id) REFERENCES scriptum_posts (organization_id, id),
+  FOREIGN KEY (organization_id, revision_id) REFERENCES scriptum_revisions (organization_id, id)
+);
+CREATE UNIQUE INDEX scriptum_schedules_active ON scriptum_schedules (organization_id, post_id, language) WHERE state = 'scheduled';
+CREATE INDEX scriptum_schedules_due ON scriptum_schedules (publish_at, id) WHERE state = 'scheduled';
