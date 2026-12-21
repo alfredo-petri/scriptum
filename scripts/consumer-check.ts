@@ -87,7 +87,7 @@ try {
   const target = new URL(url)
   target.pathname = `/${database}`
   const output = run("node", ["example.ts"], project, { DATABASE_URL: target.toString() })
-  for (const line of ["same operation: true", "proposal: pending", "published: Filas true", "listed: 1 published events: 1"]) {
+  for (const line of ["same operation: true", "proposal: pending", "published: Filas true", "listed: 1 published events: 1", "scheduled: 1 term: queues"]) {
     if (!output.includes(line)) throw new Error(`Missing "${line}" in output:\n${output}`)
   }
   const installed = JSON.parse(readFileSync(join(project, "node_modules", "@alfredo-petri", "scriptum", "package.json"), "utf8"))
