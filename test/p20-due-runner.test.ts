@@ -13,6 +13,7 @@ import {
   type TelemetryEvent,
   type TelemetryPort,
 } from "../src/index.ts"
+import { Failure } from "../src/core/service.ts"
 import { createPostgresStore } from "../src/postgres/index.ts"
 import { createAuthoringTools } from "../src/mcp/index.ts"
 import { blocks, content, createWorld, organization, unwrap, type World } from "./support/world.ts"
@@ -214,6 +215,36 @@ it("P20: skipped item telemetry is ok and advances past a concurrently cancelled
   const item = itemEvents(world.telemetry)[0]
   expect(item).toMatchObject({ command: "runDuePublications.item", outcome: "ok", policyAttempts: 1 })
   expect(invocationEvents(world.telemetry)).toEqual([expect.objectContaining({ outcome: "ok" })])
+})
+
+it("P20: Failure unavailable from an item is unavailable, not internal_error", async () => {
+  const a = await dueFixture({ offset: 1000, title: "Alpha", slug: "alpha" })
+  now += 2000
+  world.telemetry.length = 0
+  world.hooks["event.inserted"] = () => {
+    delete world.hooks["event.inserted"]
+    throw new Failure("unavailable", "item outage")
+  }
+  const report = unwrap(await world.instances[0]!.runDuePublications({ limit: 1 }))
+  expect(report).toEqual({ executed: 0, failed: 0, skipped: 0, unavailable: 1 })
+  expect(await a.states()).toEqual([{ state: "scheduled", failure_code: null }])
+  expect(itemEvents(world.telemetry)[0]).toMatchObject({
+    command: "runDuePublications.item", outcome: "unavailable", policyAttempts: 1,
+  })
+  expect(invocationEvents(world.telemetry)).toEqual([expect.objectContaining({ outcome: "ok" })])
+})
+
+it("P20: Failure unavailable from listing returns retryable unavailable with invocation telemetry", async () => {
+  const events: TelemetryEvent[] = []
+  const { service } = captureService({
+    listDue: async () => { throw new Failure("unavailable", "listing outage") },
+  }, events)
+  const result = await service.runDuePublications({ limit: 5 })
+  expect(result).toMatchObject({ ok: false, error: { code: "unavailable", retryable: true, message: "listing outage" } })
+  expect(events).toHaveLength(1)
+  expect(events[0]).toMatchObject({
+    command: "runDuePublications", outcome: "unavailable", policyAttempts: 0, packageVersion: version,
+  })
 })
 
 it("P20: invalid input emits one invocation event and never lists", async () => {

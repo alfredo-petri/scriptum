@@ -150,7 +150,8 @@ export interface Scriptum {
 
 const POLICY_ATTEMPTS = 3
 
-class Failure extends Error {
+/** Internal error type shared by service classification; not re-exported from the package entry. */
+export class Failure extends Error {
   readonly error: ScriptumError
   constructor(code: ErrorCode, message: string, issues?: Issue[]) {
     super(message)

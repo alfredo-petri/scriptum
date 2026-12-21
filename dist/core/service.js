@@ -5,7 +5,8 @@ import { ANY_LANGUAGE } from "./types.js";
 import { defaultLimits, digest, id, schemas, validateDocument, zodIssues } from "./validation.js";
 import { packageVersion } from "./version.js";
 const POLICY_ATTEMPTS = 3;
-class Failure extends Error {
+/** Internal error type shared by service classification; not re-exported from the package entry. */
+export class Failure extends Error {
     error;
     constructor(code, message, issues) {
         super(message);
