@@ -194,7 +194,15 @@ it("C05: a dump restored on another server keeps saved cursors exact", async () 
   const dump = docker(["exec", container, "pg_dump", "-U", "postgres", "--format=custom", database])
   const image = docker(["inspect", "--format", "{{.Config.Image}}", container]).toString().trim()
   const password = randomBytes(12).toString("hex")
-  const target = docker(["run", "--detach", "--rm", "--publish", "127.0.0.1::5432", "--env", `POSTGRES_PASSWORD=${password}`, "--label", "scriptum-test=1", image]).toString().trim()
+  // Rootless Docker can race on ephemeral host ports; retry the start a few times.
+  let target = ""
+  for (let attempt = 1; !target; attempt++) {
+    try {
+      target = docker(["run", "--detach", "--rm", "--publish", "127.0.0.1::5432", "--env", `POSTGRES_PASSWORD=${password}`, "--label", "scriptum-test=1", image]).toString().trim()
+    } catch (error) {
+      if (attempt >= 3 || !String((error as { stderr?: unknown }).stderr ?? error).includes("address already in use")) throw error
+    }
+  }
   const pools: pg.Pool[] = []
   try {
     const port = docker(["port", target, "5432/tcp"]).toString().split("\n")[0]!.split(":").pop()

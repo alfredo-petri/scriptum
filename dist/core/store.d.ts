@@ -123,6 +123,8 @@ export interface StoreTransaction {
      * organization's position counter until commit, so no lock may be taken after it.
      */
     insertEvent(organizationId: string, event: DomainEvent): Promise<void>;
+    /** Last delivery position assigned in the organization (0 before its first event). */
+    lastEventPosition(organizationId: string): Promise<number>;
     /** Events with a position greater than `after`, in position order. */
     listEvents(organizationId: string, after: number, limit: number): Promise<StoredEvent[]>;
     /** Inserts unless the key exists; returns whether this call created the row. */

@@ -282,6 +282,11 @@ function transactionPrimitives(tx: Transaction): StoreTransaction {
         .returning({ position: eventPositions.lastPosition })
       await tx.insert(events).values({ organizationId, type: event.type, postId: event.postId, data: event.data, position: counter!.position })
     },
+    async lastEventPosition(organizationId) {
+      const [row] = await tx.select({ last: eventPositions.lastPosition }).from(eventPositions)
+        .where(eq(eventPositions.organizationId, organizationId))
+      return row?.last ?? 0
+    },
     async listEvents(organizationId, after, limit) {
       const rows = await tx.select().from(events)
         .where(and(eq(events.organizationId, organizationId), gt(events.position, after)))

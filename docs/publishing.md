@@ -39,7 +39,7 @@ for (;;) {
 
 ### Backups and restores
 
-Delivery positions and the per-organization counter are ordinary rows, so a `pg_dump` restored on any server — even another cluster — keeps saved cursors valid: reading from a saved cursor returns exactly the events committed after it, and new writes continue the sequence. If you restore a backup **older** than a saved cursor, the events between them no longer exist: reset that consumer to `null` and rebuild caches and sitemaps from `listPublished`. See [operations](operations.md#backup-restore-and-rollback).
+Delivery positions and the per-organization counter are ordinary rows, so a `pg_dump` restored on any server — even another cluster — keeps saved cursors valid: reading from a saved cursor returns exactly the events committed after it, and new writes continue the sequence. If you restore a backup **older** than a saved cursor, the events between them no longer exist, and `listEvents` refuses that cursor with `invalid_input` (path `after`) instead of waiting for positions to be reused: reset that consumer to `null` and rebuild caches and sitemaps from `listPublished`. See [operations](operations.md#backup-restore-and-rollback).
 
 ## Permissions on public reads
 

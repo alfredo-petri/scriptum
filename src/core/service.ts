@@ -1023,7 +1023,14 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       const data = parsed.data
       try {
         const after = data.after ? decodeEventCursor(data.organizationId, data.after) : 0
-        const rows = await store.transaction(tx => tx.listEvents(data.organizationId, after, data.limit))
+        const rows = await store.transaction(async tx => {
+          // A cursor beyond the last position comes from a newer database than this one (restored older backup).
+          if (after > (await tx.lastEventPosition(data.organizationId))) {
+            fail("invalid_input", "The cursor is ahead of this organization's events; was an older backup restored?",
+              [{ path: "after", message: "Reset the consumer and rebuild from listPublished" }])
+          }
+          return tx.listEvents(data.organizationId, after, data.limit)
+        })
         const position = rows.at(-1)?.position ?? after
         return {
           ok: true,
