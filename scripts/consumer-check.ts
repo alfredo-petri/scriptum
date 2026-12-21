@@ -24,15 +24,15 @@ const run = (command: string, args: string[], cwd: string, env: NodeJS.ProcessEn
 
 function candidateSource() {
   const bare = join(work, "scriptum.git")
-  run("git", ["clone", "--quiet", "--bare", "--no-tags", root, bare], work)
-  const head = run("git", ["rev-parse", "HEAD"], root).trim()
-  run("git", ["tag", `v${version}`, head], bare)
+  run("git", ["init", "--quiet", "--bare", bare], work)
+  // Only the candidate commit, tagged in the throwaway repository; nothing is pushed to the real remote.
+  run("git", ["push", "--quiet", bare, `HEAD:refs/tags/v${version}`], root)
   return `git+file://${bare}#v${version}`
 }
 
 async function adminUrl() {
   if (process.env.SCRIPTUM_TEST_ADMIN_URL) return process.env.SCRIPTUM_TEST_ADMIN_URL
-  const docker = (...args: string[]) => run("docker", ["--context", process.env.SCRIPTUM_DOCKER_CONTEXT ?? "rootless", ...args], work).trim()
+  const docker = (...args: string[]) => run("docker", ["--context", process.env.SCRIPTUM_DOCKER_CONTEXT ?? "rootless", ...args], root).trim()
   const password = randomBytes(18).toString("hex")
   const id = docker("run", "--detach", "--rm", "--publish", "127.0.0.1::5432", "--env", `POSTGRES_PASSWORD=${password}`,
     "--label", "scriptum-test=1", process.env.SCRIPTUM_TEST_POSTGRES_IMAGE ?? "postgres:18-alpine")

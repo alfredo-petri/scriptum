@@ -2,16 +2,17 @@
 
 ## Setup
 
-Use Git, Node 26 LTS and pnpm 11.8.0. Put the two tagged checkouts side by side. Only the documentation tool uses Morphic; no design service, AI subscription or database is required.
+Use Git, Node 26 LTS and pnpm 11.8.0. Put the two tagged checkouts side by side. Only the documentation tool uses Morphic; no design service, AI subscription or database is required. The library itself does not need this server.
 
 ```sh
 git clone --branch v0.1.0 https://github.com/alfredo-petri/morphic.git
-git clone --branch v0.1.0 https://github.com/alfredo-petri/scriptum.git
+git clone --branch v0.2.0 https://github.com/alfredo-petri/scriptum.git
 pnpm --dir morphic install --frozen-lockfile
+pnpm --dir scriptum install --frozen-lockfile
 pnpm --dir scriptum test:docs
 ```
 
-Start `pnpm --silent docs:mcp` from Scriptum or configure a stdio client with absolute paths:
+`test:docs` checks that every guide is served in full and that the server offers no write tool. Set `MORPHIC_DIR` if the reader is not in `../morphic`. Start `pnpm --silent docs:mcp` from Scriptum or configure a stdio client with absolute paths:
 
 ```json
 {
@@ -22,9 +23,9 @@ Start `pnpm --silent docs:mcp` from Scriptum or configure a stdio client with ab
 
 ## Tools
 
-Call `docs_version` then `docs_index` with `{}`. Try `docs_search` with `{"query":"translation"}`, `docs_read` with `{"id":"agents"}` and `docs_read_section` with `{"id":"editorial","section":"Publication"}`. Use the exact titles in the index. Resources such as `scriptum://docs/agents` return the same Markdown via `resources/read`.
+Call `docs_version` then `docs_index` with `{}`. Try `docs_search` with `{"query":"translation"}`, `docs_read` with `{"id":"quickstart"}` and `docs_read_section` with `{"id":"reference","section":"Revocation"}`. Use the exact titles in the index. Every guide in this manual is available, and resources such as `scriptum://docs/agents` return the same Markdown via `resources/read`.
 
-Use the `scriptum-docs` skill over MCP Skills or load `.agents/skills/scriptum-docs/SKILL.md` in compatible clients. Example: “Find the translation workflow and identify which actions need review.” No tool in this release writes or publishes content.
+Use the `scriptum-docs` skill over MCP Skills or load `.agents/skills/scriptum-docs/SKILL.md` in compatible clients. Example: “Find the translation workflow and identify which actions need review.” This server only reads documentation: it never writes or publishes content. Editorial commands run in your application through the library; an authoring MCP server is planned.
 
 ## Troubleshooting
 

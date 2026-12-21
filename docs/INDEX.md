@@ -1,8 +1,13 @@
 # Scriptum user manual
 
-Use `scriptum://docs/index` or `docs_index` to discover the manual shipped with this checkout.
+Use `scriptum://docs/index` or `docs_index` to discover the manual shipped with this checkout. Version 0.2.0 ships the multilingual editorial core as a TypeScript library with a PostgreSQL adapter.
 
-1. [Install and query the documentation server](mcp.md) — available now.
-2. [Plan your content model, editor and publication flow](editorial.md) — proposed runtime contract.
-3. [Design an agent and review a translation](agents.md) — proposed runtime contract.
-4. [Check release compatibility](releases.md).
+1. [Install, migrate and run the end-to-end example](quickstart.md).
+2. [Edit, review, publish and translate content](editorial.md).
+3. [Run translation workers and plan agents](agents.md).
+4. [Look up commands, policy, errors, telemetry and limits](reference.md).
+5. [Operate migrations, backups and PostgreSQL](operations.md).
+6. [Query this manual over MCP](mcp.md).
+7. [Check release compatibility and upgrades](releases.md).
+
+Shipped: the commands in the reference and the read-only documentation server. Planned: editor UI, HTTP and authoring MCP servers, agent catalog and scheduling.

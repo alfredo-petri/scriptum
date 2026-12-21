@@ -2,6 +2,8 @@
 
 **Entregue:** documentação de consumo, skill e integração por stdio com o leitor reutilizável do [Morphic v0.1.0](https://github.com/alfredo-petri/morphic/tree/v0.1.0/tools/docs-mcp). O leitor é ferramenta de documentação, não dependência do domínio.
 
+**Implementado para 0.2.0 ([spec 002](../specs/002-editorial-core.md)):** `src/core` concentra regras e casos de uso (`service.ts`), validação e portas (`types.ts`, `store.ts`); `src/postgres` só oferece primitivas transacionais com escopo de organização (`store.ts`), esquema Drizzle interno e o executor de [migrações](../migrations/0001_editorial_core.sql). Toda escrita trava a versão de política em modo compartilhado e, para variantes, a linha do post em modo exclusivo; restrições únicas garantem operação por chave, proposta por operação, evento de criação por proposta e slug publicado por organização e idioma. Evidências: [testes A01–A08](../test).
+
 **Decisão de 2026-12-20:** biblioteca independente, um repositório para os núcleos editorial e de agentes. Compartilhar operações entre UI, HTTP, worker e MCP; nunca duplicar a regra de publicação.
 
 **D-003 (2026-12-20):** [spec 002](../specs/002-editorial-core.md#decisões-aprovadas-d-003) aprovada com a primeira opção de D01–D06. Núcleo em TypeScript com portas (política, persistência transacional, esquema de blocos, telemetria) e adapter PostgreSQL/Drizzle em subcaminho próprio; migração SQL explícita; `0.2.0` via Changesets, consumo por tag Git. Tradução parte da revisão corrente da origem; nova base invalida proposta pendente; após aceite, mudança da origem apenas sinaliza `outdated`. Decisões humanas explícitas; revogação ordenada com a escrita pela versão de política travada na transação da gravação, falhando sem efeito.
