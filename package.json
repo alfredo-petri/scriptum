@@ -28,7 +28,7 @@
     "type-check": "tsc --noEmit",
     "test": "vitest run",
     "docs:mcp": "node \"${MORPHIC_DIR:-../morphic}/tools/docs-mcp/server.ts\" .",
-    "test:docs": "DOCS_ROOT=\"$PWD\" pnpm --dir \"${MORPHIC_DIR:-../morphic}\" test"
+    "test:docs": "DOCS_ROOT=\"$PWD\" pnpm --dir \"${MORPHIC_DIR:-../morphic}\" test && vitest run -c vitest.docs.config.ts"
   },
   "dependencies": {
     "drizzle-orm": "0.45.4",

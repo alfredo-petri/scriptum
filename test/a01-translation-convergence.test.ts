@@ -26,7 +26,7 @@ it("A01: equivalent UI and MCP requests converge, a source edit stales the propo
       to: { language: "pt-BR", base: p1 },
       agent,
     }),
-    mcpEntry(mcp, org.editor).call({
+    mcpEntry(mcp, org.editor).call<{ operationId: string; created: boolean }>({
       name: "request_translation",
       arguments: {
         agent: { model: agent.model, skills: agent.skills, instructions: agent.instructions, version: agent.version },
