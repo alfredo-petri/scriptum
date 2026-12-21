@@ -12,7 +12,7 @@ Node 26 LTS, pnpm 11 and PostgreSQL 16, 17 or 18. The host supplies authenticati
 mkdir my-cms && cd my-cms
 pnpm init
 pnpm pkg set type=module
-pnpm add github:alfredo-petri/scriptum#v0.2.0 pg@^8.23.1 zod@^4
+pnpm add github:alfredo-petri/scriptum#v0.2.1 pg@^8.23.1 zod@^4
 ```
 
 The tag ships compiled JavaScript, type declarations and SQL migrations, so installation runs no build scripts. Pin a tag; never depend on a branch.

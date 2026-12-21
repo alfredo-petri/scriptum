@@ -1,6 +1,6 @@
 # Editorial workflow
 
-How posts, language variants, revisions and publications behave in v0.2.0. Commands are listed in the [reference](reference.md#commands); the [quickstart](quickstart.md) runs the whole flow.
+How posts, language variants, revisions and publications behave in v0.2.1. Commands are listed in the [reference](reference.md#commands); the [quickstart](quickstart.md) runs the whole flow.
 
 ## Storage and identity
 

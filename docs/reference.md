@@ -1,6 +1,6 @@
 # API reference
 
-Public contract of `@alfredo-petri/scriptum` v0.2.0. Everything not listed here is internal.
+Public contract of `@alfredo-petri/scriptum` v0.2.1. Everything not listed here is internal.
 
 ## Imports
 
@@ -100,4 +100,11 @@ Execution limits per request are described in the [agent guide](agents.md#limits
 
 ## Events
 
-Each write appends rows to `scriptum_events` in the same transaction: `revision.saved`, `revision.transitioned`, `publication.published`, `translation.requested`, `proposal.created` (exactly one per proposal), `proposal.accepted`, `proposal.rejected` and `proposal.staled`. Payloads hold identifiers and states only. Read them in sequence order per organization to feed your outbox.
+Each write appends rows to `scriptum_events` in the same transaction: `revision.saved`, `revision.transitioned`, `publication.published`, `translation.requested`, `proposal.created` (exactly one per proposal), `proposal.accepted`, `proposal.rejected` and `proposal.staled`. Payloads hold identifiers and states only.
+
+**Do not treat `sequence` as a safe cursor.** The sequence is assigned when a row is inserted, not when its transaction commits: a write that got a lower sequence can commit after a write with a higher one. A reader that stores “last sequence seen” and asks for anything greater can skip that event forever. Until a cursor API ships (planned for 0.3.0), read events like this:
+
+1. Keep the highest sequence you processed, but re-read from a margin before it (for example the last 1,000 sequences or the last few minutes by `created_at`).
+2. Deduplicate by `(organization_id, sequence)` and make your handlers idempotent.
+
+This is only a mitigation: a transaction that stays open longer than your margin can still commit an event that no re-read reaches. Keep Scriptum calls short (they never wait for model providers) and size the margin above your longest write transaction.
