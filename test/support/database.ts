@@ -11,6 +11,22 @@ export interface TestDatabase {
   drop(): Promise<void>
 }
 
+/**
+ * Ends a pool and waits until every client's socket is closed. `pool.end()` resolves as soon as clients leave
+ * the pool, before they disconnect; a `DROP DATABASE … WITH (FORCE)` issued then terminates them (57P01), and
+ * the pool re-emits that error with no listener, which fails the run as an unhandled error.
+ */
+async function close(pool: pg.Pool) {
+  const open = pool.totalCount
+  let removed = 0
+  const closed = new Promise<void>(resolve => {
+    if (open === 0) return resolve()
+    pool.on("remove", () => { if (++removed === open) resolve() })
+  })
+  await pool.end()
+  await closed
+}
+
 /** Creates an exclusive database on the disposable server. */
 export async function createTestDatabase(): Promise<TestDatabase> {
   const admin = inject("adminUrl")
@@ -39,7 +55,7 @@ export async function createTestDatabase(): Promise<TestDatabase> {
       }
     },
     async drop() {
-      await Promise.all(pools.map(pool => pool.end()))
+      await Promise.all(pools.map(close))
       const client = new pg.Client({ connectionString: admin })
       await client.connect()
       await client.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
