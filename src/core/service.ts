@@ -22,6 +22,7 @@ import type {
   ListPublishedInput,
   EventPage,
   MediaStoragePort,
+  MediaUsage,
   MediaView,
   PublishedLookup,
   PublishedPage,
@@ -88,6 +89,8 @@ export interface Scriptum {
   getPublished(ctx: Context, input: PublishedLookup): Promise<Result<PublishedView>>
   /** Lists publications in one language, newest first publication first, with a stable cursor. */
   listPublished(ctx: Context, input: ListPublishedInput): Promise<Result<PublishedPage>>
+  /** Revisions and publications that reference a media key, limited to languages the actor may read. */
+  getMediaUsage(ctx: Context, input: { key: string }): Promise<Result<MediaUsage>>
   /** Registers a key from the host storage so documents can reference it. */
   registerMedia(ctx: Context, input: { key: string }): Promise<Result<MediaView>>
   /**
@@ -888,6 +891,25 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           created,
         }
       })
+    }),
+
+    getMediaUsage: (ctx, raw) => command("getMediaUsage", ctx, async meter => {
+      const { key } = parse(input.media, raw)
+      undelegated(ctx)
+      const org = ctx.organizationId
+      const usage = await authorized(ctx, meter, [{ principal: actor(ctx), action: "media.read", language: ANY_LANGUAGE }], async tx => {
+        if ((await tx.getMedia(org, [key])).length === 0) fail("not_found", "Media key not found")
+        return tx.getMediaUsage(org, key)
+      })
+      const allowed = await decide(ctx, [
+        ...usage.revisions.map(item => ({ principal: actor(ctx), action: "revision.read" as const, language: item.language, postId: item.postId })),
+        ...usage.publications.map(item => ({ principal: actor(ctx), action: "publication.read" as const, language: item.language, postId: item.postId })),
+      ])
+      return {
+        key,
+        revisions: usage.revisions.filter((_, index) => allowed[index]),
+        publications: usage.publications.filter((_, index) => allowed[usage.revisions.length + index]),
+      }
     }),
 
     listEvents: async raw => {

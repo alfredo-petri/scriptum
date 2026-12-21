@@ -297,6 +297,22 @@ function transactionPrimitives(tx: Transaction): StoreTransaction {
       return rows.map(row => row.key)
     },
 
+    async getMediaUsage(organizationId, key) {
+      const used = await tx.select({ postId: revisions.postId, language: revisions.language, revisionId: revisions.id, state: revisions.state })
+        .from(revisionMedia)
+        .innerJoin(revisions, and(eq(revisions.organizationId, revisionMedia.organizationId), eq(revisions.id, revisionMedia.revisionId)))
+        .where(and(eq(revisionMedia.organizationId, organizationId), eq(revisionMedia.mediaKey, key)))
+        .orderBy(asc(revisions.postId), asc(revisions.language), asc(revisions.createdAt))
+      const ids = used.map(row => row.revisionId)
+      const published = ids.length === 0 ? [] : await tx.select().from(publications)
+        .where(and(eq(publications.organizationId, organizationId), inArray(publications.revisionId, ids)))
+        .orderBy(asc(publications.postId), asc(publications.language))
+      return {
+        revisions: used,
+        publications: published.map(row => ({ postId: row.postId, language: row.language, revisionId: row.revisionId, slug: row.slug })),
+      }
+    },
+
     async listPostPublications(organizationId, postId) {
       const rows = await tx.select().from(publications)
         .where(and(eq(publications.organizationId, organizationId), eq(publications.postId, postId)))

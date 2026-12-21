@@ -1,4 +1,4 @@
-import type { AgentReference, Content, ExecutionLimits, JsonObject, OperationStatus, ProposalState, MediaInfo, RevisionState, Seo, TranslationUsage } from "./types.ts";
+import type { AgentReference, Content, ExecutionLimits, JsonObject, OperationStatus, ProposalState, MediaInfo, MediaUsage, RevisionState, Seo, TranslationUsage } from "./types.ts";
 export type DocumentFormat = "host" | "tiptap@1";
 export interface RevisionRecord extends Content {
     id: string;
@@ -128,6 +128,7 @@ export interface StoreTransaction {
     getMedia(organizationId: string, keys: string[]): Promise<MediaRecord[]>;
     insertRevisionMedia(organizationId: string, revisionId: string, keys: string[]): Promise<void>;
     getRevisionMedia(organizationId: string, revisionId: string): Promise<string[]>;
+    getMediaUsage(organizationId: string, key: string): Promise<Omit<MediaUsage, "key">>;
     listPostPublications(organizationId: string, postId: string): Promise<PublicationRecord[]>;
     /**
      * Publications in a language, newest first by first publication, after an exclusive keyset position.

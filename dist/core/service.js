@@ -762,6 +762,25 @@ export function createScriptum(options) {
                 };
             });
         }),
+        getMediaUsage: (ctx, raw) => command("getMediaUsage", ctx, async (meter) => {
+            const { key } = parse(input.media, raw);
+            undelegated(ctx);
+            const org = ctx.organizationId;
+            const usage = await authorized(ctx, meter, [{ principal: actor(ctx), action: "media.read", language: ANY_LANGUAGE }], async (tx) => {
+                if ((await tx.getMedia(org, [key])).length === 0)
+                    fail("not_found", "Media key not found");
+                return tx.getMediaUsage(org, key);
+            });
+            const allowed = await decide(ctx, [
+                ...usage.revisions.map(item => ({ principal: actor(ctx), action: "revision.read", language: item.language, postId: item.postId })),
+                ...usage.publications.map(item => ({ principal: actor(ctx), action: "publication.read", language: item.language, postId: item.postId })),
+            ]);
+            return {
+                key,
+                revisions: usage.revisions.filter((_, index) => allowed[index]),
+                publications: usage.publications.filter((_, index) => allowed[usage.revisions.length + index]),
+            };
+        }),
         listEvents: async (raw) => {
             const parsed = input.listEvents.safeParse(raw);
             if (!parsed.success)

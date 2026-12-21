@@ -6,6 +6,7 @@ import type {
   OperationStatus,
   ProposalState,
   MediaInfo,
+  MediaUsage,
   RevisionState,
   Seo,
   TranslationUsage,
@@ -156,6 +157,7 @@ export interface StoreTransaction {
   getMedia(organizationId: string, keys: string[]): Promise<MediaRecord[]>
   insertRevisionMedia(organizationId: string, revisionId: string, keys: string[]): Promise<void>
   getRevisionMedia(organizationId: string, revisionId: string): Promise<string[]>
+  getMediaUsage(organizationId: string, key: string): Promise<Omit<MediaUsage, "key">>
 
   listPostPublications(organizationId: string, postId: string): Promise<PublicationRecord[]>
   /**

@@ -325,6 +325,23 @@ export interface MediaStoragePort {
         key: string;
     }): MediaInfo | null | Promise<MediaInfo | null>;
 }
+export interface MediaUsage {
+    key: string;
+    /** Revisions that reference the key, in languages the actor may read. */
+    revisions: {
+        postId: string;
+        language: string;
+        revisionId: string;
+        state: RevisionState;
+    }[];
+    /** Current publications whose revision references the key, in languages the actor may read. */
+    publications: {
+        postId: string;
+        language: string;
+        revisionId: string;
+        slug: string;
+    }[];
+}
 export interface MediaView extends MediaInfo {
     key: string;
     created: boolean;
