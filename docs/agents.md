@@ -1,6 +1,6 @@
 # Agent integration
 
-How a translation worker interacts with Scriptum in v0.2.1, and what is still planned for configurable agents.
+How a translation worker interacts with Scriptum in v0.3.0, and what is still planned for configurable agents.
 
 ## Translation operations
 

@@ -1,0 +1,46 @@
+# Publishing and public reads
+
+How a site serves published content per language in v0.3.0 without rebuilding, and how it keeps caches and sitemaps current.
+
+## Serve one page
+
+Call `getPublished(context, { slug, language })` (or by `postId`) on each request or on cache miss. It returns only the revision a publication points to, in that language: title, excerpt, document, `seo`, `mediaKeys`, `alternates`, `publishedAt` and `firstPublishedAt`. Drafts, revisions in review or approved but unpublished, and other languages are never returned. A slug whose post the policy refuses answers `not_found`, like an unknown slug.
+
+Use a reader context for anonymous visitors (for example `{ organizationId, actor: { id: "public-site", kind: "human" } }`) and grant it only `publication.read`. Lookups by slug resolve the slug, authorize that post, then confirm the slug still points to it, retrying a bounded number of times if it moved: two short transactions instead of one.
+
+## List publications
+
+`listPublished(context, { language, cursor?, limit? })` returns `{ items, cursor }`, newest first publication first. Each item has `postId`, `revisionId`, `slug`, `title`, `excerpt`, `seo`, `publishedAt` and `firstPublishedAt`; fetch the document with `getPublished` when needed.
+
+- **Stable order.** Items are ordered by the instant of their first publication (microsecond precision) and post ID. Republishing changes `publishedAt` and the content, not the position, so a post published during the whole pagination appears exactly once. A post published or withdrawn in the middle may appear or be missing; the corresponding event tells you.
+- **Cursor.** Pass back the returned `cursor` unchanged. It is bound to the organization and language; another one is `invalid_input`. `cursor: null` means there are no more items. A full page returns a cursor even when nothing follows, so **the next page can be empty**: stop when `items` is empty or `cursor` is `null`.
+- **Post-level policy.** Items whose post the policy refuses are left out, so a page can hold fewer than `limit` items while more follow.
+
+## Events for caches and sitemaps
+
+`listEvents({ organizationId, after, limit? })` is a host call without a user context. Run it from a background job per organization:
+
+```ts
+let cursor = await loadCursor(organizationId) // null the first time
+for (;;) {
+  const page = await scriptum.listEvents({ organizationId, after: cursor, limit: 100 })
+  if (!page.ok) throw new Error(page.error.message)
+  for (const event of page.value.events) await handle(event) // idempotent handlers
+  await saveCursor(organizationId, page.value.cursor)     // after handling
+  if (page.value.events.length === 0) break
+  cursor = page.value.cursor
+}
+```
+
+- **Exactly once, in order.** Every committed event gets the next position of its organization when its transaction commits, so positions are contiguous and follow commit order. A reader that always passes back the returned cursor never skips or repeats an event. The cursor is always returned, even for an empty page; an empty page means you are up to date.
+- **Invalidate:** on `publication.published`, purge the page of `slug` and `previousSlug` in `language`, the listing of that language and the `alternates` of the other languages of the post. On `media.registered`, nothing is published yet.
+- **Sitemap:** add or update `slug` in `language` on `publication.published`, remove `previousSlug` when it differs, and use `listPublished` for a full rebuild.
+- **Cursor storage:** keep the cursor in your own database, updated in the same transaction as the effects of your handler when possible. Cursors are opaque, versioned and bound to the organization; another organization's cursor is `invalid_input`.
+
+### Backups and restores
+
+Delivery positions and the per-organization counter are ordinary rows, so a `pg_dump` restored on any server — even another cluster — keeps saved cursors valid: reading from a saved cursor returns exactly the events committed after it, and new writes continue the sequence. If you restore a backup **older** than a saved cursor, the events between them no longer exist: reset that consumer to `null` and rebuild caches and sitemaps from `listPublished`. See [operations](operations.md#backup-restore-and-rollback).
+
+## Permissions on public reads
+
+Each read asks the policy with the reader's context. Reads that filter (`listPublished` items, `alternates`) ask per post and language with the current policy version without locking it; a revocation applies from the next read. Writes always hold the policy version (see [revocation](reference.md#revocation)).

@@ -1,5 +1,18 @@
 # Compatibility
 
+## 0.3.0
+
+Adds editorial content: Tiptap documents validated by a block registry (`content`), media registered by key through your storage port, typed SEO per revision, `listVariants`, `compareRevisions`, `restoreRevision`, `listPublished`, `registerMedia`, `getMediaUsage`, `listEvents` with a gap-free cursor, and authoring MCP tool definitions in `@alfredo-petri/scriptum/mcp`. Migration `0002_editorial_content.sql` is required.
+
+Upgrade steps and behavior changes:
+
+- **Deploy with writes stopped.** After the migration, 0.2.x instances can no longer write (events need a delivery position): stop writers, back up, migrate, start 0.3.0 ([operations](operations.md#upgrading-to-030)). The migration refuses a publication history with rows that have no post.
+- **Documents.** Existing revisions keep the `host` format and stay readable, comparable and publishable. Keep passing `blocks` for them; add `content` to store new documents as Tiptap JSON (with both set, both must accept). `blocks` is deprecated.
+- **Policies.** New actions `media.register` and `media.read`, asked with language `*`. A policy that allows everything grants them automatically; one with an exhaustive `switch` over actions must handle them. Review permissive policies before upgrading.
+- **Events.** Use `listEvents` instead of reading `scriptum_events` by `sequence`, which can skip events. `publication.published` now carries `slug` and `previousSlug`.
+- **Telemetry.** A thrown programming error is now recorded with `outcome: "internal_error"` before it propagates; a `record` that returns a rejected promise is ignored. Refused slug lookups have been counted as `not_found` since 0.2.1; update dashboards that relied on `access_denied`.
+- **Deprecated:** the `checkpoint` option and `Checkpoint` type (wrap the `Store` port in tests instead); they will be removed in a later minor release.
+
 ## 0.2.1
 
 Patch release with hardening fixes; no API additions, no new migration, nothing to run besides installing the tag. Behavior changes to review:

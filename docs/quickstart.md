@@ -4,7 +4,7 @@ Install the editorial core from a Git tag, migrate an empty PostgreSQL database 
 
 ## Requirements
 
-Node 26 LTS, pnpm 11 and PostgreSQL 16, 17 or 18. The host supplies authentication, the access policy and a block schema. No package registry, AI subscription or documentation reader is needed.
+Node 26 LTS, pnpm 11 and PostgreSQL 16, 17 or 18. The host supplies authentication, the access policy and a block registry. No package registry, AI subscription or documentation reader is needed.
 
 ## Install
 
@@ -12,7 +12,7 @@ Node 26 LTS, pnpm 11 and PostgreSQL 16, 17 or 18. The host supplies authenticati
 mkdir my-cms && cd my-cms
 pnpm init
 pnpm pkg set type=module
-pnpm add github:alfredo-petri/scriptum#v0.2.1 pg@^8.23.1 zod@^4
+pnpm add github:alfredo-petri/scriptum#v0.3.0 pg@^8.23.1 zod@^4
 ```
 
 The tag ships compiled JavaScript, type declarations and SQL migrations, so installation runs no build scripts. Pin a tag; never depend on a branch.
@@ -26,7 +26,7 @@ import pg from "pg"
 import { migrate } from "@alfredo-petri/scriptum/postgres"
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })
-console.log(await migrate(pool)) // { applied: ["0001_editorial_core.sql"] } the first time, then { applied: [] }
+console.log(await migrate(pool)) // { applied: ["0001_editorial_core.sql", "0002_editorial_content.sql"] } the first time, then { applied: [] }
 await pool.end()
 ```
 
@@ -34,29 +34,34 @@ See [operations](operations.md) for backups, failures and rollback.
 
 ## End-to-end example
 
-Save as `example.ts` and run `DATABASE_URL=postgres://… node example.ts`. The policy below allows everything to keep the example short; in production, delegate to your own authority as shown in the [reference](reference.md#access-policy).
+Save as `example.ts` and run `DATABASE_URL=postgres://… node example.ts`. The policy below allows a fixed list of actions to keep the example short; in production, delegate to your own authority as shown in the [reference](reference.md#access-policy).
 
 ```ts
 import pg from "pg"
-import { z } from "zod"
-import { createScriptum, type Context, type PolicyPort, type Result } from "@alfredo-petri/scriptum"
+import { createScriptum, defineBlocks, type Context, type PolicyAction, type PolicyPort, type Result } from "@alfredo-petri/scriptum"
 import { createPostgresStore, migrate } from "@alfredo-petri/scriptum/postgres"
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })
 await migrate(pool)
 
-const blocks = z.object({
-  type: z.literal("doc"),
-  blocks: z.array(z.object({ type: z.literal("paragraph"), text: z.string() })),
+// Only these Tiptap nodes and marks can be stored; anything else is refused.
+const content = defineBlocks({
+  nodes: { doc: { content: ["paragraph"] }, paragraph: { content: ["text"], marks: ["bold", "link"] } },
+  marks: { bold: {}, link: { capability: "link" } },
 })
-const policy: PolicyPort = { authorize: () => true }
-const scriptum = createScriptum({ store: createPostgresStore({ pool }), policy, blocks, languages: ["en", "pt-BR"] })
+// Allow an explicit list, so actions added by future releases stay denied until you review them.
+const allowed = new Set<PolicyAction>([
+  "post.create", "revision.read", "revision.edit", "revision.submit", "revision.approve", "publication.publish",
+  "publication.read", "source.read", "translation.request", "translation.complete", "proposal.read", "proposal.decide",
+])
+const policy: PolicyPort = { authorize: ({ action }) => allowed.has(action) }
+const scriptum = createScriptum({ store: createPostgresStore({ pool }), policy, content, languages: ["en", "pt-BR"] })
 
 function ok<T>(result: Result<T>): T {
   if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
   return result.value
 }
-const doc = (text: string) => ({ type: "doc", blocks: [{ type: "paragraph", text }] })
+const doc = (text: string) => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] })
 const editor: Context = { organizationId: "acme", actor: { id: "ana", kind: "human" } }
 const worker: Context = { organizationId: "acme", actor: { id: "translator", kind: "agent" }, delegationId: "ana-translator" }
 
@@ -91,13 +96,20 @@ ok(await scriptum.publish(editor, { ...ref, expectedPublishedRevisionId: null })
 
 const page = ok(await scriptum.getPublished(editor, { slug: "filas", language: "pt-BR" }))
 console.log("published:", page.title, page.revisionId === revisionId)
+
+// 5. Public listing per language, and the events your cache and sitemap jobs consume.
+const listed = ok(await scriptum.listPublished(editor, { language: "pt-BR" }))
+const events = ok(await scriptum.listEvents({ organizationId: "acme", after: null }))
+console.log("listed:", listed.items.length, "published events:", events.events.filter(event => event.type === "publication.published").length)
 await pool.end()
 ```
 
-Expected output: `same operation: true`, `proposal: pending` and `published: Filas true`. The English original stays an unpublished draft: readers never get a fallback language.
+Expected output: `same operation: true`, `proposal: pending`, `published: Filas true` and `listed: 1 published events: 1`. The English original stays an unpublished draft: readers never get a fallback language.
 
 ## Next steps
 
 - Model publication and conflicts: [editorial workflow](editorial.md).
 - Run translation workers and agents: [agent integration](agents.md).
+- Define blocks, media and SEO: [content](content.md).
+- Serve pages and consume events: [publishing](publishing.md).
 - Look up commands, ports, errors and limits: [reference](reference.md).

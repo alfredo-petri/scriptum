@@ -1,12 +1,13 @@
 # API reference
 
-Public contract of `@alfredo-petri/scriptum` v0.2.1. Everything not listed here is internal.
+Public contract of `@alfredo-petri/scriptum` v0.3.0. Everything not listed here is internal.
 
 ## Imports
 
 ```ts
-import { createScriptum } from "@alfredo-petri/scriptum"            // core, ports and types
+import { createScriptum, defineBlocks, createRenderer } from "@alfredo-petri/scriptum" // core, ports and types
 import { createPostgresStore, migrate } from "@alfredo-petri/scriptum/postgres"
+import { createAuthoringTools } from "@alfredo-petri/scriptum/mcp"                  // MCP tool definitions
 ```
 
 `createScriptum(options)` takes:
@@ -15,22 +16,29 @@ import { createPostgresStore, migrate } from "@alfredo-petri/scriptum/postgres"
 | --- | --- | --- |
 | `store` | yes | `createPostgresStore({ pool })` with a `pg.Pool` you own and close. |
 | `policy` | yes | Your [access policy](#access-policy). |
-| `blocks` | yes | Standard Schema validator for `document`. |
 | `languages` | yes | Enabled BCP 47 tags; others are `invalid_input`. |
+| `content` | one of `content`/`blocks` | [Block registry](content.md#block-registry) for Tiptap JSON documents (stored as `tiptap@1`). |
+| `blocks` | one of `content`/`blocks` | **Deprecated.** Standard Schema validator for host-format documents (0.2). With `content`, both must accept a document. |
+| `media` | to use media | [Media storage port](content.md#media) of your host. |
 | `telemetry` | no | [Telemetry port](#telemetry). |
 | `limits` | no | Overrides for [limits](#limits). |
-| `checkpoint` | no | Test-only hook for fault injection; do not set in production. |
+| `checkpoint` | no | **Deprecated** test hook; wrap the `Store` port instead. Removed in a later minor release. |
+
+`createScriptum` throws at start-up when neither `content` nor `blocks` is set, or when the registry cannot be enforced (for example a child type that is not registered, or a `link` mark without the `link` capability).
 
 ## Commands
 
-Every command takes `(context, input)` and resolves to a `Result`. Inputs are validated on the server; unknown properties are rejected.
+Every command takes `(context, input)` and resolves to a `Result`. Inputs are validated on the server; unknown properties are rejected. Content fields are `title`, `slug`, `excerpt`, `metadata`, `document` and optional `seo` ([SEO](content.md#seo)).
 
 | Command | Input | Success value |
 | --- | --- | --- |
-| `createPost` | `language`, `title`, `slug`, `excerpt`, `metadata`, `document` | `{ postId, revisionId }` |
+| `createPost` | `language` and content fields | `{ postId, revisionId }` |
 | `saveDraft` | `postId`, `language`, `expectedRevisionId` or `null`, content fields | `{ revisionId }` |
 | `submitForReview`, `approve` | `postId`, `language`, `revisionId` | `{ revisionId, state }` |
 | `publish` | `postId`, `language`, `revisionId`, `expectedPublishedRevisionId` or `null` | `{ revisionId }` |
+| `restoreRevision` | `postId`, `language`, `revisionId` (older), `expectedRevisionId` (current) | `{ revisionId }` of the new draft |
+| `compareRevisions` | `postId`, `language`, `fromRevisionId`, `toRevisionId` | `{ fields, blocks }` ([comparison](editorial.md#compare-and-restore)) |
+| `listVariants` | `postId` | languages you may read with revision, state, publication and `translation` |
 | `requestTranslation` | `postId`, `sourceLanguage`, `sourceRevisionId`, `targetLanguage`, `targetBaseRevisionId` or `null`, `agent`, `options?`, `limits?` | `{ operationId, status, created, proposal }` |
 | `regenerateTranslation` | `previousOperationId`, `intentId`, `sourceRevisionId`, `targetBaseRevisionId` or `null` | same as above |
 | `getTranslationJob` | `operationId` | frozen source content, target, agent, options and limits |
@@ -39,9 +47,12 @@ Every command takes `(context, input)` and resolves to a `Result`. Inputs are va
 | `rejectProposal` | `proposalId` | `{ proposalId }` |
 | `getProposal` | `proposalId` | proposal, bases, result, usage and decision |
 | `getVariant` | `postId`, `language` | current revision, state, content, `publishedRevisionId`, `translation` |
-| `getPublished` | `postId` or `slug`, plus `language` | published content, `revisionId`, `publishedAt` |
+| `getPublished` | `postId` or `slug`, plus `language` | published content, `seo`, `mediaKeys`, `alternates`, `publishedAt`, `firstPublishedAt` |
+| `listPublished` | `language`, `cursor?`, `limit?` (1–100, default 20) | `{ items, cursor }` ([publishing](publishing.md#list-publications)) |
+| `registerMedia` | `key` | `{ key, mimeType, bytes, width?, height?, created }` |
+| `getMediaUsage` | `key` | `{ key, revisions, publications }` in languages you may read |
 
-`scriptum.advancePolicyVersion(organizationId)` is not a command; see [revocation](#revocation).
+Host calls without a context (not commands, not MCP tools): `scriptum.advancePolicyVersion(organizationId)` ([revocation](#revocation)) and `scriptum.listEvents({ organizationId, after, limit? })` ([events](#events)).
 
 ## Results and errors
 
@@ -49,17 +60,31 @@ Every command takes `(context, input)` and resolves to a `Result`. Inputs are va
 
 | Code | Meaning | What to do |
 | --- | --- | --- |
-| `invalid_input` | Validation, block schema, limits or frozen usage limits failed (`issues` lists paths). | Fix the input. |
-| `access_denied` | The policy refused, or the action needs a human or a delegated executor. | Do not retry as is. |
+| `invalid_input` | Validation, block registry, media references, limits, cursors or frozen usage limits failed (`issues` lists paths). | Fix the input. |
+| `access_denied` | The policy refused, the action needs a human, or a delegated context tried anything but its translation job. | Do not retry as is. |
 | `not_found` | Unknown in this organization (including IDs of other organizations). | — |
 | `conflict` | Base revision, state, publication or slug changed. | Reload, compare, resubmit. |
 | `key_conflict` | Same operation key with a different payload. | Regenerate explicitly or fix the request. |
 | `stale` | The proposal's source or target moved. | Request a new translation. |
-| `unavailable` | Transient persistence failure, unreachable policy or policy churn (`retryable: true`). | Retry the same intent. |
+| `unavailable` | Transient persistence failure, unreachable policy or media storage, or policy churn (`retryable: true`). | Retry the same intent. |
 
-Errors never echo content or identifiers from other organizations. Programming errors (for example a broken store) are thrown, not returned.
+Errors never echo content or identifiers from other organizations. Programming errors (for example a broken store) are thrown, not returned, and reported to telemetry as `internal_error`.
 
-Inside one organization, identifiers are not secret: an existing post, proposal or operation that the actor may not use returns `access_denied`, and an unknown one returns `not_found`. Slugs are guessable, so `getPublished` by slug returns `not_found` when the policy refuses the post behind it.
+### Order of checks
+
+Each command checks, in this order, and stops at the first failure: **context** (`invalid_input`) → **input** (`invalid_input`) → **human or delegation requirement** (`access_denied`) → **policy** (`access_denied`) → **lookup and state** (`not_found`, `conflict`, `stale`). So a delegated context with malformed input gets `invalid_input`, not `access_denied`.
+
+### What an answer reveals
+
+Identifiers are random UUIDs and are not secret inside one organization; slugs are guessable and are. Per command:
+
+| Read | Unknown ID, allowed actor | Unknown ID, actor refused for that language | Delegated context |
+| --- | --- | --- | --- |
+| `getVariant`, `getPublished` by `postId`, `compareRevisions`, `getMediaUsage` | `not_found` | `access_denied` (the policy is asked before the lookup) | `access_denied` |
+| `getPublished` by slug | `not_found` | `not_found` (refusals look like unknown slugs) | `access_denied` |
+| `getProposal`, `listVariants` | `not_found` | `not_found` (resolved first); an existing proposal is `access_denied`, refused languages are left out of the list | `access_denied` |
+
+`listVariants`, `listPublished`, `getMediaUsage` and the `alternates` of `getPublished` leave out what the policy refuses instead of failing.
 
 ## Access policy
 
@@ -70,7 +95,13 @@ const policy: PolicyPort = {
 }
 ```
 
-`principal` is `{ type: "actor", id, kind }`, `{ type: "executor", id }` or `{ type: "delegation", id, delegatorId, executorId }`. Actions: `post.create`, `revision.read`, `revision.edit`, `revision.submit`, `revision.approve`, `publication.publish`, `publication.read`, `source.read`, `translation.request`, `translation.complete`, `proposal.read`, `proposal.decide`. Each command asks for every action it needs, per language — for example `acceptProposal` needs `proposal.decide` and `revision.edit` on the target and `source.read` on the source. Throwing returns `unavailable` without effect. `postId` is set whenever the post is known; for `getPublished` by slug, Scriptum resolves the slug first and asks about that post, then checks that the slug still points to it.
+`principal` is `{ type: "actor", id, kind }`, `{ type: "executor", id }` or `{ type: "delegation", id, delegatorId, executorId }`. Actions: `post.create`, `revision.read`, `revision.edit`, `revision.submit`, `revision.approve`, `publication.publish`, `publication.read`, `source.read`, `translation.request`, `translation.complete`, `proposal.read`, `proposal.decide`, `media.register` and `media.read`. Each command asks for every action it needs, per language — for example `acceptProposal` needs `proposal.decide` and `revision.edit` on the target and `source.read` on the source; `restoreRevision` needs `revision.edit`; `compareRevisions` and `listVariants` need `revision.read`.
+
+Media belongs to the organization, not to a language: `media.register` and `media.read` are asked with the sentinel `language: "*"`, which is never an enabled language. A policy that compares the language with a list denies it unless you add `*`.
+
+Throwing returns `unavailable` without effect. `postId` is set whenever the post is known; for `getPublished` by slug, Scriptum resolves the slug first and asks about that post, then checks that the slug still points to it.
+
+**Permissive policies:** a policy that allows everything by default (like `() => true`) grants every new action of each release, such as `media.register` in 0.3.0. List the actions you allow explicitly, as the [quickstart](quickstart.md) does, and review new ones in the [release notes](releases.md).
 
 ## Revocation
 
@@ -81,9 +112,13 @@ Scriptum reads the organization's policy version, asks your policy, then perform
 
 From the moment step 2 commits, no write authorized under an older version can commit: in-flight writes either finished before (the advance waits for them) or are re-authorized and denied. Queued commands are re-checked when they run. Your `authorize` must reflect at least the state committed before `policyVersion` was read.
 
+Reads that filter instead of failing (`listVariants`, `listPublished`, `getMediaUsage`, `alternates`) ask the policy per item with the current version but do not hold it locked: a revocation that commits while such a read runs applies from the next read. No write is ever authorized this way.
+
 ## Telemetry
 
-`telemetry.record(event)` is called once per command with `command`, `outcome` (`ok` or an error code), `durationMs`, `policyAttempts`, `packageVersion` and, for completions, the reported `usage`. Events never carry titles, slugs, blocks, prompts, organization or actor IDs. Forward them to OpenTelemetry or your metrics backend. Keep `record` fast and non-blocking; if it throws, Scriptum ignores the error and returns the command result unchanged (since 0.2.1).
+`telemetry.record(event)` is called once per command with `command`, `outcome` (`ok`, an error code, or `internal_error` for a thrown programming error), `durationMs`, `policyAttempts`, `packageVersion` and, for completions, the reported `usage`. Events never carry titles, slugs, blocks, media keys, prompts, organization or actor IDs. Forward them to OpenTelemetry or your metrics backend.
+
+Keep `record` fast and non-blocking. If it throws, or returns a promise that rejects, Scriptum ignores the failure and returns the command result unchanged. Refused slug lookups are counted as `not_found` (since 0.2.1).
 
 ## Limits
 
@@ -95,16 +130,30 @@ From the moment step 2 commits, no write authorized under an older version can c
 | `metadataBytes` | 16 KiB of JSON |
 | `documentBytes` | 512 KiB of JSON (also applies to translation results) |
 | `optionsBytes` | 4 KiB of JSON |
+| `documentNodes` | 5,000 nodes, text included |
+| `documentDepth` | 16 levels |
+| `codeBytes` | 64 KiB per code block or diagram source |
+| `tableRows`, `tableColumns` | 200 rows, 20 cells per row |
+| `alt` | 1,000 characters |
+| `seoTitle`, `seoDescription`, `canonicalPath` | 300, 1,000 and 2,000 characters |
+| `mediaPerRevision` | 200 keys |
+| `pageSize` | 100 items per `listPublished` or `listEvents` page |
 
 Execution limits per request are described in the [agent guide](agents.md#limits-and-usage).
 
 ## Events
 
-Each write appends rows to `scriptum_events` in the same transaction: `revision.saved`, `revision.transitioned`, `publication.published`, `translation.requested`, `proposal.created` (exactly one per proposal), `proposal.accepted`, `proposal.rejected` and `proposal.staled`. Payloads hold identifiers and states only.
+Each write appends events in the same transaction: `revision.saved` (with `restoredFromRevisionId` when restoring), `revision.transitioned`, `publication.published` (`revisionId`, `previousRevisionId`, `language`, `slug`, `previousSlug`), `translation.requested`, `proposal.created` (exactly one per proposal), `proposal.accepted`, `proposal.rejected`, `proposal.staled` and `media.registered` (`key`). Payloads hold identifiers, languages, public slugs, media keys and states only.
 
-**Do not treat `sequence` as a safe cursor.** The sequence is assigned when a row is inserted, not when its transaction commits: a write that got a lower sequence can commit after a write with a higher one. A reader that stores “last sequence seen” and asks for anything greater can skip that event forever. Until a cursor API ships (planned for 0.3.0), read events like this:
+Read them with `listEvents({ organizationId, after, limit })`, passing back the `cursor` of the previous page (`null` the first time). Each committed event is delivered exactly once, in delivery order, even when transactions commit out of order. See [publishing](publishing.md#events-for-caches-and-sitemaps) for cache invalidation, cursor storage and restores.
 
-1. Keep the highest sequence you processed, but re-read from a margin before it (for example the last 1,000 sequences or the last few minutes by `created_at`).
-2. Deduplicate by `(organization_id, sequence)` and make your handlers idempotent.
+**Do not read `scriptum_events` by `sequence`.** The sequence is assigned on insert, not on commit, so a reader that stores the last sequence can skip an event forever. In 0.2.x, which has no cursor, the interim mitigation was to re-read a margin before the last sequence and deduplicate; it does not protect against transactions open longer than the margin. Use `listEvents` from 0.3.0.
 
-This is only a mitigation: a transaction that stays open longer than your margin can still commit an event that no re-read reaches. Keep Scriptum calls short (they never wait for model providers) and size the margin above your longest write transaction.
+## Authoring MCP tools
+
+`createAuthoringTools(scriptum, { languages, limits? })` returns one definition per context command — `name`, `title`, `description`, `inputSchema` (JSON Schema of the same input), `annotations` and `call(context, args)` — to mount on your own MCP server. Scriptum ships no MCP SDK and no transport: authenticate the session in your host, build the trusted `Context`, and never take it from tool arguments. Host calls (`listEvents`, `advancePolicyVersion`, `migrate`) are not tools. Pass the same `languages` and `limits` as to `createScriptum` so schemas match server validation.
+
+```ts
+const tools = createAuthoringTools(scriptum, { languages: ["en", "pt-BR"] })
+server.registerTools(tools.map(tool => ({ ...tool, handler: (args, session) => tool.call(contextFrom(session), args) })))
+```
