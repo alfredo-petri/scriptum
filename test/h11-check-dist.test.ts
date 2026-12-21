@@ -26,4 +26,10 @@ it("H11: check:dist fails when dist/ keeps a compiled file whose source is gone"
 
   const check = run("pnpm", ["--silent", "check:dist"], clone)
   expect(check.status, check.stdout + check.stderr).not.toBe(0)
+
+  // Without the obsolete file the same check passes.
+  expect(run("git", ["rm", "--quiet", "dist/obsolete.js"], clone).status).toBe(0)
+  expect(run("git", ["commit", "--quiet", "-m", "clean"], clone).status).toBe(0)
+  const clean = run("pnpm", ["--silent", "check:dist"], clone)
+  expect(clean.status, clean.stdout + clean.stderr).toBe(0)
 })

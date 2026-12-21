@@ -31,7 +31,7 @@
     "test:docs": "DOCS_ROOT=\"$PWD\" pnpm --dir \"${MORPHIC_DIR:-../morphic}\" test && vitest run -c vitest.docs.config.ts",
     "check:consumer": "node scripts/consumer-check.ts",
     "release:version": "changeset version && node scripts/sync-version.ts",
-    "check:dist": "pnpm build && git diff --exit-code -- dist && test -z \"$(git status --porcelain -- dist)\""
+    "check:dist": "rm -rf dist && pnpm build && git diff --exit-code -- dist && test -z \"$(git status --porcelain -- dist)\""
   },
   "dependencies": {
     "drizzle-orm": "0.45.4",
