@@ -46,7 +46,7 @@ async function scenario(channel: (ctx: Context) => Entry, org: Organization) {
   const executor = channel(org.executor)
   const outsider = channel({ organizationId: org.id, actor: { id: `outsider-${randomUUID()}`, kind: "human" } })
   const trace: Record<string, string> = {}
-  const step = async <T>(name: string, result: Promise<Result<T>>) => {
+  const step = async <T = unknown>(name: string, result: Promise<Result<unknown>>) => {
     const value = await result
     trace[name] = outcome(value)
     return value as Result<T>
@@ -97,7 +97,7 @@ async function scenario(channel: (ctx: Context) => Entry, org: Organization) {
 
 async function effects(org: Organization) {
   const [row] = await world.db.fresh(`
-    SELECT (SELECT string_agg(language || ':' || state || ':' || document_format, ',' ORDER BY language, state, created_at) FROM scriptum_revisions WHERE organization_id = $1) AS revisions,
+    SELECT (SELECT string_agg(language || ':' || state || ':' || document_format || ':' || coalesce(seo ->> 'title', '-'), ',' ORDER BY language, state, created_at) FROM scriptum_revisions WHERE organization_id = $1) AS revisions,
            (SELECT string_agg(type, ',' ORDER BY position) FROM scriptum_events WHERE organization_id = $1) AS events,
            (SELECT string_agg(key || ':' || mime_type, ',') FROM scriptum_media WHERE organization_id = $1) AS media,
            (SELECT count(*)::int FROM scriptum_revision_media WHERE organization_id = $1) AS links,
@@ -142,7 +142,7 @@ it("C06: tool definitions are JSON objects for every context command and none fo
   expect(names).toEqual([
     "accept_proposal", "approve_revision", "compare_revisions", "complete_translation", "create_post", "get_media_usage",
     "get_proposal", "get_published", "get_translation_job", "get_variant", "list_published", "list_variants",
-    "publish_revision", "register_media", "regenerate_translation", "reject_proposal", "request_translation",
+    "publish_revision", "regenerate_translation", "register_media", "reject_proposal", "request_translation",
     "restore_revision", "save_draft", "submit_for_review",
   ])
   for (const tool of tools) {
