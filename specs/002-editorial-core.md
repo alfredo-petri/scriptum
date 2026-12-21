@@ -1,6 +1,6 @@
 # 002 — Núcleo editorial multilíngue
 
-**Situação: proposta para aprovação.** A [v0.1.0](../CHANGELOG.md) entrega documentação, skill e leitor MCP. Não há API editorial, esquema de banco ou migração publicados. Esta especificação não autoriza implementação. As alternativas e os nomes abaixo não constituem uma API aprovada.
+**Situação: aprovada (D-003).** A [v0.1.0](../CHANGELOG.md) entrega documentação, skill e leitor MCP, sem API editorial, esquema ou migração. Esta spec autoriza a implementação para `0.2.0`; publicar a tag é etapa posterior.
 
 ## Objetivo e requisitos vigentes
 
@@ -12,20 +12,36 @@ Aplicam-se a [constituição](../constitution.md), a [arquitetura](../aicontext/
 - Rejeitar a mesma chave com payload diferente. Persistir proposta e evento de domínio na mesma transação. Uma reentrega pode repetir a chamada externa, nunca os efeitos persistidos da operação.
 - Isolar organizações em leituras e efeitos, verificar autorização atual na execução e exigir aprovação humana para ações sensíveis. Aceitar uma proposta não publica.
 
-## Decisões pendentes do mantenedor
+## Decisões aprovadas (D-003)
 
-O restante da spec detalha **a primeira opção** de cada linha para que se possa avaliar seu efeito. Antes de implementar, registrar por ID a escolha aprovada e ajustar contratos, testes e tarefas afetados.
+**D-003 (Alfredo, 2026-12-20):** spec e plano aprovados com a primeira opção de D01–D06 e os detalhes abaixo, sem bloqueantes de governança. As opções alternativas ficam registradas apenas como histórico.
 
-| ID | Proposta | Alternativa e impacto |
+| ID | Decisão aprovada | Impacto registrado |
 | --- | --- | --- |
-| D01 | Testar duas entradas de aplicação distintas (UI e MCP) com o mesmo serviço, sem expor transportes editoriais. | Exigir clientes reais de autoria nesta entrega amplia a API, a superfície de autorização e os testes. O MCP documental permanece somente leitura em ambos os casos. |
-| D02 | Usar a revisão corrente do original, inclusive rascunho autorizado. Mudança de revisão na origem ou no destino invalida a proposta pendente. Depois do aceite, a revisão de destino segue fluxo independente. | Traduzir apenas a publicação vigente muda o momento da invalidação e exclui originais inéditos. Exigir ainda a mesma origem ao publicar pode bloquear traduções já aceitas. |
-| D03 | Manter uma linha de edição por idioma; reservar o slug na publicação por organização e idioma. Validar blocos com esquema fornecido pelo host. | Permitir rascunhos paralelos, reservar slugs na edição ou fornecer esquema próprio altera restrições, conflitos e formato persistido. |
-| D04 | Usar o ator delegante como identidade da operação, uma geração inicial implícita e um identificador novo por intenção explícita de regenerar. Manter chaves enquanto houver histórico. | Exigir identificador compartilhado desde o primeiro pedido ou limitar a retenção exige coordenação entre canais e definição da janela de deduplicação. Confirmar campos da chave e do payload abaixo. |
-| D05 | Exigir decisão humana explícita para aceitar, aprovar e publicar; permitir a mesma pessoa se a política vigente autorizar cada ação. Exigir garantia de autorização válida até a gravação. | Separar obrigatoriamente autor, revisor e publicador muda a política. Definir com o host como serializar revogação e escrita se a autoridade estiver fora do banco. |
-| D06 | Entregar biblioteca TypeScript com portas, adapter PostgreSQL/Drizzle e migração explícita; propor versão minor via Changesets e artefatos JS/tipos consumíveis pela tag Git. | Uma API apenas interna ou outra estratégia de empacotamento muda o contrato de importação e o teste de distribuição. Aprovar dependências, versões suportadas e superfície exportada antes da instalação. |
+| D01 | Duas entradas de aplicação distintas (UI e MCP) sobre o mesmo serviço, sem expor transportes editoriais. | As entradas existem só como adaptadores de teste; o MCP documental segue somente leitura. |
+| D02 | Traduzir a revisão corrente da origem, inclusive rascunho autorizado. Nova revisão na origem ou no destino invalida a proposta pendente. Após o aceite, nova revisão da origem marca a tradução como **desatualizada**: sinalização consultável, sem bloquear edição, aprovação ou publicação e sem publicar por fallback. | Cada revisão traduzida guarda a revisão de origem; `getVariant` informa `outdated`. |
+| D03 | Uma linha de edição por idioma; slug reservado na publicação por organização e idioma; blocos validados por esquema do host. | Unicidade de slug só em publicações; o esquema é uma porta compatível com Standard Schema. |
+| D04 | Ator delegante na chave, geração inicial implícita e ID novo por intenção explícita de regenerar; chaves mantidas enquanto houver histórico. | Sem janela de expiração; sem exclusão nesta fatia. |
+| D05 | Decisão humana explícita para aceitar, rejeitar, aprovar e publicar. A mesma pessoa pode acumular papéis apenas se a política autorizar cada ação. Revogação × escrita ordenadas pela versão de política verificada na transação da gravação; divergência ou ausência de decisão válida falha sem efeito. | Porta de política recebe a versão lida; o host avança a versão após cada revogação. |
+| D06 | Biblioteca TypeScript com portas, adapter PostgreSQL/Drizzle, migração explícita, versão `0.2.0` via Changesets e consumo por tag Git. | Dependências e versões fixadas abaixo antes da instalação. |
 
-## Escopo proposto e linguagem do domínio
+### Dependências e versões suportadas (D06)
+
+Versões exatas no manifesto e lockfile congelado. Nenhuma dependência de runtime além das listadas.
+
+| Pacote | Versão | Papel e justificativa |
+| --- | --- | --- |
+| `drizzle-orm` | 0.45.4 | Runtime do adapter: consultas tipadas e transações (decisão D06). Última estável; 1.0 ainda é RC. |
+| `zod` | 4.6.7 | Runtime: validação de comandos no servidor, já adotado pelo leitor Morphic. |
+| `pg` | peer `^8.23.1` | Driver fornecido pelo host (`Pool`), que controla conexões e credenciais. |
+| `typescript` | 6.0.3 | Dev: compilação estrita e emissão de tipos; a 7.x muda API e emissão. |
+| `vitest` | 4.1.12 | Dev: suíte local, mesma major da suíte documental do Morphic. |
+| `@types/node`, `@types/pg` | 26.6.12, 8.23.1 | Dev: tipos de Node 26 e do driver. |
+| `@changesets/cli` | 3.2.0 | Dev: versão e notas (`0.2.0`). |
+
+Sem `drizzle-kit`: a migração é SQL versionado aplicado por executor próprio, transacional, com checksum e trava consultiva; um teste compara o esquema do banco com o do Drizzle. Suportados: Node 26 LTS e PostgreSQL 16, 17 e 18 (CI testa 16 e 18). Superfície exportada: `@alfredo-petri/scriptum` (núcleo, portas, tipos e erros) e `@alfredo-petri/scriptum/postgres` (`createPostgresStore`, `migrate`).
+
+## Escopo e linguagem do domínio
 
 - **Organização e autoria.** O host autentica, informa organização, ator, idiomas habilitados, delegação e política. O autor do `Post`, o autor de cada revisão, quem solicitou a tradução, o executor técnico e quem decidiu são papéis distintos. Um colaborador pode editar sem poder publicar.
 - **Editorial.** `Post` mantém identidade estável entre idiomas. Cada variante existente tem uma revisão corrente e, opcionalmente, uma `Publication` apontando para a última revisão publicada. O conteúdo de `Revision` é imutável; preservar autoria, idioma, revisão anterior, origem da tradução e histórico de transições. Alterar conteúdo cria novo rascunho, sem herdar aprovação.
@@ -33,7 +49,7 @@ O restante da spec detalha **a primeira opção** de cada linha para que se poss
 
 Inclui o caminho mínimo para criar, revisar, publicar e consultar as duas variantes, solicitar e concluir uma tradução e decidir a proposta. Fora da fatia: editor visual, servidor HTTP, servidor MCP de autoria (D01), provedores reais, cadastro e execução geral de agentes, fila, agendamento, restauração, exclusões, mídia, taxonomia, comentários, busca e SEO de navegação. A versão do agente é uma referência de entrada; não criar um catálogo para demonstrar o fluxo.
 
-## Contratos de aplicação propostos
+## Contratos de aplicação
 
 Todos os comandos passam pelo mesmo serviço, independentemente do canal. Contexto confiável separado do payload: organização, ator autenticado, executor e delegação quando aplicável. Resolver recursos **dentro** da organização. Validar no servidor idioma, IDs, limites de tamanho, esquema registrado e referências de mídia; rejeitar conteúdo executável não registrado. Não confiar em autorizações, estado ou autoria declarados pelo cliente.
 
@@ -46,25 +62,49 @@ Todos os comandos passam pelo mesmo serviço, independentemente do canal. Contex
 | `acceptProposal` / `rejectProposal` | Proposta pendente, bases esperadas e decisão | Decidir no destino; aceitar também exige ler a origem e editar o destino. Criar um único rascunho vinculado ou registrar rejeição sem revisão. |
 | `publish` | Post, idioma, revisão aprovada esperada e publicação anterior esperada ou ausência | Publicar naquele idioma por comando separado. Registrar `approved → published` e trocar o ponteiro atomicamente, preservando histórico. |
 | `getProposal` / `getPublished` | ID da proposta / post ou slug e idioma | Inspecionar sob permissão editorial / ler apenas a revisão publicada no idioma, sem fallback para rascunho. |
+| `getVariant` | Post e idioma | Ler sob permissão editorial a revisão corrente, estado, publicação e, para traduções, origem e sinal `outdated` (D02). |
+| `getTranslationJob` | Operação | Executor delegado: devolver origem congelada e configuração do pedido, reautorizando antes da chamada externa. |
+| `regenerateTranslation` | Operação anterior, ID de intenção, bases atuais | Mesmas permissões de `requestTranslation`; nova operação idempotente por intenção (D04). |
+| `advancePolicyVersion` | Organização | Chamado pelo host após confirmar uma revogação; invalida decisões tomadas sob versões anteriores (D05). |
 
 Resultados distinguem sucesso com identidade e estado, entrada inválida, acesso negado, recurso indisponível, conflito de base/estado, chave reutilizada com outro payload e proposta obsoleta. Não revelar existência, IDs ou resultado de outra organização. Uma falha transitória de persistência permite repetir a mesma intenção. Não definir códigos HTTP nesta camada.
+
+### Matriz ação × ator × idioma × estado
+
+| Comando | Ator | Ações consultadas na política (idioma) | Estado exigido |
+| --- | --- | --- | --- |
+| `createPost` | humano | `post.create` (idioma inicial) | — |
+| `saveDraft` | humano | `revision.edit` (idioma) | base esperada corrente ou ausência explícita |
+| `submitForReview` / `approve` | humano / humano | `revision.submit` / `revision.approve` (idioma) | `draft` / `review`, revisão corrente |
+| `publish` | humano | `publication.publish` (idioma) | `approved`, revisão corrente, publicação anterior esperada |
+| `requestTranslation` / `regenerateTranslation` | humano (delegante) | `source.read` (origem), `translation.request` (destino) | bases correntes |
+| `getTranslationJob` / `completeTranslation` | executor com delegação | delegante, executor e delegação: `source.read` (origem), `translation.complete` (destino) | operação pendente ou concluída (devolve a existente) |
+| `acceptProposal` | humano | `proposal.decide`, `revision.edit` (destino), `source.read` (origem) | proposta `pending` e bases correntes |
+| `rejectProposal` | humano | `proposal.decide` (destino) | proposta `pending` |
+| `getVariant` / `getProposal` | qualquer | `revision.read` / `proposal.read` (idioma) | — |
+| `getPublished` | qualquer | `publication.read` (idioma) | publicação existente |
 
 ### Concorrência, autorização e publicação (D02, D03, D05)
 
 1. Reavaliar organização, autoria, delegação, idioma, escopos, estado e bases na execução de cada ação, inclusive antes da chamada externa, ao persistir o resultado, em reentregas e antes de devolver resultado existente. Na execução delegada vale a interseção das permissões atuais do delegante, do executor e da delegação. Fila, skill, versão ou aprovação passada não concedem acesso.
 2. Serializar as escritas sobre as variantes em ordem estável, inclusive a criação do primeiro destino. Conferir revisão e estado esperados sob a mesma proteção. Se dois editores partirem da mesma base, apenas um avança; o outro deve comparar e reenviar. Uma publicação nunca substitui silenciosamente outra.
-3. Ao mudar uma base, marcar propostas pendentes dependentes como obsoletas na transação da edição. Ao concluir uma operação em curso, comparar novamente as duas bases e persistir o resultado já obsoleto se divergirem. Recusar aceitação obsoleta, inclusive em corrida com edição. Não alterar decisões históricas. Na opção proposta, após aceitar, a tradução segue revisão humana independente, com origem rastreável.
-4. Revalidar permissão e aprovação da revisão exata no limite da escrita. Uma revogação efetivada antes da execução impede o efeito mesmo com comando já enfileirado. Para revogação concorrente, exigir ordenação verificável com a escrita, por exemplo via versão de política protegida na transação; falhar de forma segura se não houver decisão válida (D05).
+3. Ao mudar uma base, marcar propostas pendentes dependentes como obsoletas na transação da edição. Ao concluir uma operação em curso, comparar novamente as duas bases e persistir o resultado já obsoleto se divergirem. Recusar aceitação obsoleta, inclusive em corrida com edição. Não alterar decisões históricas. Após aceitar, a tradução segue revisão humana independente, com origem rastreável; nova revisão da origem só a sinaliza como desatualizada (D02).
+4. Revalidar permissão e aprovação da revisão exata no limite da escrita. Uma revogação efetivada antes da execução impede o efeito mesmo com comando já enfileirado. Ordenação (D05): o serviço lê a versão de política da organização, pede a decisão ao host informando essa versão e, na transação da gravação, trava a versão em modo compartilhado e a compara. Versão diferente descarta a decisão: reavaliar, no máximo três vezes, e falhar sem efeito. O host revoga, confirma e chama `advancePolicyVersion`, cuja atualização espera as gravações em curso. A revogação vale a partir desse commit: nenhuma escrita autorizada antes dele confirma depois.
+5. Decisões humanas (D05): aceitar, rejeitar, aprovar e publicar exigem ator `human` sem delegação. Executores só leem a tarefa e concluem a tradução.
+
+### Limites e medição
+
+Limites validados no servidor e configuráveis pelo host, com padrões: título 300 caracteres, slug 200 (`a-z0-9` e hífens), resumo 1.000, metadados 16 KiB, documento e resultado 512 KiB em JSON, opções 4 KiB. O pedido congela limites de execução (`maxOutputTokens`, `maxCostMicros`, `timeoutMs`); a conclusão informa uso (tokens, custo em micro-unidades, duração) e é rejeitada sem efeito se exceder o congelado. Cada comando emite pela porta de telemetria: operação, resultado, código de erro, duração, tentativas de política, uso declarado e versão do pacote. Nunca textos, slugs, títulos, blocos, prompts, IDs de ator, segredos ou dados pessoais.
 
 ### Identidade da operação e reentrega (D04)
 
-- **Chave lógica proposta:** organização + ator delegante + tipo de operação + post + idioma e revisão de origem + idioma de destino + versão do agente + geração. Na primeira solicitação a geração é inicial, igual nos dois canais. A tentativa do worker, o canal, o relógio e o ID de transporte não participam.
+- **Chave lógica:** organização + ator delegante + tipo de operação + post + idioma e revisão de origem + idioma de destino + versão do agente + geração. Na primeira solicitação a geração é inicial, igual nos dois canais. A tentativa do worker, o canal, o relógio e o ID de transporte não participam.
 - **Payload comparável:** campos semânticos do pedido, inclusive base de destino (ausência explícita), opções e referências congeladas de instruções, skills e modelo. Comparar representação canônica validada, com defaults explícitos, sem depender da ordem das propriedades. Não recalcular a configuração de um pedido já aceito a partir de versões mutáveis.
 - **Mesmo pedido:** restrição única no banco resolve a corrida. Após autorizar, distinguir criação de operação nova, recuperação da existente com payload equivalente e conflito com payload diferente. Só abrir nova operação com bases atuais. Na recuperação, devolver o estado atual sem reiniciar trabalho nem tornar atual uma base antiga. Se só a base de destino mudou, o novo payload conflita na geração inicial; pedir regeneração explícita.
 - **Reentrega:** reutilizar a operação durável. Se a chamada externa se repetir após falha, o primeiro resultado válido confirmado prevalece. Limitar a uma proposta e um evento de criação por operação; não comparar a resposta variável do provedor como se fosse o payload do pedido. Falha entre as duas escritas reverte ambas e a conclusão da operação.
 - **Regeneração:** ação autorizada referencia a operação anterior, informa as bases atuais e fornece um novo ID de intenção, estável nas tentativas dessa ação. Com as mesmas bases e opções, produz outra operação e pode produzir outra proposta; preserva a anterior. Uma nova revisão de origem já diferencia a chave. Não transformar conflito ou timeout em regeneração automática.
 
-## Aceite proposto
+## Aceite
 
 **A01 é o primeiro teste Vitest**, contra PostgreSQL real. Preparar um post com original `en` em `E1`, tradução `pt-BR` publicada em `P1` e autoridade inicialmente válida. Usar conexões independentes e barreiras determinísticas, sem temporizações:
 
@@ -76,23 +116,23 @@ Resultados distinguem sucesso com identidade e estado, entrada inválida, acesso
 | --- | --- |
 | A02 | Reentregar após falha externa, após commit sem resposta e em paralelo com outro executor. Injetar falha entre proposta e evento: nenhum dos dois persiste parcialmente. Ao recuperar, contar uma proposta e um evento mesmo com respostas externas diferentes. |
 | A03 | Mesmo pedido com propriedades reordenadas converge. Mesma chave com opções diferentes conflita sem escrita. Regenerar intencionalmente com as mesmas bases cria nova operação; repetir essa regeneração não cria uma terceira. Variar ator, idioma, versão ou revisão não reutiliza a operação errada. |
-| A04 | Mudar origem ou destino depois da conclusão invalida a pendente. Disputar criação do primeiro destino, edição da mesma base, dupla aceitação e publicação concorrente: apenas a transição válida vence, sem perda do histórico. Dois posts na mesma organização e idioma não publicam o mesmo slug. |
-| A05 | Caminho válido: aceitar cria só rascunho; publicar antes da aprovação falha. Revisar, aprovar e publicar explicitamente atualiza apenas o idioma escolhido. Rejeitar não cria revisão. Blocos inválidos e transições fora de ordem não produzem efeitos. |
-| A06 | Duas organizações usam o mesmo slug e identificadores locais sem colisão. Cruzar IDs nas leituras, comandos, reentregas e eventos não expõe nem altera dados alheios. Testar revogação também antes da conclusão e da consulta a um resultado deduplicado. |
+| A04 | Mudar origem ou destino depois da conclusão invalida a pendente. Disputar criação do primeiro destino, edição da mesma base, dupla aceitação, aceite × edição concorrente (nos dois ordenamentos) e publicação concorrente: apenas a transição válida vence, sem perda do histórico. Dois posts na mesma organização e idioma não publicam o mesmo slug. Após aceite, nova revisão da origem marca a tradução `outdated` sem bloquear sua publicação. |
+| A05 | Caminho válido: aceitar cria só rascunho; publicar antes da aprovação falha. Revisar, aprovar e publicar explicitamente atualiza apenas o idioma escolhido. Rejeitar não cria revisão. Blocos inválidos, limites excedidos (tamanho, uso e custo) e transições fora de ordem não produzem efeitos. Decisões por executor são negadas. A telemetria registra duração e uso sem conteúdo privado. |
+| A06 | Duas organizações usam o mesmo slug e identificadores locais sem colisão. Cruzar IDs nas leituras, comandos, reentregas e eventos não expõe nem altera dados alheios. Testar revogação também antes da conclusão e da consulta a um resultado deduplicado, e concorrente à gravação nos dois ordenamentos: revogação confirmada entre decisão e escrita nega sem efeito; escrita com a versão travada termina antes e a revogação espera. |
 | A07 | Executar a mesma matriz de permissões, entradas, limites, efeitos e erros nas duas entradas de aplicação (D01). Provar que o leitor documental continua sem comandos de escrita. |
 | A08 | Migração, CI, leitura integral do manual e consumo por tag em projeto limpo passam pelos critérios de entrega abaixo. |
 
-## Plano técnico e tarefas após aprovação
+## Plano técnico e tarefas
 
-- [ ] Registrar decisões por ID, contratos e matriz ação × ator × idioma × estado. Justificar cada dependência e fixar versões com pnpm. Preparar Vitest local ao Scriptum e PostgreSQL descartável; manter a suíte documental independente.
+- [x] Registrar decisões por ID, contratos e matriz ação × ator × idioma × estado. Justificar cada dependência e fixar versões com pnpm. Preparar Vitest local ao Scriptum e PostgreSQL descartável; manter a suíte documental independente.
 - [ ] Começar por A01: confirmar falha pela ausência do comportamento, não por configuração ou conexão. Implementar o menor caminho, confirmar verde e refatorar. Repetir vermelho → verde → refatoração por cenário A02–A07. Usar dublês apenas nas fronteiras externas, nunca para provar isolamento, unicidade ou transações.
 - [ ] Separar domínio e casos de uso das portas de identidade/política, persistência transacional, execução externa e telemetria. Implementar em TypeScript estrito. Limitar trabalho por execução; manter chamadas demoradas fora de HTTP e da transação. Medir latência, falhas e versão sem textos, prompts, segredos ou dados pessoais.
 - [ ] No adapter PostgreSQL, incluir organização nas chaves, referências compostas, índices únicos e consultas. Proteger a variante ainda inexistente pelo post. Confirmar a operação antes da execução externa. Em outra transação, bloquear a operação e gravar juntos conclusão, proposta e evento. Verificar pelo banco os efeitos duráveis, não só os retornos dos serviços.
 - [ ] **Migração:** partir de banco vazio (0.1.0 não possui tabelas). Versionar esquema inicial e histórico de aplicação; executar explicitamente, nunca no import. Verificar segunda execução sem duplicação, falha sem esquema parcial e recuperação em banco descartável. Documentar backup, restauração e reversão da aplicação sem apagar histórico.
-- [ ] **CI:** Node 26 LTS, pnpm do [manifesto](../package.json), lockfile congelado, tipos, build, Vitest e serviço PostgreSQL isolado por execução. Localmente, usar Docker com `--context rootless`, porta efêmera em loopback e banco exclusivo, com limpeza ao final. Não depender de uma instância na porta padrão.
+- [ ] **CI:** Node 26 LTS, pnpm do [manifesto](../package.json), lockfile congelado, tipos, build, Vitest e serviço PostgreSQL isolado por execução (16 e 18), em job separado do documental. Localmente, usar Docker com `--context rootless`, porta efêmera em loopback e banco exclusivo, com limpeza ao final. Não depender de uma instância na porta padrão.
 - [ ] **Manual:** atualizar em inglês [índice público](../docs/INDEX.md), contratos, configuração, exemplo ponta a ponta, erros, migração e compatibilidade. Preservar a [verificação documental](../.github/workflows/docs.yml) em job separado com leitor Morphic `v0.1.0` em checkout isolado, via stdio, sem banco. Verificar `docs_version` contra a versão do Scriptum, descoberta, busca, seções, IDs inválidos e igualdade integral de cada arquivo por ferramenta e recurso. Manter a skill funcional.
 - [ ] **Entrega:** Changeset com incremento SemVer aprovado e nota em inglês; conferir que o versionamento inclui o pacote privado. Verificar exports, tipos e migrações a partir de um projeto limpo instalado com pnpm por tag Git, sem workspace, checkout irmão ou dependência do leitor. Antes da release, ensaiar com tag candidata em repositório temporário na CI. Após publicação autorizada da tag imutável `vX.Y.Z`, repetir com a URL GitHub documentada, importar, compilar e executar o exemplo contra banco vazio. Sem publicação em registro.
 
 ## Compatibilidade e aprovação
 
-Preservar o [contrato documental](../docs/mcp.md) e as [regras de atualização](../docs/releases.md). A versão do leitor, a do pacote, a do agente e as revisões editoriais são independentes. Diferenciar no manual capacidades entregues e planejadas. Qualquer incompatibilidade requer migração explícita. A aprovação de D01–D06 e dos critérios acima precede a implementação; publicar uma versão é uma etapa posterior.
+Preservar o [contrato documental](../docs/mcp.md) e as [regras de atualização](../docs/releases.md). A versão do leitor, a do pacote, a do agente e as revisões editoriais são independentes. Diferenciar no manual capacidades entregues e planejadas. Qualquer incompatibilidade requer migração explícita. D01–D06 aprovadas em D-003; publicar uma versão é uma etapa posterior.

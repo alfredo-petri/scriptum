@@ -4,6 +4,8 @@
 
 **Decisão de 2026-12-20:** biblioteca independente, um repositório para os núcleos editorial e de agentes. Compartilhar operações entre UI, HTTP, worker e MCP; nunca duplicar a regra de publicação.
 
+**D-003 (2026-12-20):** [spec 002](../specs/002-editorial-core.md#decisões-aprovadas-d-003) aprovada com a primeira opção de D01–D06. Núcleo em TypeScript com portas (política, persistência transacional, esquema de blocos, telemetria) e adapter PostgreSQL/Drizzle em subcaminho próprio; migração SQL explícita; `0.2.0` via Changesets, consumo por tag Git. Tradução parte da revisão corrente da origem; nova base invalida proposta pendente; após aceite, mudança da origem apenas sinaliza `outdated`. Decisões humanas explícitas; revogação ordenada com a escrita pela versão de política travada na transação da gravação, falhando sem efeito.
+
 ## Fronteiras planejadas
 
 - Editorial: `Post` identifica o conteúdo; revisões por idioma incluem slug, resumo, blocos, SEO e estado. `Publication` aponta para a revisão aprovada. Autores, categorias, tags, comentários, moderação e anexos têm políticas próprias. [Contrato público](../docs/editorial.md).
