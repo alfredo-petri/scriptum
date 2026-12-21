@@ -52,7 +52,10 @@ import { ANY_LANGUAGE } from "./types.ts"
 import { defaultLimits, digest, id, schemas, validateDocument, zodIssues } from "./validation.ts"
 import { packageVersion } from "./version.ts"
 
-/** Named points where tests may pause or inject faults. Do not use in production. */
+/**
+ * Named points where tests may pause or inject faults. Do not use in production.
+ * @deprecated Since 0.3.0; wrap the `Store` port instead. Removed in a later minor release.
+ */
 export type Checkpoint = "authorized" | "policy.locked" | "operation.before-insert" | "proposal.inserted"
 
 export interface ScriptumOptions {
@@ -74,6 +77,7 @@ export interface ScriptumOptions {
   languages: string[]
   telemetry?: TelemetryPort
   limits?: Partial<Limits>
+  /** @deprecated Since 0.3.0; wrap the `Store` port to pause or inject faults in tests. */
   checkpoint?: (name: Checkpoint) => void | Promise<void>
 }
 

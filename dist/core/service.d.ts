@@ -1,7 +1,10 @@
 import { type BlocksDefinition } from "./blocks.ts";
 import type { Store } from "./store.ts";
 import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, Limits, OperationView, PolicyPort, ProposalView, ListEventsInput, ListPublishedInput, EventPage, CompareInput, MediaStoragePort, MediaUsage, RestoreInput, RevisionComparison, VariantSummary, MediaView, PublishedLookup, PublishedPage, PublishedView, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
-/** Named points where tests may pause or inject faults. Do not use in production. */
+/**
+ * Named points where tests may pause or inject faults. Do not use in production.
+ * @deprecated Since 0.3.0; wrap the `Store` port instead. Removed in a later minor release.
+ */
 export type Checkpoint = "authorized" | "policy.locked" | "operation.before-insert" | "proposal.inserted";
 export interface ScriptumOptions {
     store: Store;
@@ -22,6 +25,7 @@ export interface ScriptumOptions {
     languages: string[];
     telemetry?: TelemetryPort;
     limits?: Partial<Limits>;
+    /** @deprecated Since 0.3.0; wrap the `Store` port to pause or inject faults in tests. */
     checkpoint?: (name: Checkpoint) => void | Promise<void>;
 }
 export interface Scriptum {

@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { createScriptum } from "../../src/index.ts"
-import type { Checkpoint, Content, Context, Scriptum, TelemetryEvent } from "../../src/index.ts"
+import type { Content, Context, Scriptum, TelemetryEvent } from "../../src/index.ts"
 import { createPostgresStore, migrate } from "../../src/postgres/index.ts"
 import { createTestDatabase, type TestDatabase } from "./database.ts"
+import { pausingStore, type Pause } from "./pausing-store.ts"
 import { allEditorial, HostPolicy } from "./policy.ts"
 
 export const blocks = z.object({
@@ -47,7 +48,7 @@ export interface World {
   policy: HostPolicy
   /** Independent service instances, each with its own connection pool. */
   instances: Scriptum[]
-  hooks: Partial<Record<Checkpoint, (instance: number) => void | Promise<void>>>
+  hooks: Partial<Record<Pause, (instance: number) => void | Promise<void>>>
   telemetry: TelemetryEvent[]
   close(): Promise<void>
 }
@@ -69,12 +70,11 @@ export async function createWorld(instanceCount = 2, extra: WorldOptions = {}): 
   const policy = new HostPolicy(organizationId => instances[0]!.advancePolicyVersion(organizationId))
   for (let index = 0; index < instanceCount; index++) {
     instances.push(createScriptum({
-      store: createPostgresStore({ pool: db.pool() }),
+      store: pausingStore(createPostgresStore({ pool: db.pool() }), name => hooks[name]?.(index)),
       policy,
       blocks,
       languages: ["en", "pt-BR", "es"],
       telemetry: { record: event => { telemetry.push(event) } },
-      checkpoint: name => hooks[name]?.(index),
       ...extra,
     }))
   }
