@@ -1,6 +1,6 @@
 # 005 — Contribuidores, comentários e moderação (S4)
 
-**Situação: proposta, aguardando aprovação.** Nenhum código de produção nesta entrega. Base: `main` em `2a310f791d884753bea7a11652ee6659cc7b78df` (tag [v0.4.1](../CHANGELOG.md), [spec 003](003-editorial-content.md) entregue, com o adendo P20). Aplicam-se a [constituição](../constitution.md), a [arquitetura](../aicontext/arquitetura.md), o [fluxo de desenvolvimento](../aicontext/desenvolvimento.md) e as decisões aprovadas das specs [002](002-editorial-core.md#decisões-aprovadas-d-003) e [003](003-editorial-content.md#decisões-aprovadas). As dúvidas Q01–Q24 estão em [questões abertas](#questões-abertas); o texto abaixo segue a recomendação de cada uma e indica a Q quando depende dela.
+**Situação: proposta, aguardando aprovação.** Nenhum código de produção nesta entrega. Base: `main` em `092dfcb46a71a7d0decef0d31250d932363c47f5` (tag [v0.4.2](../CHANGELOG.md), com o leitor documental Morpheus, [spec 003](003-editorial-content.md) entregue, com o adendo P20). Aplicam-se a [constituição](../constitution.md), a [arquitetura](../aicontext/arquitetura.md), o [fluxo de desenvolvimento](../aicontext/desenvolvimento.md) e as decisões aprovadas das specs [002](002-editorial-core.md#decisões-aprovadas-d-003) e [003](003-editorial-content.md#decisões-aprovadas). As dúvidas Q01–Q24 estão em [questões abertas](#questões-abertas); o texto abaixo segue a recomendação de cada uma e indica a Q quando depende dela.
 
 ## Dependências e sequência
 
