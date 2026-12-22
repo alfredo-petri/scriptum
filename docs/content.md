@@ -1,6 +1,6 @@
 # Content: documents, blocks, media and SEO
 
-How Scriptum stores the body of a revision in v0.4.1: Tiptap JSON validated by blocks you register, media referenced by key, and search metadata per language. Commands are in the [reference](reference.md#commands).
+How Scriptum stores the body of a revision in v0.4.2: Tiptap JSON validated by blocks you register, media referenced by key, and search metadata per language. Commands are in the [reference](reference.md#commands).
 
 ## Document format
 

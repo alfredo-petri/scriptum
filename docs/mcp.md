@@ -2,22 +2,22 @@
 
 ## Setup
 
-Use Git, Node 26 LTS and pnpm 11.8.0. Put the two tagged checkouts side by side. Only the documentation tool uses Morphic; no design service, AI subscription or database is required. The library itself does not need this server.
+Use Git, Node 26 LTS and pnpm 11.8.0. Put the two tagged checkouts side by side. Only the documentation tool uses Morpheus; no design service, AI subscription or database is required. The library itself does not need this server.
 
 ```sh
-git clone --branch v0.1.0 https://github.com/alfredo-petri/morphic.git
-git clone --branch v0.4.1 https://github.com/alfredo-petri/scriptum.git
-pnpm --dir morphic install --frozen-lockfile
+git clone --branch v0.6.0 https://github.com/alfredo-petri/morpheus.git
+git clone --branch v0.4.2 https://github.com/alfredo-petri/scriptum.git
+pnpm --dir morpheus install --frozen-lockfile
 pnpm --dir scriptum install --frozen-lockfile
 pnpm --dir scriptum test:docs
 ```
 
-`test:docs` checks that every guide is served in full and that the server offers no write tool. Set `MORPHIC_DIR` if the reader is not in `../morphic`. Start `pnpm --silent docs:mcp` from Scriptum or configure a stdio client with absolute paths:
+`test:docs` checks that every guide is served in full and that the server offers no write tool. Set `MORPHEUS_DIR` if the reader is not in `../morpheus`; the former variable and sibling directory names are not read. Start `pnpm --silent docs:mcp` from Scriptum or configure a stdio client with absolute paths:
 
 ```json
 {
   "command": "node",
-  "args": ["/work/morphic/tools/docs-mcp/server.ts", "/work/scriptum"]
+  "args": ["/work/morpheus/tools/docs-mcp/server.ts", "/work/scriptum"]
 }
 ```
 
@@ -29,6 +29,6 @@ Use the `scriptum-docs` skill over MCP Skills or load `.agents/skills/scriptum-d
 
 ## Troubleshooting
 
-If startup fails, check the sibling directory names, selected tags and frozen installation. A stdio server waits for requests. If you see Morphic guides, set the second argument to the Scriptum root. Restart after changing guides.
+If startup fails, check the sibling directory names, selected tags and frozen installation. A stdio server waits for requests. If you see Morpheus guides, set the second argument to the Scriptum root. Restart after changing guides.
 
 The authoring tools include `create_term`, `localize_term`, `move_term`, `archive_term`, `list_terms`, `schedule_publication`, `cancel_schedule`, `acknowledge_source` and `unpublish`. Require human confirmation for withdrawal. `move_term`, and `create_term` with `parentId`, require a human with `taxonomy.manage` in `*`; they reject cycles, archived parents and levels beyond three. After `unpublish`, republishing needs a new draft, review and approval. A successful move emits `term.moved`. Keep `runDuePublications` in the trusted host scheduler.
