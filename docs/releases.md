@@ -2,7 +2,7 @@
 
 ## 0.4.2
 
-Patch with no API changes, database migration or writer shutdown. The library API, migrations and runtime behavior are unchanged; `0.5.0` remains reserved for the S3a rotation work tracked in issue #6.
+Patch with no API changes, database migration or writer shutdown. The library API, migrations and runtime behavior are unchanged; `0.5.0` remains reserved for its first milestone, the rotation work tracked in issue #6.
 
 **Who must act.** Only users of the documentation MCP server or the local documentation contract (`pnpm test:docs`) need to update the reader. Library consumers need no change.
 
@@ -11,7 +11,28 @@ Patch with no API changes, database migration or writer shutdown. The library AP
 - `MORPHIC_DIR` became `MORPHEUS_DIR`; the former variable is not read. Use `MORPHEUS_DIR` only for a reader checkout outside `../morpheus`.
 - The sibling checkout `../morphic` became `../morpheus`; the former directory is not discovered.
 
-A checkout still at v0.1.0 cannot be upgraded by renaming the directory alone. Clone v0.6.0 into `../morpheus` (`git clone --branch v0.6.0 https://github.com/alfredo-petri/morpheus.git ../morpheus`), or update the remote, fetch the `v0.6.0` tag, check it out and rename the directory to `morpheus`; then run `pnpm --dir morpheus install --frozen-lockfile`. Set `MORPHEUS_DIR` instead only when the checkout lives somewhere other than `../morpheus`. See [MCP setup](mcp.md#setup).
+A checkout still at v0.1.0 cannot be upgraded by renaming the directory alone. Run the matching block from the Scriptum checkout root; both routes finish with Morpheus v0.6.0 installed at `../morpheus`. Use `MORPHEUS_DIR` instead only when the reader checkout lives somewhere else.
+
+Fresh checkout:
+
+```sh
+git clone --branch v0.6.0 https://github.com/alfredo-petri/morpheus.git ../morpheus
+pnpm --dir ../morpheus install --frozen-lockfile
+pnpm test:docs
+```
+
+Existing v0.1.0 checkout:
+
+```sh
+git -C ../morphic remote set-url origin https://github.com/alfredo-petri/morpheus.git
+git -C ../morphic fetch origin tag v0.6.0
+git -C ../morphic checkout v0.6.0
+mv ../morphic ../morpheus
+pnpm --dir ../morpheus install --frozen-lockfile
+pnpm test:docs
+```
+
+See [MCP setup](mcp.md#setup).
 
 ## 0.4.1
 
