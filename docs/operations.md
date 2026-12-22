@@ -21,7 +21,7 @@ Run it as a deploy step, then start the application. v0.2.0 starts from an empty
 
 ### Upgrading to 0.4.2
 
-No migration, schema change or writer shutdown. Deploy as a normal patch. If you use the local documentation contract, update the sibling reader checkout to Morpheus v0.6.0 under `morpheus` or set `MORPHEUS_DIR` to it; production code and data do not change. See [MCP setup](mcp.md#setup).
+No migration, schema change or writer shutdown. Deploy as a normal patch. Only users of the documentation MCP server or the local documentation contract (`pnpm test:docs`) need to update the reader; library consumers need no change. The reader is now Morpheus v0.6.0, its environment variable and sibling directory were renamed without aliases, and an existing v0.1.0 checkout requires a v0.6.0 checkout plus a frozen install. Follow the full [0.4.2 migration steps](releases.md#042) for the exact mapping and commands.
 
 ### Upgrading to 0.4.1
 

@@ -4,7 +4,7 @@
 
 ### Patch Changes
 
-- fc386ba: Use the Morpheus v0.6.0 documentation reader for the read-only MCP setup and documentation contract. The reader repository, checkout directory and `MORPHEUS_DIR` environment variable use the Morpheus name without aliases; Scriptum no longer reads or discovers the former variable or sibling directory name. Rename the checkout to `morpheus` or set `MORPHEUS_DIR` to `../morpheus`. The library API, migrations and runtime behavior are unchanged. The documentation job runs the larger reader suite in a shallow checkout. `0.5.0` remains reserved for the S3a rotation work tracked in issue #6.
+- fc386ba: Use the Morpheus v0.6.0 documentation reader for the read-only MCP setup and documentation contract. Only users of the documentation MCP server or the local documentation contract (`pnpm test:docs`) need to act; library consumers need no change. The reader repository, environment variable and sibling checkout directory were renamed without aliases, and an existing v0.1.0 checkout requires a v0.6.0 clone (or a fetch and checkout of that tag) plus a frozen install. See the [0.4.2 migration steps](docs/releases.md#042) for the explicit mapping and commands. The library API, migrations and runtime behavior are unchanged. The documentation job runs the larger reader suite in a shallow checkout. `0.5.0` remains reserved for the S3a rotation work tracked in issue #6.
 
 ## 0.4.1 — 2026-12-21
 

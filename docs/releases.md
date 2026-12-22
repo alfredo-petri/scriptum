@@ -2,7 +2,16 @@
 
 ## 0.4.2
 
-Patch with no API changes, database migration or writer shutdown. The read-only documentation setup now uses Morpheus v0.6.0 (`alfredo-petri/morpheus`, package `@alfredo-petri/morpheus`, checkout `morpheus`) with no aliases. Rename an existing sibling reader checkout to `morpheus`, or set `MORPHEUS_DIR` to `../morpheus`; the former environment variable and directory names are neither read nor discovered. The library contract, migrations and runtime behavior are unchanged; `0.5.0` remains reserved for the S3a rotation work in issue #6. See [MCP setup](mcp.md#setup).
+Patch with no API changes, database migration or writer shutdown. The library API, migrations and runtime behavior are unchanged; `0.5.0` remains reserved for the S3a rotation work tracked in issue #6.
+
+**Who must act.** Only users of the documentation MCP server or the local documentation contract (`pnpm test:docs`) need to update the reader. Library consumers need no change.
+
+**Reader and migration.** The read-only documentation setup now uses Morpheus v0.6.0 (`alfredo-petri/morpheus`, package `@alfredo-petri/morpheus`; when serving its own manual, server `morpheus-docs` and `morpheus://` URIs). The former names have no aliases:
+
+- `MORPHIC_DIR` became `MORPHEUS_DIR`; the former variable is not read. Use `MORPHEUS_DIR` only for a reader checkout outside `../morpheus`.
+- The sibling checkout `../morphic` became `../morpheus`; the former directory is not discovered.
+
+A checkout still at v0.1.0 cannot be upgraded by renaming the directory alone. Clone v0.6.0 into `../morpheus` (`git clone --branch v0.6.0 https://github.com/alfredo-petri/morpheus.git ../morpheus`), or update the remote, fetch the `v0.6.0` tag, check it out and rename the directory to `morpheus`; then run `pnpm --dir morpheus install --frozen-lockfile`. Set `MORPHEUS_DIR` instead only when the checkout lives somewhere other than `../morpheus`. See [MCP setup](mcp.md#setup).
 
 ## 0.4.1
 
