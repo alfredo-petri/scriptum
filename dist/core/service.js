@@ -1338,10 +1338,16 @@ export function createScriptum(options) {
                     return tx.listEvents(data.organizationId, after.position, data.limit);
                 });
                 const last = rows.at(-1);
+                const proposalEvents = new Set(["proposal.created", "proposal.staled", "proposal.accepted", "proposal.rejected"]);
                 return {
                     ok: true,
                     value: {
-                        events: rows.map(row => ({ type: row.type, postId: row.postId, data: row.data, createdAt: row.createdAt })),
+                        events: rows.map(row => {
+                            const data = proposalEvents.has(row.type)
+                                ? { ...row.data, ...(typeof row.data.kind === "string" ? {} : { kind: "translation" }), ...(row.data.runId === undefined ? { runId: null } : {}) }
+                                : row.data;
+                            return { type: row.type, postId: row.postId, data, createdAt: row.createdAt };
+                        }),
                         cursor: encodeCursor({
                             v: 2, k: "events", o: tenant(data.organizationId),
                             p: last?.position ?? after.position, e: last?.id ?? after.id,
