@@ -2503,7 +2503,7 @@ export declare const schedules: import("drizzle-orm/pg-core").PgTableWithColumns
             tableName: "scriptum_schedules";
             dataType: "string";
             columnType: "PgText";
-            data: "executed" | "failed" | "scheduled" | "cancelled";
+            data: "scheduled" | "executed" | "cancelled" | "failed";
             driverParam: string;
             notNull: true;
             hasDefault: false;
@@ -2681,7 +2681,7 @@ export declare const tables: {
                 tableName: "scriptum_schedules";
                 dataType: "string";
                 columnType: "PgText";
-                data: "executed" | "failed" | "scheduled" | "cancelled";
+                data: "scheduled" | "executed" | "cancelled" | "failed";
                 driverParam: string;
                 notNull: true;
                 hasDefault: false;

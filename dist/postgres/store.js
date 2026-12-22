@@ -188,6 +188,15 @@ function transactionPrimitives(tx) {
             return tx.select().from(schedules).where(and(eq(schedules.state, "scheduled"), lte(schedules.publishAt, now)))
                 .orderBy(asc(schedules.publishAt), asc(schedules.id)).limit(limit);
         },
+        async listDuePage(cutoff, after, limit) {
+            const dueKey = sql `to_char(${schedules.publishAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+            const rows = await tx.select({ row: schedules, key: dueKey }).from(schedules).where(and(eq(schedules.state, "scheduled"), lte(schedules.publishAt, sql `${cutoff}::timestamptz`), after ? sql `(${schedules.publishAt}, ${schedules.id}, ${schedules.organizationId}) > (${after.publishAt}::timestamptz, ${after.id}::uuid, ${after.organizationId})` : undefined)).orderBy(asc(schedules.publishAt), asc(schedules.id), asc(schedules.organizationId)).limit(limit + 1);
+            const page = rows.slice(0, limit);
+            return {
+                rows: page.map(({ row, key }) => ({ ...row, dueKey: key })),
+                hasMore: rows.length > limit,
+            };
+        },
         async getSchedule(org, id, lock) {
             const query = tx.select().from(schedules).where(and(eq(schedules.organizationId, org), eq(schedules.id, id)));
             const [row] = await (lock === "read" ? query : query.for("update", lock === "skip" ? { skipLocked: true } : {}));

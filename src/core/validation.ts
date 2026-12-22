@@ -105,6 +105,10 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     schedule: z.object({ postId: id, language, revisionId: id, expectedPublishedRevisionId: id.nullable(), publishAt: z.iso.datetime({ offset: true }) }).strict(),
     cancel: z.object({ scheduleId: id }).strict(),
     due: z.object({ limit: z.number().int().positive().max(limits.pageSize) }).strict(),
+    dueDetailed: z.object({
+      limit: z.number().int().positive().max(limits.pageSize),
+      rotation: z.object({ cursor: z.string().min(1).max(4096).nullable() }).strict(),
+    }).strict(),
     publish: z.object({ postId: id, language, revisionId: id, expectedPublishedRevisionId: id.nullable() }).strict(),
     translation: z.object({
       postId: id,

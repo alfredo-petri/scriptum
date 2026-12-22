@@ -84,6 +84,52 @@ export type BlockSchemaResult = {
         }> | undefined;
     }>;
 };
+export interface ScheduleRecord extends PublishInput {
+    id: string;
+    organizationId: string;
+    actorId: string;
+    publishAt: Date;
+    state: "scheduled" | "executed" | "cancelled" | "failed";
+}
+export type DueItemResult = DueOutcome | "internal_error";
+export interface DueItemReport {
+    result: DueItemResult;
+    durationMs: number;
+    policyAttempts: number;
+    failureCode?: "access_denied" | "conflict";
+}
+/** Canonical UTC instant with six fractional digits: YYYY-MM-DDTHH:MM:SS.ffffffZ. */
+export type DueUtcInstant = string;
+export interface DueCursorPosition {
+    publishAt: DueUtcInstant;
+    id: string;
+    organizationId: string;
+}
+export interface DuePageRow extends ScheduleRecord {
+    dueKey: DueUtcInstant;
+}
+export interface DuePage {
+    rows: DuePageRow[];
+    hasMore: boolean;
+}
+export interface DueDetailedInput {
+    limit: number;
+    rotation: {
+        cursor: string | null;
+    };
+}
+export interface DueDetailedReport extends DueReport {
+    internal_error: number;
+    examined: number;
+    items: DueItemReport[];
+    rotation: {
+        cursor: string | null;
+        cycleComplete: boolean;
+    };
+}
+export interface DueRunner {
+    runDuePublicationsDetailed(input: DueDetailedInput): Promise<Result<DueDetailedReport>>;
+}
 export interface TelemetryEvent {
     command: string;
     /**
@@ -101,6 +147,14 @@ export interface TelemetryEvent {
     policyAttempts: number;
     packageVersion: string;
     usage?: TranslationUsage;
+    due?: {
+        result: DueItemResult;
+        failureCode?: "access_denied" | "conflict";
+    };
+    agent?: {
+        provider: string;
+        modelId: string;
+    };
 }
 export interface TelemetryPort {
     /** Keep it fast; a thrown error or a rejected promise is ignored and never changes the command result. */

@@ -43,7 +43,7 @@ import type {
   TermAssignment,
   TermKind,
   TermView,
-  ClockPort, DueReport, DueOutcome, ScheduleInput,
+  ClockPort, DueReport, DueOutcome, DueItemReport, DueItemResult, DueCursorPosition, DuePage, DueDetailedReport, DueRunner, DueUtcInstant, ScheduleInput,
   UnpublishInput,
   PublishInput,
   RegenerationRequest,
@@ -231,7 +231,44 @@ function decodeListingCursor(organizationId: string, language: string, filter: s
 }
 const MOVED = Symbol("moved")
 
-export function createScriptum(options: ScriptumOptions): Scriptum {
+const DUE_UTC = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{6})Z$/
+const pad = (value: number, width: number) => String(value).padStart(width, "0")
+function isRealUtcInstant(value: string): value is DueUtcInstant {
+  const match = DUE_UTC.exec(value)
+  if (!match) return false
+  const [year, month, day, hour, minute, second, fraction] = match.slice(1).map(Number) as [number, number, number, number, number, number, number]
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return false
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!
+  if (day < 1 || day > days) return false
+  const roundTrip = `${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}T${pad(hour, 2)}:${pad(minute, 2)}:${pad(second, 2)}.${pad(fraction, 6)}Z`
+  return roundTrip === value
+}
+function dueInstantOf(date: Date): DueUtcInstant {
+  const iso = date.toISOString()
+  // JS Date has millisecond precision; complete the remaining three microsecond digits with zeros.
+  return `${iso.slice(0, 23)}000Z`
+}
+type DueCursorBody = { v: 1; k: "due"; cutoff: DueUtcInstant; publishAt: DueUtcInstant; id: string; organizationId: string }
+const encodeDueCursor = (body: DueCursorBody) => `c1.${Buffer.from(JSON.stringify(body)).toString("base64url")}`
+function decodeDueCursor(cursor: string): { cutoff: DueUtcInstant; after: DueCursorPosition } {
+  const invalid = () => fail("invalid_input", "Unknown or malformed due cursor", [{ path: "rotation.cursor", message: "Pass back a cursor returned by Scriptum" }])
+  if (!cursor.startsWith("c1.")) return invalid()
+  let body: Record<string, unknown>
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(cursor.slice(3), "base64url").toString("utf8"))
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return invalid()
+    body = parsed as Record<string, unknown>
+  } catch { return invalid() }
+  const { v, k, cutoff, publishAt, id: rowId, organizationId } = body
+  if (v !== 1 || k !== "due" || typeof cutoff !== "string" || !isRealUtcInstant(cutoff)
+    || typeof publishAt !== "string" || !isRealUtcInstant(publishAt) || publishAt > cutoff
+    || typeof rowId !== "string" || !id.safeParse(rowId).success
+    || typeof organizationId !== "string" || organizationId.length < 1 || organizationId.length > 200) return invalid()
+  return { cutoff, after: { publishAt, id: rowId, organizationId } }
+}
+
+export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner {
   const { store, policy, blocks, telemetry } = options
   const registry = options.content
   if (!registry && !blocks) throw new Error("createScriptum needs a block registry (`content`) or a `blocks` schema")
@@ -924,16 +961,21 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
           const itemStarted = performance.now()
           let attempts = 0
           let outcome: DueOutcome = "unavailable"
+          let dueResult: DueItemResult = "unavailable"
+          let failureCode: "access_denied" | "conflict" | undefined
           let telemetryOutcome: TelemetryEvent["outcome"] = "unavailable"
           try {
             const run = await runSchedule(row, () => { attempts += 1 })
             outcome = run.outcome
+            dueResult = run.outcome
+            if (run.outcome === "failed") failureCode = run.failureCode
             telemetryOutcome = run.outcome === "failed"
               ? run.failureCode
               : run.outcome === "executed" || run.outcome === "skipped" ? "ok" : "unavailable"
           } catch (error) {
             // Unexpected defects stay contained per item and are counted in the legacy unavailable bucket.
             telemetryOutcome = isTransientError(error) ? "unavailable" : "internal_error"
+            dueResult = isTransientError(error) ? "unavailable" : "internal_error"
           }
           report[outcome] += 1
           emitTelemetry({
@@ -942,6 +984,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
             durationMs: Math.round(performance.now() - itemStarted),
             policyAttempts: attempts,
             packageVersion,
+            due: { result: dueResult, ...(failureCode ? { failureCode } : {}) },
           })
         }
         finishInvocation("ok")
@@ -1459,6 +1502,146 @@ export function createScriptum(options: ScriptumOptions): Scriptum {
       } catch (error) {
         if (error instanceof Failure) return { ok: false, error: error.error }
         if (isTransient(error)) return { ok: false, error: new Failure("unavailable", "Persistence is temporarily unavailable; retry").error }
+        throw error
+      }
+    },
+
+    runDuePublicationsDetailed: async raw => {
+      const started = performance.now()
+      const finishInvocation = (outcome: TelemetryEvent["outcome"]) => {
+        emitTelemetry({
+          command: "runDuePublicationsDetailed",
+          outcome,
+          durationMs: Math.round(performance.now() - started),
+          policyAttempts: 0,
+          packageVersion,
+        })
+      }
+      try {
+        let data: z.output<typeof input.dueDetailed>
+        try {
+          data = parse(input.dueDetailed, raw)
+        } catch (error) {
+          if (error instanceof Failure) {
+            finishInvocation(error.error.code)
+            return { ok: false, error: error.error }
+          }
+          throw error
+        }
+        let cutoff: DueUtcInstant
+        let after: DueCursorPosition | null
+        try {
+          if (data.rotation.cursor === null) {
+            cutoff = dueInstantOf(now())
+            after = null
+          } else {
+            const decoded = decodeDueCursor(data.rotation.cursor)
+            cutoff = decoded.cutoff
+            after = decoded.after
+          }
+        } catch (error) {
+          if (error instanceof Failure) {
+            finishInvocation(error.error.code)
+            return { ok: false, error: error.error }
+          }
+          throw error
+        }
+        let page: DuePage
+        try {
+          page = await read(async tx => {
+            if (!tx.listDuePage) return fail("invalid_input", "This store does not support due publications rotation")
+            return tx.listDuePage!(cutoff, after, data.limit)
+          })
+        } catch (error) {
+          if (error instanceof Failure && error.error.code === "unavailable") {
+            finishInvocation("unavailable")
+            return { ok: false, error: error.error }
+          }
+          if (error instanceof Failure && error.error.code === "invalid_input") {
+            finishInvocation("invalid_input")
+            return { ok: false, error: error.error }
+          }
+          if (isTransient(error)) {
+            finishInvocation("unavailable")
+            return { ok: false, error: new Failure("unavailable", "Cannot list due schedules").error }
+          }
+          finishInvocation("internal_error")
+          throw error
+        }
+        // Validate the adapter page/key contract before any item effect or cursor emission.
+        let previous: DueCursorPosition | null = after
+        const contractError = (message: string) => new Error(`Due page contract violation: ${message}`)
+        if (!page || !Array.isArray(page.rows) || typeof page.hasMore !== "boolean") throw contractError("invalid page shape")
+        if (page.rows.length > data.limit) throw contractError("page exceeds limit")
+        if (page.hasMore && page.rows.length !== data.limit) throw contractError("hasMore requires exactly limit rows")
+        for (const row of page.rows) {
+          if (!row || typeof row !== "object" || !isRealUtcInstant(row.dueKey) || row.dueKey > cutoff) throw contractError("invalid dueKey")
+          if (typeof row.organizationId !== "string" || row.organizationId.length < 1 || row.organizationId.length > 200) throw contractError("invalid organizationId")
+          if (typeof row.id !== "string" || !id.safeParse(row.id).success) throw contractError("invalid id")
+          if (previous && (row.dueKey < previous.publishAt
+            || (row.dueKey === previous.publishAt && (row.id < previous.id
+              || (row.id === previous.id && row.organizationId <= previous.organizationId))))) throw contractError("rows out of order")
+          previous = { publishAt: row.dueKey, id: row.id, organizationId: row.organizationId }
+        }
+        const report: DueDetailedReport = {
+          executed: 0, failed: 0, skipped: 0, unavailable: 0, internal_error: 0,
+          examined: 0, items: [], rotation: { cursor: null, cycleComplete: true },
+        }
+        for (const row of page.rows) {
+          const itemStarted = performance.now()
+          let attempts = 0
+          let result: DueItemResult = "unavailable"
+          let failureCode: "access_denied" | "conflict" | undefined
+          try {
+            const run = await runSchedule(row, () => { attempts += 1 })
+            result = run.outcome
+            if (run.outcome === "failed") failureCode = run.failureCode
+          } catch (error) {
+            result = isTransientError(error) ? "unavailable" : "internal_error"
+          }
+          const reportItem: DueItemReport = {
+            result,
+            durationMs: Math.round(performance.now() - itemStarted),
+            policyAttempts: attempts,
+            ...(failureCode ? { failureCode } : {}),
+          }
+          if (result === "internal_error") report.internal_error += 1
+          else report[result] += 1
+          report.items.push(reportItem)
+          emitTelemetry({
+            command: "runDuePublications.item",
+            outcome: result === "executed" || result === "skipped" ? "ok" : result === "internal_error" ? "internal_error" : result === "failed" ? failureCode! : "unavailable",
+            durationMs: reportItem.durationMs,
+            policyAttempts: attempts,
+            packageVersion,
+            due: { result, ...(failureCode ? { failureCode } : {}) },
+          })
+        }
+        report.examined = report.items.length
+        if (page.hasMore) {
+          const last = previous!
+          report.rotation = {
+            cursor: encodeDueCursor({ v: 1, k: "due", cutoff, publishAt: last.publishAt, id: last.id, organizationId: last.organizationId }),
+            cycleComplete: false,
+          }
+        } else {
+          report.rotation = { cursor: null, cycleComplete: true }
+        }
+        finishInvocation("ok")
+        return { ok: true, value: report }
+      } catch (error) {
+        // Contract violations and unexpected listing failures are recorded as internal_error and rethrown.
+        if (error instanceof Failure) {
+          if (error.error.code === "invalid_input" || error.error.code === "unavailable") {
+            finishInvocation(error.error.code)
+            return { ok: false, error: error.error }
+          }
+        }
+        if (isTransient(error)) {
+          finishInvocation("unavailable")
+          return { ok: false, error: new Failure("unavailable", "Cannot list due schedules").error }
+        }
+        finishInvocation("internal_error")
         throw error
       }
     },

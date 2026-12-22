@@ -92,9 +92,14 @@ it("P20: legacy call keeps the four counters and emits item and invocation telem
   expect(invocations[0]).toMatchObject({ command: "runDuePublications", outcome: "ok", policyAttempts: 0, packageVersion: version })
   expect(items.map(event => event.outcome)).toEqual(["ok", "ok"])
   for (const event of world.telemetry) {
-    expect(Object.keys(event).sort()).toEqual(["command", "durationMs", "outcome", "packageVersion", "policyAttempts"])
+    const isItem = event.command === "runDuePublications.item"
+    expect(Object.keys(event).sort()).toEqual([...["command", "durationMs", "outcome", "packageVersion", "policyAttempts"], ...(isItem ? ["due"] : [])].sort())
     expect(event.durationMs).toBeGreaterThanOrEqual(0)
     expect(event.packageVersion).toBe(version)
+    if (isItem) {
+      expect(Object.keys(event.due!).sort()).toEqual(["result"])
+      expect(event.due!.result).toBe(event.outcome === "ok" ? "executed" : "unavailable")
+    }
   }
   for (const event of items) {
     expect(event.policyAttempts).toBeGreaterThanOrEqual(1)
@@ -118,6 +123,8 @@ it("P20: unexpected item error is contained, counted as unavailable and observed
   const items = itemEvents(world.telemetry)
   expect(items.map(event => event.outcome)).toEqual(["internal_error", "ok"])
   expect(items[0]).toMatchObject({ command: "runDuePublications.item", outcome: "internal_error", policyAttempts: 1 })
+  expect(items[0]!.due).toEqual({ result: "internal_error" })
+  expect(items[1]!.due).toEqual({ result: "executed" })
   expect(invocationEvents(world.telemetry)).toEqual([expect.objectContaining({ outcome: "ok" })])
 })
 
@@ -183,6 +190,8 @@ it("P20: failed access_denied item telemetry keeps the terminal code distinct fr
   expect(await a.states()).toEqual([{ state: "failed", failure_code: "access_denied" }])
   const item = itemEvents(world.telemetry)[0]
   expect(item).toMatchObject({ command: "runDuePublications.item", outcome: "access_denied", policyAttempts: 1 })
+  expect(Object.keys(item!.due!).sort()).toEqual(["failureCode", "result"])
+  expect(item!.due).toEqual({ result: "failed", failureCode: "access_denied" })
   expect(invocationEvents(world.telemetry)).toEqual([expect.objectContaining({ outcome: "ok" })])
 })
 
@@ -198,6 +207,8 @@ it("P20: failed conflict item telemetry keeps the terminal code distinct from in
   expect(await a.states()).toEqual([{ state: "failed", failure_code: "conflict" }])
   const item = itemEvents(world.telemetry)[0]
   expect(item).toMatchObject({ command: "runDuePublications.item", outcome: "conflict", policyAttempts: 1 })
+  expect(Object.keys(item!.due!).sort()).toEqual(["failureCode", "result"])
+  expect(item!.due).toEqual({ result: "failed", failureCode: "conflict" })
   expect(invocationEvents(world.telemetry)).toEqual([expect.objectContaining({ outcome: "ok" })])
 })
 

@@ -109,6 +109,12 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
     due: z.ZodObject<{
         limit: z.ZodNumber;
     }, z.core.$strict>;
+    dueDetailed: z.ZodObject<{
+        limit: z.ZodNumber;
+        rotation: z.ZodObject<{
+            cursor: z.ZodNullable<z.ZodString>;
+        }, z.core.$strict>;
+    }, z.core.$strict>;
     publish: z.ZodObject<{
         postId: z.ZodUUID;
         language: z.ZodString;
