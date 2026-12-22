@@ -14,18 +14,18 @@ jobs:
           path: scriptum
       - uses: actions/checkout@v5
         with:
-          repository: alfredo-petri/morphic
-          ref: v0.1.0
-          path: morphic
+          repository: alfredo-petri/morpheus
+          ref: v0.6.0
+          path: morpheus
       - uses: actions/setup-node@v5
         with:
           node-version: 26
           package-manager-cache: false
       - uses: pnpm/action-setup@v6.1.1
         with:
-          package_json_file: morphic/package.json
-      - run: pnpm --dir morphic install --frozen-lockfile
+          package_json_file: morpheus/package.json
+      - run: pnpm --dir morpheus install --frozen-lockfile
       - run: pnpm --dir scriptum install --frozen-lockfile
       - run: pnpm --dir scriptum test:docs
         env:
-          MORPHIC_DIR: ${{ github.workspace }}/morphic
+          MORPHEUS_DIR: ${{ github.workspace }}/morpheus

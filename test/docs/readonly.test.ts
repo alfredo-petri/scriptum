@@ -5,8 +5,8 @@ import { resolve } from "node:path"
 import { afterAll, beforeAll, expect, it } from "vitest"
 
 const root = resolve(import.meta.dirname, "..", "..")
-const morphic = resolve(process.env.MORPHIC_DIR ?? resolve(root, "..", "morphic"))
-const server = spawn(process.execPath, [resolve(morphic, "tools/docs-mcp/server.ts"), root], { stdio: ["pipe", "pipe", "inherit"] })
+const morpheus = resolve(process.env.MORPHEUS_DIR ?? resolve(root, "..", "morpheus"))
+const server = spawn(process.execPath, [resolve(morpheus, "tools/docs-mcp/server.ts"), root], { stdio: ["pipe", "pipe", "inherit"] })
 const pending = new Map<number, (message: { result?: unknown; error?: unknown }) => void>()
 let next = 0
 
