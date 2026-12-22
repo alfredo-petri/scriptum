@@ -1,5 +1,9 @@
 # Compatibility
 
+## 0.4.2
+
+Patch with no API changes, database migration or writer shutdown. The read-only documentation setup now uses Morpheus v0.6.0 (`alfredo-petri/morpheus`, package `@alfredo-petri/morpheus`, checkout `morpheus`) with no aliases. Rename an existing sibling reader checkout to `morpheus`, or set `MORPHEUS_DIR` to `../morpheus`; the former environment variable and directory names are neither read nor discovered. The library contract, migrations and runtime behavior are unchanged; `0.5.0` remains reserved for the S3a rotation work in issue #6. See [MCP setup](mcp.md#setup).
+
 ## 0.4.1
 
 Patch with no migration, no API changes and no writer shutdown. Behavior to review:

@@ -6,7 +6,7 @@ Use Git, Node 26 LTS and pnpm 11.8.0. Put the two tagged checkouts side by side.
 
 ```sh
 git clone --branch v0.6.0 https://github.com/alfredo-petri/morpheus.git
-git clone --branch v0.4.1 https://github.com/alfredo-petri/scriptum.git
+git clone --branch v0.4.2 https://github.com/alfredo-petri/scriptum.git
 pnpm --dir morpheus install --frozen-lockfile
 pnpm --dir scriptum install --frozen-lockfile
 pnpm --dir scriptum test:docs
