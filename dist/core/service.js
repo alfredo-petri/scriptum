@@ -100,6 +100,8 @@ function decodeDueCursor(cursor) {
     catch {
         return invalid();
     }
+    if (Object.keys(body).sort().join(",") !== "cutoff,id,k,organizationId,publishAt,v")
+        return invalid();
     const { v, k, cutoff, publishAt, id: rowId, organizationId } = body;
     if (v !== 1 || k !== "due" || typeof cutoff !== "string" || !isRealUtcInstant(cutoff)
         || typeof publishAt !== "string" || !isRealUtcInstant(publishAt) || publishAt > cutoff
@@ -1427,7 +1429,6 @@ export function createScriptum(options) {
                         finishInvocation("unavailable");
                         return { ok: false, error: new Failure("unavailable", "Cannot list due schedules").error };
                     }
-                    finishInvocation("internal_error");
                     throw error;
                 }
                 // Validate the adapter page/key contract before any item effect or cursor emission.

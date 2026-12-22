@@ -174,3 +174,16 @@ it("G17: inconsistent adapter page is a contract failure recorded as internal_er
   expect(events[0]).toMatchObject({ command: "runDuePublicationsDetailed", outcome: "internal_error" })
   expect(world.telemetry.some(e => e.command === "runDuePublications.item")).toBe(false)
 })
+
+it("G17: unexpected listing error emits one internal_error invocation event and is rethrown", async () => {
+  const base = createPostgresStore({ pool: world.db.pool() })
+  const store: Store = {
+    transaction: work => base.transaction(tx => work({ ...tx, listDuePage: async () => { throw new TypeError("listing bug") } })),
+  }
+  const events: typeof world.telemetry = []
+  const service = createScriptum({ store, policy: world.policy, blocks, languages: ["en", "pt-BR", "es"], clock: { now: () => new Date(now) }, telemetry: { record: e => { events.push(e) } } })
+  await expect(detailed(service)({ limit: 1, rotation: { cursor: null } })).rejects.toThrow(/listing bug/)
+  expect(events).toHaveLength(1)
+  expect(events[0]).toMatchObject({ command: "runDuePublicationsDetailed", outcome: "internal_error" })
+  expect(events[0]!.due).toBeUndefined()
+})
