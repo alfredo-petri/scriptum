@@ -16,7 +16,7 @@ async function database() {
   return db
 }
 
-const shipped = ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql"]
+const shipped = ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql", "0005_community.sql"]
 
 const scriptumTables = (db: TestDatabase) => db.fresh<{ table_name: string }>(
   "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE 'scriptum_%' ORDER BY 1",
@@ -36,7 +36,7 @@ it("A08: migrates an empty database once, including concurrent runs", async () =
   expect(results.map(result => result.applied).sort()).toEqual([[], shipped])
   expect(await migrate(db.pool())).toEqual({ applied: [] })
   expect(await db.fresh("SELECT name FROM scriptum_migrations ORDER BY name")).toEqual(shipped.map(name => ({ name })))
-  expect((await scriptumTables(db)).length).toBe(37)
+  expect((await scriptumTables(db)).length).toBe(44)
 })
 
 it("A08: a failing migration leaves no partial schema and the next run recovers", async () => {

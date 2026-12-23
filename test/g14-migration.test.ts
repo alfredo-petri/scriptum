@@ -81,9 +81,11 @@ it("G14: migrate validates lockTimeoutMs before the transaction and leaves no sc
   }
   expect(await db.fresh("SELECT to_regclass('scriptum_migrations') AS name")).toEqual([{ name: null }])
   expect(await migrate(db.pool(), undefined, { lockTimeoutMs: 1 })).toEqual({
-    applied: ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql"],
+    applied: ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql", "0005_community.sql"],
   })
 })
+
+const release05 = () => directory(["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql"])
 
 it("G14: lock timeout rolls back 0004 fully and a retry completes; a simulated 0.4 writer waits without deadlock", async () => {
   const db = await database()
@@ -96,7 +98,7 @@ it("G14: lock timeout rolls back 0004 fully and a retry completes; a simulated 0
   try {
     await writer.query("BEGIN")
     await writer.query("UPDATE scriptum_posts SET created_by=created_by WHERE organization_id='o' AND id=$1", [postId])
-    const timedOut = migrate(db.pool(), undefined, { lockTimeoutMs: 150 })
+    const timedOut = migrate(db.pool(), release05(), { lockTimeoutMs: 150 })
     await expect(timedOut).rejects.toMatchObject({ code: "55P03" })
     expect(await db.fresh("SELECT to_regclass('scriptum_skills') AS name")).toEqual([{ name: null }])
     expect(await db.fresh("SELECT name FROM scriptum_migrations WHERE name='0004_agents.sql'")).toEqual([])
@@ -104,7 +106,7 @@ it("G14: lock timeout rolls back 0004 fully and a retry completes; a simulated 0
   } finally {
     writer.release()
   }
-  expect(await migrate(db.pool(), undefined, { lockTimeoutMs: 5_000 })).toEqual({ applied: ["0004_agents.sql"] })
+  expect(await migrate(db.pool(), release05(), { lockTimeoutMs: 5_000 })).toEqual({ applied: ["0004_agents.sql"] })
 
   // A second simulated 0.4 writer holds a row lock while the migration waits; committing it lets 0004 finish.
   const db2 = await database()
@@ -116,7 +118,7 @@ it("G14: lock timeout rolls back 0004 fully and a retry completes; a simulated 0
   try {
     await writer2.query("BEGIN")
     await writer2.query("UPDATE scriptum_posts SET created_by=created_by WHERE organization_id='o' AND id=$1", [post2])
-    const pending = migrate(db2.pool(), undefined, { lockTimeoutMs: 5_000 })
+    const pending = migrate(db2.pool(), release05(), { lockTimeoutMs: 5_000 })
     const deadline = Date.now() + 4_000
     for (;;) {
       const waiting = await db2.fresh("SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'scriptum_posts'::regclass")
@@ -134,7 +136,7 @@ it("G14: SQL metadata covers all new tables, CHECKs, FKs, indexes and triggers",
   const tables = (await shared.fresh<{ table_name: string }>(`SELECT table_name FROM information_schema.tables
     WHERE table_schema='public' AND table_name LIKE 'scriptum_%' ORDER BY 1`)).map(row => row.table_name)
   for (const table of [...newTables, "scriptum_proposals", "scriptum_posts"]) expect(tables).toContain(table)
-  expect(tables).toHaveLength(37)
+  expect(tables).toHaveLength(44)
 
   const triggers = (await shared.fresh<{ tgname: string }>(`SELECT t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
     WHERE c.relnamespace='public'::regnamespace AND NOT t.tgisinternal ORDER BY 1`)).map(row => row.tgname)

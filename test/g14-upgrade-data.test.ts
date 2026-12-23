@@ -25,6 +25,14 @@ async function installed() {
   return db
 }
 
+/** Migrations of 0.5.0 and 0.6.0: an installation of 0.4 passes by them before 0005. */
+function release05() {
+  const dir = mkdtempSync(join(tmpdir(), "scriptum-0004-"))
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
+  for (const file of ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql"]) copyFileSync(join(migrationsDirectory, file), join(dir, file))
+  return dir
+}
+
 type Query = (text: string, values?: unknown[]) => Promise<unknown>
 const frozenAgent = { version: "translator@3", instructions: "i@1", skills: ["tone@1"], model: "provider/model" }
 const usage = { inputTokens: 10, outputTokens: 20, costMicros: 30, durationMs: 40 }
@@ -99,7 +107,7 @@ it("item 1: 0004 keeps every 0.4 row as it was, and 0.5 reads, accepts, rejects 
     [table, (await db.fresh<{ row: JsonObject }>(`SELECT to_jsonb(t) AS row FROM scriptum_${table} t ORDER BY to_jsonb(t)::text`)).map(({ row }) => row)] as const)))
   const byId = (list: JsonObject[]) => new Map(list.map(row => [row.id, row]))
   const before = await rows()
-  expect(await migrate(db.pool())).toEqual({ applied: ["0004_agents.sql"] })
+  expect(await migrate(db.pool(), release05())).toEqual({ applied: ["0004_agents.sql"] })
   const after = await rows()
   for (const table of tables.filter(name => name !== "proposals")) expect(after[table], table).toEqual(before[table])
   expect(after.proposals).toHaveLength(6)
@@ -107,6 +115,7 @@ it("item 1: 0004 keeps every 0.4 row as it was, and 0.5 reads, accepts, rejects 
     expect(byId(after.proposals!).get(id)).toEqual({ ...old, kind: "translation", run_id: null, tool_call_id: null, agent_id: null, agent_version_id: null })
   }
 
+  await migrate(db.pool())
   const service = createScriptum({ store: createPostgresStore({ pool: db.pool() }), policy: { authorize: () => true }, blocks, languages: ["en", "pt-BR"] })
   const ana: Context = { organizationId: org, actor: { id: "ana", kind: "human" } }
   const read = async (name: string) => unwrap(await service.getProposal(ana, { proposalId: made[name]!.proposalId }))
@@ -173,7 +182,7 @@ it.each(Object.keys(writers))("item 1: 0004 and %s wait for each other in both o
     const client = await session(db)
     if (order === "writer first") {
       await writer.begin(client, ids)
-      const migrating = migrate(db.pool(), undefined, { lockTimeoutMs: 20_000 })
+      const migrating = migrate(db.pool(), release05(), { lockTimeoutMs: 20_000 })
       await untilWaiting(db, writer.migrationWaits)
       await writer.finish(client, ids)
       await client.query("COMMIT")
@@ -182,7 +191,7 @@ it.each(Object.keys(writers))("item 1: 0004 and %s wait for each other in both o
       // A reader of the old proposals stops the migration at its ALTER, when it already holds every table lock.
       const reader = await session(db)
       await reader.query("SELECT 1 FROM scriptum_proposals LIMIT 1")
-      const migrating = migrate(db.pool(), undefined, { lockTimeoutMs: 20_000 })
+      const migrating = migrate(db.pool(), release05(), { lockTimeoutMs: 20_000 })
       await untilWaiting(db, "scriptum_proposals")
       let started = false
       const writing = writer.begin(client, ids).then(async () => { started = true; await writer.finish(client, ids); await client.query("COMMIT") })
@@ -203,10 +212,10 @@ it("item 1: a lock timeout behind a reader leaves no trace, and the same call wo
   await storeProposal((text, values) => db.fresh(text, values), ids)
   const reader = await session(db)
   await reader.query("SELECT 1 FROM scriptum_proposals LIMIT 1")
-  await expect(migrate(db.pool(), undefined, { lockTimeoutMs: 200 })).rejects.toMatchObject({ code: "55P03" })
+  await expect(migrate(db.pool(), release05(), { lockTimeoutMs: 200 })).rejects.toMatchObject({ code: "55P03" })
   expect(await db.fresh("SELECT to_regclass('scriptum_runs') AS runs, (SELECT count(*)::int FROM information_schema.columns WHERE table_name = 'scriptum_proposals' AND column_name = 'kind') AS kind")).toEqual([{ runs: null, kind: 0 }])
   await reader.query("COMMIT")
-  expect(await migrate(db.pool())).toEqual({ applied: ["0004_agents.sql"] })
+  expect(await migrate(db.pool(), release05())).toEqual({ applied: ["0004_agents.sql"] })
 })
 
 it("item 2: the schedule rotation of 0.6.0 has its partial index already", async () => {
