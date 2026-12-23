@@ -2797,7 +2797,7 @@ export function createScriptum(options) {
             });
             if (!known)
                 fail("not_found", "Approval not found");
-            const { approval: knownApproval, run: knownRun } = known;
+            const { run: knownRun } = known;
             const scope = runScope(knownRun);
             const ids = runIdFields(knownRun);
             const checks = [

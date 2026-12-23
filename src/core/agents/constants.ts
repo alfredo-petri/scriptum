@@ -27,10 +27,6 @@ export const INHERIT_LIMIT_KEYS = [
   "timeoutMs", "maxRunAgeMs", "approvalMs", "allowedSeconds", "leaseMs",
 ] as const
 
-export const INSTANCE_ONLY_LIMIT_KEYS = [
-  "retentionDays", "pageSize", "maxTokensPerStep", "maxPriceMicrosPerMillion",
-] as const
-
 export const END_REASONS = [
   "completed", "worker_failed", "cancelled", "revoked", "agent_archived", "budget_exhausted",
   "step_limit", "tool_call_limit", "deadline", "max_age", "attempts_exhausted", "tool_changed",
@@ -68,9 +64,4 @@ export function safeNumberOrNull(value: bigint | number | string | null | undefi
   }
   if (parsed < 0n || parsed > MAX_SAFE_BIGINT) return null
   return Number(parsed)
-}
-
-export function toBigInt(value: number | string | bigint | null | undefined): bigint {
-  if (value === null || value === undefined) return 0n
-  return typeof value === "bigint" ? value : BigInt(value)
 }

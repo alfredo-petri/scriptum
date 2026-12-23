@@ -57,7 +57,6 @@ import type {
   TelemetryPort,
   TranslationJob,
   TranslationRequest,
-  TranslationUsage,
   VariantView,
 } from "./types.ts"
 import { AGENTS_STORE, ANY_LANGUAGE } from "./types.ts"
@@ -2839,7 +2838,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         return run ? { approval, run } : null
       })
       if (!known) fail("not_found", "Approval not found")
-      const { approval: knownApproval, run: knownRun } = known!
+      const { run: knownRun } = known!
       const scope = runScope(knownRun)
       const ids = runIdFields(knownRun)
       const checks: Check[] = [

@@ -2,7 +2,7 @@ import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } 
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres"
 import type pg from "pg"
 import { AGENTS_STORE, type AgentsStore, type AgentsStoreTransaction } from "../core/types.ts"
-import { AGENTS_STORE_PRIMITIVES, type AgentProposalRecord, type AgentRecord, type AgentScheduleRecord, type AgentVersionRecord, type ApprovalRecord, type BudgetPeriodRecord, type BudgetScopeRecord, type OrganizationRunRecord, type RetentionAttemptRecord, type RetentionCandidateRecord, type RetentionDecisionRecord, type RunAttemptRecord, type RunCursorRecord, type RunMemoryRecord, type RunPatch, type RunRecord, type RunStepRecord, type RunToolCallRecord, type SkillRecord, type SkillVersionRecord } from "../core/agents/contracts.ts"
+import { AGENTS_STORE_PRIMITIVES, type AgentProposalRecord, type AgentRecord, type AgentScheduleRecord, type AgentVersionRecord, type ApprovalRecord, type BudgetPeriodRecord, type BudgetScopeRecord, type OrganizationRunRecord, type RetentionAttemptRecord, type RetentionCandidateRecord, type RetentionDecisionRecord, type RunAttemptRecord, type RunCursorRecord, type RunMemoryRecord, type RunRecord, type RunStepRecord, type RunToolCallRecord, type SkillRecord, type SkillVersionRecord } from "../core/agents/contracts.ts"
 import type { MediaRecord, OperationRecord, ProposalRecord, PublicationRecord, RevisionRecord, Store, StoreTransaction } from "../core/store.ts"
 import {
   agentScheduleResumptions,

@@ -22,7 +22,6 @@ export type EffectiveAgentLimits = {
     [K in keyof typeof AGENT_DEFAULTS]: number;
 };
 export declare const INHERIT_LIMIT_KEYS: readonly ["maxSteps", "maxOutputTokens", "maxCostMicros", "maxToolCalls", "maxAttempts", "timeoutMs", "maxRunAgeMs", "approvalMs", "allowedSeconds", "leaseMs"];
-export declare const INSTANCE_ONLY_LIMIT_KEYS: readonly ["retentionDays", "pageSize", "maxTokensPerStep", "maxPriceMicrosPerMillion"];
 export declare const END_REASONS: readonly ["completed", "worker_failed", "cancelled", "revoked", "agent_archived", "budget_exhausted", "step_limit", "tool_call_limit", "deadline", "max_age", "attempts_exhausted", "tool_changed"];
 export type EndReason = (typeof END_REASONS)[number];
 /** Calendar month in UTC (`YYYY-MM`) that owns a reservation and its settlement. */
@@ -38,4 +37,3 @@ export declare function stepCostMicros(tokens: {
 }): bigint;
 /** Safe number conversion: null outside the safe range (callers reject or expose null as their contract says). */
 export declare function safeNumberOrNull(value: bigint | number | string | null | undefined): number | null;
-export declare function toBigInt(value: number | string | bigint | null | undefined): bigint;

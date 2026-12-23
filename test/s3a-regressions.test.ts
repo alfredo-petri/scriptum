@@ -187,3 +187,23 @@ it("getRun shows approval arguments in one place only", async () => {
   expect(JSON.stringify(detail).split("only-once")).toHaveLength(2)
   expect(detail.approvals).toMatchObject([{ arguments: { note: "only-once" }, hidden: false }])
 })
+
+it("a registered call is never rewritten as invalid when a later deploy narrows the editorial limits", async () => {
+  const f = await fixture(w)
+  const run = await f.open()
+  const base = { runId: run.runId, leaseToken: run.leaseToken, stepIndex: 0, tool: "propose_revision", args: { content: content("A title of thirty characters..", "long") } }
+  const proposed = unwrap(await service.callRunTool(f.worker, { ...base, toolCallId: "done" }))
+  const other = createScriptum({
+    store: createPostgresStore({ pool: w.world.db.pool() }), policy: w.world.policy, blocks, languages: ["en", "pt-BR", "es"], clock: w.clock, limits: { title: 10 },
+    agents: { enabled: true, models: { describe: async () => unitModel }, tools: { describe: async ({ toolId }) => w.tools.get(toolId) ?? null } },
+  })
+  expect(unwrap(await other.callRunTool(f.worker, { ...base, toolCallId: "done" }))).toMatchObject({ kind: "executed", result: { created: false }, proposalId: proposed.kind === "executed" ? proposed.proposalId : "" })
+  expect(refusal(await other.callRunTool(f.worker, { ...base, toolCallId: "new" }))).toBe("invalid_input")
+
+  const g = await fixture(w, { autonomy: "supervised" })
+  const waiting = await g.open()
+  const call = { ...base, runId: waiting.runId, leaseToken: waiting.leaseToken, toolCallId: "ask" }
+  const asked = unwrap(await service.callRunTool(g.worker, call))
+  expect(unwrap(await other.callRunTool(g.worker, call))).toEqual(asked)
+  expect(unwrap(await service.getRun(g.editor, { runId: waiting.runId })).toolCalls).toMatchObject([{ situation: "pending" }])
+})

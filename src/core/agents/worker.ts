@@ -8,7 +8,7 @@ import { bytes, digest, hasNul, isJson, zodIssues, type schemas } from "../valid
 import { MAX_PERIOD_MICROS, MIN_GRANTED_OUTPUT_TOKENS, periodOf, safeNumberOrNull, stepCostMicros, type EndReason } from "./constants.ts"
 import type { AgentRecord, ApprovalRecord, BudgetPeriodRecord, RunAttemptRecord, RunRecord, RunStepRecord, RunToolCallRecord } from "./contracts.ts"
 import { validateArguments } from "./json-schema.ts"
-import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, runLimits, settleSteps, type RunEnd } from "./lifecycle.ts"
+import { activeMsAt, endRun, expiredReason, isFinalRun, runLimits, settleSteps, type RunEnd } from "./lifecycle.ts"
 import { isFixedTool, recheckTool, type FixedTool, type FrozenTool, type ToolCheck } from "./tools.ts"
 import type { ClaimedRun, RunOutcome, RunTaskShape, RunToolOutcome, TokenUsage, VariantRead } from "./views.ts"
 
@@ -648,15 +648,17 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands {
           return call ? invalid(issues) : recordInvalid(issues)
         }
       }
-      if (evaluated.issues) return recordInvalid(evaluated.issues)
-      if (prepared.content && "issues" in prepared.content && call?.situation !== "executed") return recordInvalid(prepared.content.issues)
-
       const descriptor = descriptors(run).find(({ toolId }) => toolId === tool)
+      // What was registered with these arguments stands, whatever the limits of this instance say now.
       if (call?.situation === "pending") {
         const approval = (await tx.findApprovalByToolCall(org, run.id, toolCallId, true))!
         return { value: { kind: "approval_required", approvalId: approval.id } }
       }
       if (call?.situation === "cancelled" || (call?.situation === "executed" && descriptor)) return refuse("conflict", "The call is already concluded")
+      if (call?.situation === "executed" && tool !== "read_task_variant") return replayProposal(scope, toolCallId)
+      if (evaluated.issues) return call?.situation === "executed" ? invalid(evaluated.issues) : recordInvalid(evaluated.issues)
+      if (prepared.content && "issues" in prepared.content) return recordInvalid(prepared.content.issues)
+
       if (!call) {
         const effect: ApprovalRecord["effect"] = descriptor?.effect ?? (tool === "read_task_variant" ? "read" : "propose")
         const { autonomy } = (await tx.getAgentVersion(org, run.agentVersionId))!
@@ -692,6 +694,16 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands {
     })
   })
 
+  /** A consumed proposal call answers with the stored proposal, or with the stale outcome it had. */
+  async function replayProposal({ tx, org, run }: Scope, toolCallId: string): Promise<Settled<RunToolOutcome>> {
+    const existing = (await tx.listAgentProposalsByRun(org, run.id)).find(proposal => proposal.toolCallId === toolCallId)
+    if (!existing) return { value: { kind: "executed", toolCallId, outcome: "stale" } }
+    const operation = existing.operationId ? { operationId: existing.operationId } : {}
+    return {
+      value: { kind: "executed", toolCallId, proposalId: existing.id, result: { proposalId: existing.id, ...operation, state: existing.state, created: false } },
+    }
+  }
+
   async function propose(ctx: Context, scope: Scope, proposed: {
     toolCallId: string
     call: RunToolCallRecord | null
@@ -702,14 +714,6 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands {
   }): Promise<Settled<RunToolOutcome> | typeof RETRY> {
     const { tx, org, run } = scope
     const { toolCallId, call, prepared } = proposed
-    if (call?.situation === "executed") {
-      const existing = (await tx.listAgentProposalsByRun(org, run.id)).find(proposal => proposal.toolCallId === toolCallId)
-      if (!existing) return { value: { kind: "executed", toolCallId, outcome: "stale" } }
-      const operation = existing.operationId ? { operationId: existing.operationId } : {}
-      return {
-        value: { kind: "executed", toolCallId, proposalId: existing.id, result: { proposalId: existing.id, ...operation, state: existing.state, created: false } },
-      }
-    }
     if (!prepared.content || "issues" in prepared.content) return RETRY
     const task = run.taskInput as unknown as RunTaskShape
     const current = async (language: string) => (await tx.getVariant(org, run.postId, language))?.currentRevisionId ?? null
