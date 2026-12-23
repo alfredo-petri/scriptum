@@ -218,21 +218,17 @@ END $$;
 CREATE TRIGGER scriptum_comment_reports_guard BEFORE UPDATE ON scriptum_comment_reports
   FOR EACH ROW EXECUTE FUNCTION scriptum_guard_comment_reports();
 
--- Comments, decisions and reports are not deleted. This is the only place that says so: a release that erases rows on
--- request opens it for its own transaction with set_config('scriptum.erasure', 'delete', true), and nothing else changes.
-CREATE FUNCTION scriptum_guard_comment_deletion() RETURNS trigger LANGUAGE plpgsql AS $$
+-- Rows stay after an erasure, anonymous (D-055): replies keep their context and moderation its history.
+CREATE FUNCTION scriptum_refuse_comment_deletion() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF current_setting('scriptum.erasure', true) IS DISTINCT FROM 'delete' THEN
-    RAISE EXCEPTION 'scriptum comments, decisions and reports cannot be deleted';
-  END IF;
-  RETURN OLD;
+  RAISE EXCEPTION 'scriptum comments, decisions and reports cannot be deleted';
 END $$;
 CREATE TRIGGER scriptum_comments_deletion BEFORE DELETE ON scriptum_comments
-  FOR EACH ROW EXECUTE FUNCTION scriptum_guard_comment_deletion();
+  FOR EACH ROW EXECUTE FUNCTION scriptum_refuse_comment_deletion();
 CREATE TRIGGER scriptum_comment_decisions_deletion BEFORE DELETE ON scriptum_comment_decisions
-  FOR EACH ROW EXECUTE FUNCTION scriptum_guard_comment_deletion();
+  FOR EACH ROW EXECUTE FUNCTION scriptum_refuse_comment_deletion();
 CREATE TRIGGER scriptum_comment_reports_deletion BEFORE DELETE ON scriptum_comment_reports
-  FOR EACH ROW EXECUTE FUNCTION scriptum_guard_comment_deletion();
+  FOR EACH ROW EXECUTE FUNCTION scriptum_refuse_comment_deletion();
 
 -- Content published before comments existed stays closed until somebody opens it.
 INSERT INTO scriptum_comment_threads (organization_id, post_id, language, status)

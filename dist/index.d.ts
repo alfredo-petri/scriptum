@@ -6,3 +6,6 @@ export { AGENTS_STORE } from "./core/types.ts";
 export type * from "./core/store.ts";
 export type * from "./core/types.ts";
 export { AgentsStoreRequiredError, AgentsRetentionRequiredError, AgentsCapabilityError } from "./core/agents/errors.ts";
+export { COMMUNITY_STORE } from "./core/community/types.ts";
+export type * from "./core/community/types.ts";
+export { CommunitySettingsError, CommunityStoreRequiredError } from "./core/community/errors.ts";

@@ -40,7 +40,7 @@ export function runTotals(steps) {
 const isAnswered = (step) => step.settledAt !== null && step.finishReason !== null
     && (step.finishReason !== "other" || (step.inputTokens ?? 0) + (step.outputTokens ?? 0) > 0);
 export function createWorkerCommands(deps) {
-    const { store, policy, input, now, command, parse } = deps;
+    const { store, policy, input, now, command, parse, credits } = deps;
     function guardEnabled() {
         if (!deps.enabled)
             fail("access_denied", "Automation is disabled");
@@ -474,12 +474,14 @@ export function createWorkerCommands(deps) {
             return task.baseRevisionId;
         return (await tx.getVariant(org, run.postId, language))?.currentRevisionId ?? null;
     }
-    async function readVariant({ tx, org, run }, language, publishedRevisionId) {
-        const revisionId = await taskRevisionId(tx, org, run, language);
-        const revision = revisionId ? await tx.getRevision(org, revisionId) : null;
+    async function readVariant({ tx, org, run }, language, { revisionId, publishedRevisionId, creditRoles }) {
+        if (await taskRevisionId(tx, org, run, language) !== revisionId)
+            return RETRY;
+        const revision = revisionId ? await credits.withCredits(tx, org, await tx.getRevision(org, revisionId)) : null;
         if (!revision)
             return { language, current: null, published: null };
-        const content = deps.contentOf(revision);
+        // A model copies what it reads: credits that a proposal could not repeat, as those of an archived contributor, are left out.
+        const content = deps.contentOf({ ...revision, credits: await credits.copyable(tx, org, revision.credits, creditRoles) });
         // Only the publication the policy was asked about; one that appeared since then is simply not shown.
         const publication = revision.id === publishedRevisionId ? await tx.getPublication(org, run.postId, language) : null;
         return {
@@ -554,7 +556,7 @@ export function createWorkerCommands(deps) {
     }
     async function prepareCall(ctx, run, data, evaluated, ask) {
         const org = ctx.organizationId;
-        const prepared = { tool: "same", content: null, publishedRevisionId: null };
+        const prepared = { tool: "same", content: null, revisionId: null, publishedRevisionId: null, creditRoles: null };
         const descriptor = descriptors(run).find(tool => tool.toolId === data.tool);
         if (descriptor)
             return { ...prepared, tool: await recheckTool(deps.tools, org, descriptor) };
@@ -566,7 +568,9 @@ export function createWorkerCommands(deps) {
             if (existing?.situation === "executed")
                 return prepared;
             try {
-                return { ...prepared, content: { checked: await deps.validContent(evaluated.content) } };
+                const checked = await deps.validContent(evaluated.content);
+                const path = `args.${run.taskKind === "revision" ? "content" : "result"}.credits`;
+                return { ...prepared, content: { checked, credited: await credits.check(org, evaluated.content.credits, path) } };
             }
             catch (error) {
                 if (!(error instanceof Failure) || error.error.code !== "invalid_input")
@@ -577,13 +581,16 @@ export function createWorkerCommands(deps) {
         const language = evaluated.language;
         if (!run.readLanguages.includes(language))
             return prepared;
-        const publishedRevisionId = await store.transaction(async (tx) => {
+        const { revisionId, published, credited } = await store.transaction(async (tx) => {
             const revisionId = await taskRevisionId(tx, org, run, language);
             const publication = revisionId ? await tx.getPublication(org, run.postId, language) : null;
-            return publication?.revisionId === revisionId ? revisionId : null;
+            return {
+                revisionId, published: revisionId !== null && publication?.revisionId === revisionId,
+                credited: revisionId !== null && (await credits.of(tx, org, revisionId)).length > 0,
+            };
         });
-        const visible = publishedRevisionId !== null && await ask([{ action: "publication.read", language }]);
-        return { ...prepared, publishedRevisionId: visible ? publishedRevisionId : null };
+        const visible = published && await ask([{ action: "publication.read", language }]);
+        return { ...prepared, revisionId, publishedRevisionId: visible ? revisionId : null, creditRoles: await credits.rolesFor(org, async () => credited) };
     }
     const callRunTool = (ctx, raw) => command("callRunTool", ctx, async (meter) => {
         guardEnabled();
@@ -693,7 +700,9 @@ export function createWorkerCommands(deps) {
                 return { value: { kind: "allowed", toolCallId, validUntil: new Date(Math.min(lease.getTime(), window)), idempotencyKey: `${run.id}:${toolCallId}` } };
             }
             if (evaluated.language !== undefined) {
-                const result = await readVariant(scope, evaluated.language, prepared.publishedRevisionId);
+                const result = await readVariant(scope, evaluated.language, prepared);
+                if (result === RETRY)
+                    return RETRY;
                 if (call?.situation !== "executed")
                     await record("executed");
                 await renew(scope);
@@ -734,6 +743,7 @@ export function createWorkerCommands(deps) {
         try {
             mediaKeys = await deps.verifyMedia(tx, org, prepared.content.checked);
             await deps.verifyTerms(tx, org, proposed.content.terms);
+            await credits.verify(tx, org, prepared.content.credited);
         }
         catch (error) {
             if (!(error instanceof Failure) || error.error.code !== "invalid_input")

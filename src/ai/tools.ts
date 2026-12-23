@@ -39,7 +39,7 @@ export function portsOf(scriptum: object): AgentPorts {
 export async function retried<T>(work: () => Promise<Result<T>>, signal?: AbortSignal): Promise<Result<T>> {
   for (let attempt = 0; ; attempt++) {
     const result = await work()
-    if (result.ok || result.error.code !== "unavailable" || attempt === 2 || signal?.aborted) return result
+    if (result.ok || result.error.code !== "unavailable" || !result.error.retryable || attempt === 2 || signal?.aborted) return result
     await new Promise(done => setTimeout(done, 100 * 4 ** attempt))
     if (signal?.aborted) return result
   }

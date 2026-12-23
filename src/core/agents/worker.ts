@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto"
 import type { z } from "zod"
 import type { CheckedContent, Check, CommandRunner, Meter } from "../command.ts"
+import type { CheckedCredits, CreditTools } from "../community/credits.ts"
 import { conflict, fail, Failure, type ConflictReason } from "../failure.ts"
 import type { OperationRecord, Store, StoreTransaction } from "../store.ts"
 import type { AgentsRunner, AgentsStoreTransaction, Content, Context, Issue, JsonObject, PolicyPort, Principal, ToolRegistryPort } from "../types.ts"
@@ -38,6 +39,7 @@ export interface WorkerDependencies {
   verifyMedia(tx: StoreTransaction, org: string, checked: CheckedContent): Promise<string[]>
   verifyTerms(tx: StoreTransaction, org: string, terms: Content["terms"]): Promise<void>
   contentOf(content: Content): Content
+  credits: CreditTools
 }
 
 /** A refusal whose transaction still commits: the terminal transition or the recorded call must survive the error. */
@@ -97,7 +99,7 @@ const isAnswered = (step: RunStepRecord) => step.settledAt !== null && step.fini
   && (step.finishReason !== "other" || (step.inputTokens ?? 0) + (step.outputTokens ?? 0) > 0)
 
 export function createWorkerCommands(deps: WorkerDependencies): Commands & Pick<AgentPorts, "holdLease"> {
-  const { store, policy, input, now, command, parse } = deps
+  const { store, policy, input, now, command, parse, credits } = deps
 
   function guardEnabled() {
     if (!deps.enabled) fail("access_denied", "Automation is disabled")
@@ -517,11 +519,12 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands & Pick<
     return (await tx.getVariant(org, run.postId, language))?.currentRevisionId ?? null
   }
 
-  async function readVariant({ tx, org, run }: Scope, language: string, publishedRevisionId: string | null): Promise<VariantRead> {
-    const revisionId = await taskRevisionId(tx, org, run, language)
-    const revision = revisionId ? await tx.getRevision(org, revisionId) : null
+  async function readVariant({ tx, org, run }: Scope, language: string, { revisionId, publishedRevisionId, creditRoles }: PreparedCall): Promise<VariantRead | typeof RETRY> {
+    if (await taskRevisionId(tx, org, run, language) !== revisionId) return RETRY
+    const revision = revisionId ? await credits.withCredits(tx, org, await tx.getRevision(org, revisionId)) : null
     if (!revision) return { language, current: null, published: null }
-    const content = deps.contentOf(revision)
+    // A model copies what it reads: credits that a proposal could not repeat, as those of an archived contributor, are left out.
+    const content = deps.contentOf({ ...revision, credits: await credits.copyable(tx, org, revision.credits, creditRoles) })
     // Only the publication the policy was asked about; one that appeared since then is simply not shown.
     const publication = revision.id === publishedRevisionId ? await tx.getPublication(org, run.postId, language) : null
     return {
@@ -599,14 +602,17 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands & Pick<
   interface PreparedCall {
     tool: ToolCheck
     /** Document checked against the host registry, or the issues it found. */
-    content: { checked: CheckedContent } | { issues: Issue[] } | null
+    content: { checked: CheckedContent; credited: CheckedCredits | null } | { issues: Issue[] } | null
+    /** Revision that `read_task_variant` answers with, the same one when it is published for the actor, and the credit roles in force. */
+    revisionId: string | null
     publishedRevisionId: string | null
+    creditRoles: readonly string[] | null
   }
 
   async function prepareCall(ctx: Context, run: RunRecord, data: { toolCallId: string; tool: string; args?: unknown }, evaluated: Arguments,
     ask: (checks: RunCheck[]) => Promise<boolean>): Promise<PreparedCall> {
     const org = ctx.organizationId
-    const prepared: PreparedCall = { tool: "same", content: null, publishedRevisionId: null }
+    const prepared: PreparedCall = { tool: "same", content: null, revisionId: null, publishedRevisionId: null, creditRoles: null }
     const descriptor = descriptors(run).find(tool => tool.toolId === data.tool)
     if (descriptor) return { ...prepared, tool: await recheckTool(deps.tools, org, descriptor) }
     if (evaluated.issues || run.taskInput === null) return prepared
@@ -615,7 +621,9 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands & Pick<
       // A replay returns the stored proposal without validating the document again.
       if (existing?.situation === "executed") return prepared
       try {
-        return { ...prepared, content: { checked: await deps.validContent(evaluated.content) } }
+        const checked = await deps.validContent(evaluated.content)
+        const path = `args.${run.taskKind === "revision" ? "content" : "result"}.credits`
+        return { ...prepared, content: { checked, credited: await credits.check(org, evaluated.content.credits, path) } }
       } catch (error) {
         if (!(error instanceof Failure) || error.error.code !== "invalid_input") throw error
         return { ...prepared, content: { issues: error.error.issues ?? [{ path: "args", message: error.message }] } }
@@ -623,13 +631,16 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands & Pick<
     }
     const language = evaluated.language!
     if (!run.readLanguages.includes(language)) return prepared
-    const publishedRevisionId = await store.transaction(async tx => {
+    const { revisionId, published, credited } = await store.transaction(async tx => {
       const revisionId = await taskRevisionId(tx, org, run, language)
       const publication = revisionId ? await tx.getPublication(org, run.postId, language) : null
-      return publication?.revisionId === revisionId ? revisionId : null
+      return {
+        revisionId, published: revisionId !== null && publication?.revisionId === revisionId,
+        credited: revisionId !== null && (await credits.of(tx, org, revisionId)).length > 0,
+      }
     })
-    const visible = publishedRevisionId !== null && await ask([{ action: "publication.read", language }])
-    return { ...prepared, publishedRevisionId: visible ? publishedRevisionId : null }
+    const visible = published && await ask([{ action: "publication.read", language }])
+    return { ...prepared, revisionId, publishedRevisionId: visible ? revisionId : null, creditRoles: await credits.rolesFor(org, async () => credited) }
   }
 
   const callRunTool: Commands["callRunTool"] = (ctx, raw) => command("callRunTool", ctx, async meter => {
@@ -729,7 +740,8 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands & Pick<
         return { value: { kind: "allowed", toolCallId, validUntil: new Date(Math.min(lease.getTime(), window)), idempotencyKey: `${run.id}:${toolCallId}` } }
       }
       if (evaluated.language !== undefined) {
-        const result = await readVariant(scope, evaluated.language, prepared.publishedRevisionId)
+        const result = await readVariant(scope, evaluated.language, prepared)
+        if (result === RETRY) return RETRY
         if (call?.situation !== "executed") await record("executed")
         await renew(scope)
         return { value: { kind: "executed", toolCallId, result } }
@@ -775,6 +787,7 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands & Pick<
     try {
       mediaKeys = await deps.verifyMedia(tx, org, prepared.content.checked)
       await deps.verifyTerms(tx, org, proposed.content.terms)
+      await credits.verify(tx, org, prepared.content.credited)
     } catch (error) {
       if (!(error instanceof Failure) || error.error.code !== "invalid_input") throw error
       return proposed.recordInvalid(error.error.issues ?? [])

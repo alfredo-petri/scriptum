@@ -348,21 +348,3 @@ it("M12: contributor, bio and credits keep their rules in the database", async (
   await client.query("UPDATE scriptum_contributors SET state = 'erased', name = NULL, slug = NULL, actor_id = NULL, created_by = NULL WHERE id = $1", [id])
   await contributor({ slug: "ana", actor_id: "ana" })
 })
-
-it("Q07: one migration serves both answers: rows are kept anonymous, or deleted only by a transaction that opens the deletion", async () => {
-  const { db, client, insert, update } = await comments()
-  const parent = await insert({ state: "approved", first_approved_at: new Date() })
-  await insert({ parent_id: parent, author_id: "bia" })
-  const alone = await insert()
-  await client.query("INSERT INTO scriptum_comment_reports (organization_id, id, comment_id, reporter_id, reason) VALUES ('o', $1, $2, 'bia', 'spam')", [randomUUID(), alone])
-  await client.query(`INSERT INTO scriptum_comment_decisions (organization_id, id, comment_id, origin, actor_id, decision, from_state, to_state, reason) VALUES ('o', $1, $2, 'human', 'mod', 'reject', 'pending', 'rejected', 'spam')`, [randomUUID(), alone])
-  await update(parent, `${removal("erased")}, ${erasure}`)
-  await client.query("BEGIN")
-  await client.query("SELECT set_config('scriptum.erasure', 'delete', true)")
-  for (const table of ["scriptum_comment_reports", "scriptum_comment_decisions"]) await client.query(`DELETE FROM ${table} WHERE comment_id = $1`, [alone])
-  await client.query("DELETE FROM scriptum_comments WHERE id = $1", [alone])
-  await client.query("COMMIT")
-  expect(await db.fresh("SELECT count(*)::int AS n FROM scriptum_comments")).toEqual([{ n: 2 }])
-  // The opening ends with its transaction, even on the same connection.
-  await expect(client.query("DELETE FROM scriptum_comments WHERE parent_id IS NOT NULL")).rejects.toThrow(/cannot be deleted/)
-})

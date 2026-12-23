@@ -84,6 +84,15 @@ export type PolicyAction =
   | "revision.propose"
   | "budget.read"
   | "budget.manage"
+  | "contributor.manage"
+  | "contributor.read"
+  | "comment.create"
+  | "comment.publish"
+  | "comment.read"
+  | "comment.report"
+  | "comment.moderate"
+  | "comment.withdraw"
+  | "comment.read.own"
 
 /** Language sent to the policy for organization-wide resources such as media; never an enabled language. */
 export const ANY_LANGUAGE = "*"
@@ -239,6 +248,18 @@ export interface Limits {
   maxPriceMicrosPerMillion?: number
   /** Shortest interval of an agent schedule; may only raise the floor of 15 minutes. */
   scheduleMinIntervalMinutes?: number
+  /** Community limits, in characters unless they say otherwise. An organization may only lower them. */
+  contributorName?: number
+  contributorBio?: number
+  /** Credits per revision. */
+  creditsPerRevision?: number
+  commentBody?: number
+  displayName?: number
+  moderationNote?: number
+  /** Pending comments of one author in an organization. */
+  commentsPerAuthorPending?: number
+  /** Largest batch of an erasure of personal data. */
+  eraseBatch?: number
 }
 
 /** Search metadata of one revision, in its language. */
@@ -264,6 +285,14 @@ export interface Content {
   seo?: SeoInput
   /** Term IDs assigned to this revision, in order. Optional on input (none); always present on reads. */
   terms?: TermAssignment
+  /** Contributors credited by this revision, in order. An empty list is the same as none. */
+  credits?: Credit[] | undefined
+}
+
+/** Public authorship: a contributor and a role. It never comes from who wrote the revision. */
+interface Credit {
+  contributorId: string
+  role: string
 }
 
 export type TermKind = "category" | "tag"
@@ -437,6 +466,8 @@ export interface PublishedView extends Content {
   terms: TermAssignment
   /** Assigned terms localized in this language (categories first, then tags); terms without a localization are left out. */
   taxonomy: { termId: string; kind: TermKind; name: string; slug: string }[]
+  /** Credits with their public profile, the bio in this language. Absent while the community is off. */
+  credits?: (Credit & { name: string; slug: string; bio: string | null })[] | undefined
 }
 
 export interface ListPublishedInput {
@@ -445,6 +476,8 @@ export interface ListPublishedInput {
   category?: string
   /** Only publications whose revision has this tag. */
   tag?: string
+  /** Only publications whose revision credits this contributor. */
+  contributor?: string
   /** Opaque cursor from a previous page, or omitted for the first page. */
   cursor?: string | null
   limit?: number
@@ -702,6 +735,10 @@ export interface MediaUsage {
   revisions: { postId: string; language: string; revisionId: string; state: RevisionState }[]
   /** Current publications whose revision references the key, in languages the actor may read. */
   publications: { postId: string; language: string; revisionId: string; slug: string }[]
+  /** Contributors that use the key as avatar. Empty when the actor may not read contributors in every language. */
+  contributors?: { contributorId: string; state: "active" | "archived" }[]
+  /** Whether `contributors` is complete. This view never proves that a file is unused: ask `isMediaReferenced`. */
+  contributorsVisible?: boolean
 }
 
 export interface MediaView extends MediaInfo {
@@ -719,8 +756,8 @@ export interface CompareInput {
 export interface RevisionComparison {
   fromRevisionId: string
   toRevisionId: string
-  /** Changed fields in a fixed order: title, slug, excerpt, metadata, seo, terms. */
-  fields: { field: "title" | "slug" | "excerpt" | "metadata" | "seo" | "terms"; from: JsonValue; to: JsonValue }[]
+  /** Changed fields in a fixed order: title, slug, excerpt, metadata, seo, terms, credits. */
+  fields: { field: "title" | "slug" | "excerpt" | "metadata" | "seo" | "terms" | "credits"; from: JsonValue; to: JsonValue }[]
   /** Top-level blocks aligned by a longest common subsequence; changed blocks carry their content. */
   blocks: (
     | { change: "unchanged"; fromIndex: number; toIndex: number }

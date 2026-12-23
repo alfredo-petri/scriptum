@@ -19,13 +19,20 @@ export function pausingStore(
   }
 }
 
-const asksLock = (args: unknown[]) => args.some(arg => arg === true || arg === "update" || arg === "share" || arg === "skip")
+const asksLock = (args: unknown[]) => args.some(arg => arg === true || arg === "update" || arg === "share" || arg === "skip" || arg === "shared" || arg === "exclusive")
 /** Methods that never lock or write rows. Anything else after the first event breaks the lock rule. */
 const lockFree = (method: string, args: unknown[]) =>
-  method === "insertEvent" || method === "readPolicyVersion" || (/^(list|find|get)/.test(method) && !asksLock(args))
+  method === "insertEvent" || method === "insertEvents" || method === "readPolicyVersion" || (/^(list|find|get)/.test(method) && !asksLock(args))
 
-/** Global order of the Automation locks (spec 004); a lock may only be taken for the first time after the ones before it. */
-const ORDER = ["policy", "post", "agent", "agent schedule", "run", "memory", "decision", "approval", "agent budget", "organization budget", "taxonomy"]
+/**
+ * Global lock order of specs 004 and 005; a lock may only be taken for the first time after the ones before it. Declared
+ * exception: `staleDependentProposals` locks pending proposals after the taxonomy and the contributors. It cannot close a
+ * cycle, because whoever locks a proposal holds the exclusive lock of its post first; the watch checks that condition.
+ */
+const ORDER = [
+  "commenter", "policy", "post", "agent", "agent schedule", "run", "memory", "decision", "approval", "agent budget", "organization budget",
+  "publication schedule or proposal", "taxonomy", "contributors", "discussion", "pending comments", "comment",
+]
 function lockName(method: string, args: unknown[]): string | null {
   if (method === "lockPolicyVersion") return "policy"
   if (method === "lockPost") return "post"
@@ -37,6 +44,13 @@ function lockName(method: string, args: unknown[]): string | null {
   if ((method === "listRunApprovals" || method === "getApproval" || method === "findApprovalByToolCall") && args.at(-1) === true) return "approval"
   if (method === "lockBudgetScope") return args[1] === null ? "organization budget" : "agent budget"
   if (method === "lockTaxonomy") return "taxonomy"
+  if ((method === "getSchedule" && args[2] !== "read") || method === "insertSchedule") return "publication schedule or proposal"
+  if ((method === "getProposal" || method === "getAgentProposal") && args[2] === true) return "publication schedule or proposal"
+  if (method === "lockCommenter") return "commenter"
+  if (method === "lockContributors") return "contributors"
+  if ((method === "getCommentThread" && args[3] !== "read") || method === "insertCommentThread") return "discussion"
+  if (method === "lockPending") return "pending comments"
+  if (method === "getComment" && args[2] !== undefined) return "comment"
   return null
 }
 
@@ -64,6 +78,7 @@ function watch(tx: StoreTransaction, report: (method: string) => void, before: (
         sharedPostOnly = false
       }
       if ((method === "getSchedule" && args[2] !== "read" || method === "insertSchedule") && !postLocked) report("schedule before post")
+      if (/^staleDependent/.test(method) && !postLocked) report("stale proposals before post")
       const lock = lockName(method, args)
       if (lock && !taken.has(lock)) {
         const later = [...taken].find(other => ORDER.indexOf(other) > ORDER.indexOf(lock))
@@ -73,7 +88,7 @@ function watch(tx: StoreTransaction, report: (method: string) => void, before: (
       const result = await fn(...args)
       if (method === "lockPolicyVersion") policyLocked = true
       if (method === "lockPost" && args[2] === "update") postLocked = true
-      if (method === "insertEvent") evented = true
+      if (method === "insertEvent" || method === "insertEvents") evented = true
       return result
     }
   }

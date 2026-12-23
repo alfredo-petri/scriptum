@@ -31,7 +31,7 @@ export function portsOf(scriptum) {
 export async function retried(work, signal) {
     for (let attempt = 0;; attempt++) {
         const result = await work();
-        if (result.ok || result.error.code !== "unavailable" || attempt === 2 || signal?.aborted)
+        if (result.ok || result.error.code !== "unavailable" || !result.error.retryable || attempt === 2 || signal?.aborted)
             return result;
         await new Promise(done => setTimeout(done, 100 * 4 ** attempt));
         if (signal?.aborted)

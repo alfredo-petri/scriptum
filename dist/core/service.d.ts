@@ -1,6 +1,8 @@
 import { type BlocksDefinition } from "./blocks.ts";
 import type { Store } from "./store.ts";
 import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, Limits, OperationView, PolicyPort, ProposalView, ListEventsInput, ListPublishedInput, EventPage, CompareInput, MediaStoragePort, MediaUsage, AcknowledgeInput, RestoreInput, RevisionComparison, VariantSummary, MediaView, PublishedLookup, PublishedPage, PublishedView, CreateTermInput, EditorialTermView, ListTermsInput, LocalizeTermInput, TermView, ClockPort, DueReport, DueRunner, ScheduleInput, AgentScheduler, AgentsRunner, ModelRegistryPort, ToolRegistryPort, RunMemoryPort, UnpublishInput, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
+import { type CommunityOptions } from "./community/settings.ts";
+import type { CommunityRunner, CommunitySettingsPort } from "./community/types.ts";
 /**
  * Named points where tests may pause or inject faults. Do not use in production.
  * @deprecated Since 0.3.0; wrap the `Store` port instead. Removed in a later minor release.
@@ -45,6 +47,15 @@ export interface ScriptumOptions {
     checkpoint?: (name: Checkpoint) => void | Promise<void>;
     /** Optional S3a Automation configuration (validated before any command). */
     agents?: AgentsOptions;
+    /**
+     * Contributors, credits and comments. On by default with a store that supports them (`createPostgresStore` does); credits
+     * are off until `credits.enabled`, which waits until every instance runs 0.7.
+     */
+    community?: CommunityOptions;
+    /** Settings of each organization; they can only restrict those of `community` and `limits`. */
+    communitySettings?: CommunitySettingsPort;
+    /** MIME patterns for the avatar of a contributor, default image/*. */
+    avatarImageTypes?: readonly string[];
 }
 export interface Scriptum {
     /** `mediaKeys`: registered keys used by the new revision (document and SEO), sorted. */
@@ -165,5 +176,5 @@ export interface Scriptum {
     /** Call after the host commits a revocation; decisions taken under older versions stop producing effects. */
     advancePolicyVersion(organizationId: string): Promise<number>;
 }
-export declare function createScriptum(options: ScriptumOptions): Scriptum & DueRunner & AgentsRunner & AgentScheduler;
+export declare function createScriptum(options: ScriptumOptions): Scriptum & DueRunner & AgentsRunner & AgentScheduler & CommunityRunner;
 export {};

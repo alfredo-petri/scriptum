@@ -6980,7 +6980,7 @@ export declare const commentDecisions: import("drizzle-orm/pg-core").PgTableWith
             tableName: "scriptum_comment_decisions";
             dataType: "string";
             columnType: "PgText";
-            data: "human" | "policy";
+            data: "policy" | "human";
             driverParam: string;
             notNull: true;
             hasDefault: false;
@@ -7065,7 +7065,7 @@ export declare const commentDecisions: import("drizzle-orm/pg-core").PgTableWith
             tableName: "scriptum_comment_decisions";
             dataType: "string";
             columnType: "PgText";
-            data: "other" | "spam" | "abuse" | "off_topic" | "personal_data" | "legal";
+            data: "spam" | "abuse" | "off_topic" | "personal_data" | "legal" | "other";
             driverParam: string;
             notNull: false;
             hasDefault: false;
@@ -7191,7 +7191,7 @@ export declare const commentReports: import("drizzle-orm/pg-core").PgTableWithCo
             tableName: "scriptum_comment_reports";
             dataType: "string";
             columnType: "PgText";
-            data: "other" | "spam" | "abuse" | "off_topic" | "personal_data" | "legal";
+            data: "spam" | "abuse" | "off_topic" | "personal_data" | "legal" | "other";
             driverParam: string;
             notNull: true;
             hasDefault: false;
@@ -14205,7 +14205,7 @@ export declare const tables: {
                 tableName: "scriptum_comment_decisions";
                 dataType: "string";
                 columnType: "PgText";
-                data: "human" | "policy";
+                data: "policy" | "human";
                 driverParam: string;
                 notNull: true;
                 hasDefault: false;
@@ -14290,7 +14290,7 @@ export declare const tables: {
                 tableName: "scriptum_comment_decisions";
                 dataType: "string";
                 columnType: "PgText";
-                data: "other" | "spam" | "abuse" | "off_topic" | "personal_data" | "legal";
+                data: "spam" | "abuse" | "off_topic" | "personal_data" | "legal" | "other";
                 driverParam: string;
                 notNull: false;
                 hasDefault: false;
@@ -14416,7 +14416,7 @@ export declare const tables: {
                 tableName: "scriptum_comment_reports";
                 dataType: "string";
                 columnType: "PgText";
-                data: "other" | "spam" | "abuse" | "off_topic" | "personal_data" | "legal";
+                data: "spam" | "abuse" | "off_topic" | "personal_data" | "legal" | "other";
                 driverParam: string;
                 notNull: true;
                 hasDefault: false;
