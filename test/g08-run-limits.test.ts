@@ -22,6 +22,10 @@ it("G08: passing maxSteps or maxToolCalls ends the run once, without a reservati
   // Index 5 is not the next step: a worker bug must not end the run.
   expect(refusal(await service.reserveStep(f.worker, { ...lease(steps), stepIndex: 5, estimatedInputTokens: 1 }))).toBe("conflict")
   unwrap(await service.settleStep(f.worker, { ...lease(steps), stepIndex: 0, ...settled }))
+  // A tool call always belongs to a model call that is still open.
+  for (const stepIndex of [0, 1]) {
+    expect(refusal(await service.callRunTool(f.worker, { ...call(steps, "loose", "host:lookup", { term: "a" }), stepIndex }))).toBe("conflict")
+  }
   expect(refusal(await service.reserveStep(f.worker, { ...lease(steps), stepIndex: 1, estimatedInputTokens: 1 }))).toBe("conflict:step_limit")
   await expectEnded(w, f.org.id, steps.runId, "failed", "step_limit")
   expect(await inStore(w, tx => tx.listRunSteps(f.org.id, steps.runId))).toHaveLength(1)

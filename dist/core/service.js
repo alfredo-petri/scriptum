@@ -2960,46 +2960,40 @@ export function createScriptum(options) {
             }
         },
         recoverRetention: async (raw) => {
+            const started = performance.now();
+            const finish = (outcome) => emitTelemetry({
+                command: "recoverRetention", outcome, durationMs: Math.round(performance.now() - started), policyAttempts: 0, packageVersion,
+            });
             if (!agentsStore)
                 return { ok: false, error: new Failure("unavailable", "This store does not support AgentsStore").error };
             try {
-                const data = parse(input.recoverRetention, raw);
-                const org = data.organizationId;
+                const { organizationId: org, runId } = parse(input.recoverRetention, raw);
                 const nowDate = now();
                 const prepared = await store.transaction(async (tx) => {
                     const atx = tx;
-                    const run = await atx.getRun(org, data.runId, "update");
-                    if (!run)
-                        return { kind: "not_found" };
-                    const decision = await atx.getRetentionDecision(org, data.runId, true);
+                    const run = await atx.getRun(org, runId, "update");
+                    const decision = run && await atx.getRetentionDecision(org, runId, true);
                     if (!decision)
-                        return { kind: "not_found" };
+                        return fail("not_found", "Retention decision not found");
                     if (decision.state === "completed" || run.purgedAt !== null)
-                        return { kind: "alreadyPurged" };
-                    const claimed = await claimRetentionAttempt(atx, org, data.runId, decision.decisionId, nowDate);
-                    if (claimed.kind === "active")
-                        return { kind: "active" };
-                    return { kind: "attempt", decision, token: claimed.token };
+                        return null;
+                    const claimed = await claimRetentionAttempt(atx, org, runId, decision.decisionId, nowDate);
+                    return claimed.kind === "active"
+                        ? fail("unavailable", "An active retention attempt exists; retry later")
+                        : { decision, token: claimed.token };
                 });
-                if (prepared.kind === "not_found")
-                    return fail("not_found", "Retention decision not found");
-                if (prepared.kind === "alreadyPurged")
-                    return { ok: true, value: { runId: data.runId, purged: true, alreadyPurged: true } };
-                if (prepared.kind === "active")
-                    return fail("unavailable", "An active retention attempt exists; retry later");
-                const outcome = await runRetentionAfterAttempt(org, data.runId, prepared.decision, prepared.token, now());
-                if (outcome === "purged")
-                    return { ok: true, value: { runId: data.runId, purged: true, alreadyPurged: false } };
-                if (outcome === "alreadyPurged")
-                    return { ok: true, value: { runId: data.runId, purged: true, alreadyPurged: true } };
-                return fail("unavailable", "Retention could not be completed; retry");
+                const outcome = prepared ? await runRetentionAfterAttempt(org, runId, prepared.decision, prepared.token, now()) : "alreadyPurged";
+                if (outcome !== "purged" && outcome !== "alreadyPurged")
+                    fail("unavailable", "Retention could not be completed; retry");
+                finish("ok");
+                return { ok: true, value: { runId, purged: true, alreadyPurged: outcome === "alreadyPurged" } };
             }
             catch (error) {
-                if (error instanceof Failure)
-                    return { ok: false, error: error.error };
-                if (isTransient(error))
-                    return { ok: false, error: new Failure("unavailable", "Retention could not be completed; retry").error };
-                throw error;
+                const failure = error instanceof Failure ? error : isTransient(error) ? new Failure("unavailable", "Retention could not be completed; retry") : null;
+                finish(failure?.error.code ?? "internal_error");
+                if (!failure)
+                    throw error;
+                return { ok: false, error: failure.error };
             }
         },
         reapRuns: async (raw) => {

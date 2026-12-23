@@ -108,6 +108,8 @@ it("G05: writes extend the lease by the claimed duration, and the claimed durati
   unwrap(await one.reserveStep(f.worker, { ...run, stepIndex: 0, estimatedInputTokens: 1 }))
   const [row, [attempt]] = [await runRow(w, f.org.id, runId), await inStore(w, tx => tx.listRunAttempts(f.org.id, runId))]
   expect([row.leaseExpiresAt, attempt!.leaseExpiresAt]).toEqual(Array(2).fill(new Date(w.clock.current + 12_000)))
+  // An external call is only allowed while its lease lasts, even when allowedSeconds is longer.
+  expect(unwrap(await one.callRunTool(f.worker, call(run, "c", "host:lookup", { term: "a" })))).toMatchObject({ validUntil: new Date(w.clock.current + 12_000) })
   w.clock.advance(12_000)
   expect(refusal(await one.renewLease(f.worker, run))).toBe("conflict:lease")
 })
