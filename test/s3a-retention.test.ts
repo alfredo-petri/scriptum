@@ -100,7 +100,7 @@ it("S3a retention: purgeRun clears content once after durable decision, keeps pr
   }
   await store.transaction(async tx => {
     await tx.insertRunToolCall(org.id, runId, {
-      toolCallId: "call-ret", tool: "host:x", argsHash: "a".repeat(64), situation: "allowed", status: null, bytes: null,
+      toolCallId: "call-ret", stepIndex: 0, tool: "host:x", argsHash: "a".repeat(64), situation: "allowed", status: null, bytes: null,
     })
     await tx.insertApproval(org.id, {
       id: randomUUID(), runId, toolCallId: "call-ret", tool: "host:x", effect: "external",

@@ -173,8 +173,8 @@ it("S3a: PostgreSQL AgentsStoreTransaction persists catalog, proposals, memory, 
     expect(await tx.findRunByIntent(org, "h", `intent-${runId}`)).toMatchObject({ id: runId })
     expect(await tx.getRun(org, runId, "update")).toMatchObject({ id: runId, state: "queued" })
   })
-  await db.fresh(`INSERT INTO scriptum_run_tool_calls (organization_id,run_id,tool_call_id,tool,args_hash,situation)
-    VALUES ($1,$2,$3,'propose_revision',$4,'executed')`, [org, runId, toolCallId, "a".repeat(64)])
+  await db.fresh(`INSERT INTO scriptum_run_tool_calls (organization_id,run_id,tool_call_id,tool,step_index,args_hash,situation)
+    VALUES ($1,$2,$3,'propose_revision',0,$4,'executed')`, [org, runId, toolCallId, "a".repeat(64)])
 
   await agentTx(store, async tx => {
     const legacyProposal: AgentProposalRecord = {

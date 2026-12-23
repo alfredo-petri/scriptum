@@ -81,7 +81,7 @@ it("S3a: skill and agent catalog versions are immutable, validated and activated
   })).toMatchObject({ ok: false, error: { code: "invalid_input" } })
   expect(await run.createAgentVersion(human, {
     agentId, expectedLatestNumber: 0, instructions: "Write", skillVersionIds: [],
-    model: { capability: "translate.quality" }, tools: [], autonomy: "propose", outputs: ["revision"], limits: { retentionDays: 1 },
+    model: { capability: "translate.quality" }, tools: [], autonomy: "propose", outputs: ["revision"], limits: { retentionDays: 1 } as never,
   })).toMatchObject({ ok: false, error: { code: "invalid_input" } })
   expect(await run.createAgentVersion(human, {
     agentId, expectedLatestNumber: 0, instructions: "Write", skillVersionIds: [],
@@ -96,7 +96,7 @@ it("S3a: skill and agent catalog versions are immutable, validated and activated
   expect(av1.number).toBe(1)
   expect(modelsCalls).toBeGreaterThan(0)
   expect(toolsCalls).toBeGreaterThan(0)
-  const got = unwrap(await run.getAgentVersion(human, { agentVersionId: av1.agentVersionId })) as Record<string, unknown>
+  const got = unwrap(await run.getAgentVersion(human, { agentVersionId: av1.agentVersionId })) as unknown as Record<string, unknown>
   expect(got).toMatchObject({
     agentVersionId: av1.agentVersionId, agentId, number: 1, skillVersionIds: [v1.skillVersionId],
     tools: ["host:glossary", "mcp:crm/lookup"], autonomy: "propose", outputs: ["translation", "revision"],

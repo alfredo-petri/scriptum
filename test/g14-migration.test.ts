@@ -50,8 +50,8 @@ async function seedCatalog(db: TestDatabase, org: string) {
   await db.fresh(`INSERT INTO scriptum_runs (organization_id,id,intent_id,intent_payload_hash,delegator_id,agent_id,agent_version_id,agent_version,capability,limits,state,task_kind,post_id,target_language,read_languages)
     VALUES ($1,$2,$3,'h','human',$4,$5,'1','{}','{}','queued','revision',$6,'en',ARRAY['en'])`,
     [org, runId, `intent-${runId}`, agentId, versionId, postId])
-  await db.fresh(`INSERT INTO scriptum_run_tool_calls (organization_id,run_id,tool_call_id,tool,args_hash,situation)
-    VALUES ($1,$2,$3,'propose_revision',$4,'executed')`, [org, runId, toolCallId, "a".repeat(64)])
+  await db.fresh(`INSERT INTO scriptum_run_tool_calls (organization_id,run_id,tool_call_id,tool,step_index,args_hash,situation)
+    VALUES ($1,$2,$3,'propose_revision',0,$4,'executed')`, [org, runId, toolCallId, "a".repeat(64)])
   await db.fresh(`INSERT INTO scriptum_operations (organization_id,id,key_hash,payload_hash,delegator_id,post_id,source_language,source_revision_id,target_language,agent,options,limits,generation,status)
     VALUES ($1,$2,$3,'p','seed',$4,'en',$5,'pt-BR','{}','{}','{}','initial','requested')`,
     [org, operationId, `key-${randomUUID()}`, postId, revisionId])
@@ -169,16 +169,16 @@ it("G14: SQL CHECKs for run tool calls, runs, proposals origin combinations and 
   const org = `org-${randomUUID()}`
   const base = await seedCatalog(shared, org)
   // run_tool_calls: invalid situation, args_hash marker, status/bytes parity.
-  await expectReject(shared, `INSERT INTO scriptum_run_tool_calls (organization_id,run_id,tool_call_id,tool,args_hash,situation)
-    VALUES ($1,$2,'bad-tool','x',$3,'bogus')`, [org, base.runId, "a".repeat(64)])
-  await shared.fresh(`INSERT INTO scriptum_run_tool_calls (organization_id,run_id,tool_call_id,tool,args_hash,situation)
-    VALUES ($1,$2,'json-invalid','x','invalid-json','invalid_input')`, [org, base.runId])
-  await expectReject(shared, `INSERT INTO scriptum_run_tool_calls (organization_id,run_id,tool_call_id,tool,args_hash,situation)
-    VALUES ($1,$2,'bad-hash','x','not-a-hash','executed')`, [org, base.runId])
-  await expectReject(shared, `INSERT INTO scriptum_run_tool_calls (organization_id,run_id,tool_call_id,tool,args_hash,situation,status)
-    VALUES ($1,$2,'bad-pair','x',$3,'executed','ok')`, [org, base.runId, "b".repeat(64)])
-  await expectReject(shared, `INSERT INTO scriptum_run_tool_calls (organization_id,run_id,tool_call_id,tool,args_hash,situation,status,bytes)
-    VALUES ($1,$2,'bad-bytes','x',$3,'executed','ok',-1)`, [org, base.runId, "b".repeat(64)])
+  await expectReject(shared, `INSERT INTO scriptum_run_tool_calls (organization_id,run_id,tool_call_id,tool,step_index,args_hash,situation)
+    VALUES ($1,$2,'bad-tool','x',0,$3,'bogus')`, [org, base.runId, "a".repeat(64)])
+  await shared.fresh(`INSERT INTO scriptum_run_tool_calls (organization_id,run_id,tool_call_id,tool,step_index,args_hash,situation)
+    VALUES ($1,$2,'json-invalid','x',0,'invalid-json','invalid_input')`, [org, base.runId])
+  await expectReject(shared, `INSERT INTO scriptum_run_tool_calls (organization_id,run_id,tool_call_id,tool,step_index,args_hash,situation)
+    VALUES ($1,$2,'bad-hash','x',0,'not-a-hash','executed')`, [org, base.runId])
+  await expectReject(shared, `INSERT INTO scriptum_run_tool_calls (organization_id,run_id,tool_call_id,tool,step_index,args_hash,situation,status)
+    VALUES ($1,$2,'bad-pair','x',0,$3,'executed','ok')`, [org, base.runId, "b".repeat(64)])
+  await expectReject(shared, `INSERT INTO scriptum_run_tool_calls (organization_id,run_id,tool_call_id,tool,step_index,args_hash,situation,status,bytes)
+    VALUES ($1,$2,'bad-bytes','x',0,$3,'executed','ok',-1)`, [org, base.runId, "b".repeat(64)])
 
   // runs: end_reason includes agent_archived; scope coherence; immutability and task_input clearing.
   const runId = randomUUID()
@@ -289,14 +289,14 @@ it("G14: triggers for memory, steps, attempts, approvals, retention and proposal
   await expectReject(shared, `DELETE FROM scriptum_run_memory WHERE organization_id=$1 AND run_id=$2`, [org, memRun])
 
   // run_steps
-  await shared.fresh(`INSERT INTO scriptum_run_steps (organization_id,run_id,step_index,attempt,reserved_micros) VALUES ($1,$2,0,1,100)`, [org, base.runId])
+  await shared.fresh(`INSERT INTO scriptum_run_steps (organization_id,run_id,step_index,attempt,estimated_input_tokens,granted_max_output_tokens,reserved_micros) VALUES ($1,$2,0,1,10,1000,100)`, [org, base.runId])
   await shared.fresh(`UPDATE scriptum_run_steps SET cost_micros=90, settled_at=clock_timestamp() WHERE organization_id=$1 AND run_id=$2 AND step_index=0`, [org, base.runId])
   await expectReject(shared, `UPDATE scriptum_run_steps SET cost_micros=80 WHERE organization_id=$1 AND run_id=$2 AND step_index=0`, [org, base.runId])
   await expectReject(shared, `DELETE FROM scriptum_run_steps WHERE organization_id=$1 AND run_id=$2 AND step_index=0`, [org, base.runId])
 
   // run_attempts
-  await shared.fresh(`INSERT INTO scriptum_run_attempts (organization_id,run_id,attempt,lease_hash,executor_id,lease_expires_at)
-    VALUES ($1,$2,1,'hash','exec',clock_timestamp()+interval '1 minute')`, [org, base.runId])
+  await shared.fresh(`INSERT INTO scriptum_run_attempts (organization_id,run_id,attempt,lease_hash,executor_id,lease_ms,lease_expires_at)
+    VALUES ($1,$2,1,'hash','exec',60000,clock_timestamp()+interval '1 minute')`, [org, base.runId])
   await shared.fresh(`UPDATE scriptum_run_attempts SET lease_expires_at=lease_expires_at+interval '1 minute' WHERE organization_id=$1 AND run_id=$2 AND attempt=1`, [org, base.runId])
   await shared.fresh(`UPDATE scriptum_run_attempts SET ended_at=clock_timestamp(), end_reason='worker_failed' WHERE organization_id=$1 AND run_id=$2 AND attempt=1`, [org, base.runId])
   await expectReject(shared, `UPDATE scriptum_run_attempts SET end_reason='completed' WHERE organization_id=$1 AND run_id=$2 AND attempt=1`, [org, base.runId])

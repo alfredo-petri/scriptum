@@ -69,7 +69,7 @@ it("S3a proposals: revision run proposals read/decision views have exact keys an
     result: content("Revisionado", "revisionado"), usage: null, decidedBy: null, acceptedRevisionId: null,
   }
   await store.transaction(async tx => {
-    await tx.insertRunToolCall(org.id, f.runId, { toolCallId: "call-r", tool: "propose_revision", argsHash: "a".repeat(64), situation: "executed", status: null, bytes: null })
+    await tx.insertRunToolCall(org.id, f.runId, { toolCallId: "call-r", stepIndex: 0, tool: "propose_revision", argsHash: "a".repeat(64), situation: "executed", status: null, bytes: null })
     await tx.insertAgentProposal(org.id, proposal)
   })
   const view = unwrapTyped<Record<string, unknown>>(await service.getProposal(ctx, { proposalId: proposal.id }))
@@ -89,7 +89,7 @@ it("S3a proposals: revision run proposals read/decision views have exact keys an
   // Stale on a later variant edit and reject preserves result.
   const proposal2 = { ...proposal, id: randomUUID(), state: "pending" as const, acceptedRevisionId: null, toolCallId: "call-r2" }
   await store.transaction(async tx => {
-    await tx.insertRunToolCall(org.id, f.runId, { toolCallId: "call-r2", tool: "propose_revision", argsHash: "b".repeat(64), situation: "executed", status: null, bytes: null })
+    await tx.insertRunToolCall(org.id, f.runId, { toolCallId: "call-r2", stepIndex: 0, tool: "propose_revision", argsHash: "b".repeat(64), situation: "executed", status: null, bytes: null })
     await tx.insertAgentProposal(org.id, proposal2)
   })
   unwrapTyped(await service.saveDraft(ctx, {
@@ -100,7 +100,7 @@ it("S3a proposals: revision run proposals read/decision views have exact keys an
   // A pending revision proposal can be rejected with only proposal.decide.
   const proposal3 = { ...proposal2, id: randomUUID(), targetBaseRevisionId: accepted.revisionId, toolCallId: "call-r3" }
   await store.transaction(async tx => {
-    await tx.insertRunToolCall(org.id, f.runId, { toolCallId: "call-r3", tool: "propose_revision", argsHash: "c".repeat(64), situation: "executed", status: null, bytes: null })
+    await tx.insertRunToolCall(org.id, f.runId, { toolCallId: "call-r3", stepIndex: 0, tool: "propose_revision", argsHash: "c".repeat(64), situation: "executed", status: null, bytes: null })
     await tx.insertAgentProposal(org.id, proposal3)
   })
   expect(unwrapTyped(await service.rejectProposal(ctx, { proposalId: proposal3.id }))).toEqual({ proposalId: proposal3.id })
@@ -121,7 +121,7 @@ it("S3a proposals: translation task approvals require source.read origin and rev
   await store.transaction(async tx => {
     await tx.updateRun(org.id, f.runId, { state: "awaiting_approval" })
     await tx.insertRunToolCall(org.id, f.runId, {
-      toolCallId: "call-t", tool: "host:x", argsHash: "a".repeat(64), situation: "pending", status: null, bytes: null,
+      toolCallId: "call-t", stepIndex: 0, tool: "host:x", argsHash: "a".repeat(64), situation: "pending", status: null, bytes: null,
     })
     await tx.insertApproval(org.id, {
       id: approvalId, runId: f.runId, toolCallId: "call-t", tool: "host:x", effect: "external",

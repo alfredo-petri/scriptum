@@ -52,6 +52,8 @@ export interface World {
   telemetry: TelemetryEvent[]
   /** Store calls that could take locks after a transaction appended its first event. */
   lockViolations: string[]
+  /** Runs before every store primitive, so a test can stop an instance between two locks. */
+  before?: ((method: string, instance: number, args: unknown[]) => void | Promise<void>) | undefined
   close(): Promise<void>
 }
 
@@ -70,10 +72,12 @@ export async function createWorld(instanceCount = 2, extra: WorldOptions = {}): 
   const telemetry: TelemetryEvent[] = []
   const lockViolations: string[] = []
   const instances: Scriptum[] = []
+  const world: World = { db, policy: undefined as never, instances, hooks, telemetry, lockViolations, close: () => db.drop() }
   const policy = new HostPolicy(organizationId => instances[0]!.advancePolicyVersion(organizationId))
   for (let index = 0; index < instanceCount; index++) {
     instances.push(createScriptum({
-      store: pausingStore(createPostgresStore({ pool: db.pool() }), name => hooks[name]?.(index), method => { lockViolations.push(method) }),
+      store: pausingStore(createPostgresStore({ pool: db.pool() }), name => hooks[name]?.(index), method => { lockViolations.push(method) },
+        (method, args) => world.before?.(method, index, args)),
       policy,
       blocks,
       languages: ["en", "pt-BR", "es"],
@@ -81,7 +85,8 @@ export async function createWorld(instanceCount = 2, extra: WorldOptions = {}): 
       ...extra,
     }))
   }
-  return { db, policy, instances, hooks, telemetry, lockViolations, close: () => db.drop() }
+  world.policy = policy
+  return world
 }
 
 export interface Organization {

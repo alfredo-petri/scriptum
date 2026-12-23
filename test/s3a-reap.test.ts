@@ -58,13 +58,13 @@ async function seedAttemptAndStep(
       delegationId: "delegation-x", leaseHash: "hash", leaseExpiresAt: options.leaseExpiresAt,
     })
     await tx.insertRunAttempt(org, {
-      runId, attempt: 1, leaseHash: "hash", executorId: "exec", claimedAt: at,
+      runId, attempt: 1, leaseHash: "hash", executorId: "exec", claimedAt: at, leaseMs: 60_000,
       leaseExpiresAt: options.leaseExpiresAt, endedAt: null, endReason: null,
     })
     if (options.step !== false) {
       const reserved = options.reserved ?? 100
       await tx.insertRunStep(org, runId, {
-        runId, stepIndex: 0, attempt: 1, reservedMicros: reserved, costMicros: null,
+        runId, stepIndex: 0, attempt: 1, estimatedInputTokens: 10, grantedMaxOutputTokens: 1_000, reservedMicros: reserved, costMicros: null,
         inputTokens: null, outputTokens: null, durationMs: null, finishReason: null, settledAt: null, createdAt: at,
       })
       const period = at.toISOString().slice(0, 7)
@@ -90,12 +90,12 @@ it("S3a reapRuns: expired lease and orphan step requeue to awaiting_approval, ex
     let approvalId = randomUUID()
     let approval2 = randomUUID()
     await f.store.transaction(async tx => {
-      await tx.insertRunToolCall(f.org.id, run.runId, { toolCallId: "c1", tool: "host:x", argsHash: "a".repeat(64), situation: "pending", status: null, bytes: null })
+      await tx.insertRunToolCall(f.org.id, run.runId, { toolCallId: "c1", stepIndex: 0, tool: "host:x", argsHash: "a".repeat(64), situation: "pending", status: null, bytes: null })
       await tx.insertApproval(f.org.id, {
         id: approvalId, runId: run.runId, toolCallId: "c1", tool: "host:x", effect: "external", arguments: { x: 1 },
         state: "pending", decidedBy: null, decidedAt: null, expiresAt: new Date(f.clock.current.getTime() - 1), createdAt: f.clock.current,
       })
-      await tx.insertRunToolCall(f.org.id, run.runId, { toolCallId: "c2", tool: "host:y", argsHash: "b".repeat(64), situation: "pending", status: null, bytes: null })
+      await tx.insertRunToolCall(f.org.id, run.runId, { toolCallId: "c2", stepIndex: 0, tool: "host:y", argsHash: "b".repeat(64), situation: "pending", status: null, bytes: null })
       await tx.insertApproval(f.org.id, {
         id: approval2, runId: run.runId, toolCallId: "c2", tool: "host:y", effect: "external", arguments: null,
         state: "pending", decidedBy: null, decidedAt: null, expiresAt: new Date(f.clock.current.getTime() + 10_000), createdAt: f.clock.current,
@@ -167,7 +167,7 @@ it("S3a reapRuns: max_age/deadline precedence, attempts_exhausted and approved a
     await f.store.transaction(async tx => {
       await tx.updateRun(f.org.id, approvedRun.runId, { state: "awaiting_approval" })
       await tx.insertRunToolCall(f.org.id, approvedRun.runId, {
-        toolCallId: "ca", tool: "host:a", argsHash: "a".repeat(64), situation: "approved", status: null, bytes: null,
+        toolCallId: "ca", stepIndex: 0, tool: "host:a", argsHash: "a".repeat(64), situation: "approved", status: null, bytes: null,
       })
       await tx.insertApproval(f.org.id, {
         id: approvedId, runId: approvedRun.runId, toolCallId: "ca", tool: "host:a", effect: "external",
@@ -205,7 +205,7 @@ it("S3a reapRuns: archived agent runs end agent_archived with agents.enabled fal
     await f.store.transaction(async tx => {
       await tx.updateRun(f.org.id, awaiting.runId, { state: "awaiting_approval" })
       await tx.insertRunToolCall(f.org.id, awaiting.runId, {
-        toolCallId: "c-cancel", tool: "host:x", argsHash: "a".repeat(64), situation: "pending", status: null, bytes: null,
+        toolCallId: "c-cancel", stepIndex: 0, tool: "host:x", argsHash: "a".repeat(64), situation: "pending", status: null, bytes: null,
       })
       await tx.insertApproval(f.org.id, {
         id: approvalId, runId: awaiting.runId, toolCallId: "c-cancel", tool: "host:x", effect: "external",

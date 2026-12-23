@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto"
 import type { z } from "zod"
 import { compareRevisions, topLevel } from "./compare.ts"
 import { checkDefinition, checkDocument, DOCUMENT_FORMAT, type BlocksDefinition } from "./blocks.ts"
-import type { ScheduleRecord, DocumentFormat, OperationRecord, ProposalRecord, PublicationRecord, RevisionRecord, Store, StoreTransaction } from "./store.ts"
+import type { Check, CheckedContent, Meter } from "./command.ts"
+import { conflict, fail, Failure } from "./failure.ts"
+import type { ScheduleRecord, OperationRecord, ProposalRecord, PublicationRecord, RevisionRecord, Store, StoreTransaction } from "./store.ts"
 import type {
   AuthorizationRequest,
   BlockSchema,
@@ -11,12 +13,10 @@ import type {
   Content,
   Context,
   CreatePostInput,
-  ErrorCode,
   Issue,
   JsonObject,
   Limits,
   OperationView,
-  PolicyAction,
   PolicyPort,
   Principal,
   ProposalView,
@@ -53,7 +53,6 @@ import type {
   RevisionRef,
   RevisionState,
   SaveDraftInput,
-  ScriptumError,
   TelemetryEvent,
   TelemetryPort,
   TranslationJob,
@@ -62,11 +61,18 @@ import type {
   VariantView,
 } from "./types.ts"
 import { AGENTS_STORE, ANY_LANGUAGE } from "./types.ts"
-import { AGENTS_STORE_PRIMITIVES, type AgentProposalRecord, type AgentVersionRecord, type AgentRecord, type ApprovalRecord, type BudgetPeriodRecord, type BudgetScopeRecord, type RetentionDecisionRecord, type RunAttemptRecord, type RunRecord, type RunStepRecord, type SkillRecord, type SkillVersionRecord } from "./agents/contracts.ts"
+import { markAgentsRunner } from "./agents/capability.ts"
+import {
+  AGENTS_STORE_PRIMITIVES, type AgentProposalRecord, type AgentVersionRecord, type OrganizationRunRecord, type RetentionAttemptRecord,
+  type RetentionCandidateRecord, type RetentionDecisionRecord, type RunAttemptRecord, type RunRecord, type RunStepRecord,
+} from "./agents/contracts.ts"
+import { AGENT_DEFAULTS, INHERIT_LIMIT_KEYS, MAX_PERIOD_MICROS, MAX_SAFE_BIGINT, periodOf, safeNumberOrNull, type EffectiveAgentLimits, type EndReason } from "./agents/constants.ts"
 import { AgentsRetentionRequiredError, AgentsStoreRequiredError } from "./agents/errors.ts"
 import { validateToolInputSchema } from "./agents/json-schema.ts"
-import { AGENT_DEFAULTS, INHERIT_LIMIT_KEYS, INSTANCE_ONLY_LIMIT_KEYS, MAX_PERIOD_MICROS, MAX_SAFE_BIGINT, safeNumberOrNull, toBigInt, type EffectiveAgentLimits } from "./agents/constants.ts"
-import { bytes as jsonBytes, defaultLimits, digest, id, schemas, validateDocument, zodIssues } from "./validation.ts"
+import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, queuedEvent, runLimits, settleSteps, type RunLimits } from "./agents/lifecycle.ts"
+import { descriptorHash, isFixedTool } from "./agents/tools.ts"
+import { createWorkerCommands, runTotals } from "./agents/worker.ts"
+import { bytes as jsonBytes, digest, effectiveLimits, hasNul, id, schemas, validateDocument, zodIssues } from "./validation.ts"
 import { packageVersion } from "./version.ts"
 
 /**
@@ -264,19 +270,6 @@ export interface Scriptum {
 
 const POLICY_ATTEMPTS = 3
 
-/** Internal error type shared by service classification; not re-exported from the package entry. */
-export class Failure extends Error {
-  readonly error: ScriptumError
-  constructor(code: ErrorCode, message: string, issues?: Issue[], reason?: string) {
-    super(message)
-    this.error = { code, message, retryable: code === "unavailable", ...(issues ? { issues } : {}), ...(reason ? { reason } : {}) }
-  }
-}
-
-const fail = (code: ErrorCode, message: string, issues?: Issue[], reason?: string): never => { throw new Failure(code, message, issues, reason) }
-const conflict = (reason: string, message = reason): never => fail("conflict", message, undefined, reason)
-const accessDenied = (reason: string, message = reason): never => fail("access_denied", message, undefined, reason)
-
 function isTransient(error: unknown): boolean {
   for (let current: unknown = error; current; current = (current as { cause?: unknown }).cause) {
     const code = (current as { code?: unknown }).code
@@ -290,27 +283,13 @@ function isTransientError(error: unknown): boolean {
   return isTransient(error) || (error instanceof Failure && error.error.code === "unavailable")
 }
 
-interface Check {
-  principal: Principal
-  action: PolicyAction
-  language: string
-  postId?: string
-  agentId?: string
-  agentVersionId?: string
-  runId?: string
-}
-
-interface Meter {
-  policyAttempts: number
-  usage?: TranslationUsage
-}
-
 const RETRY = Symbol("retry")
 
 /** Opaque cursors: versioned, bound to the organization (by digest) and, for listings, to the language. */
 type CursorBody =
   | { v: 2; k: "events"; o: string; p: number; e: string | null }
   | { v: 1; k: "published"; o: string; l: string; f: string; t: string; p: string }
+  | { v: 1; k: "agents" | "skills"; o: string; key: string }
   | { v: 1; k: "runs"; o: string; t: string; id: string }
   | { v: 1; k: "retention"; o: string; t: string; id: string }
   | { v: 1; k: "reapRuns"; organizationId: string; runId: string }
@@ -391,6 +370,24 @@ function decodeDueCursor(cursor: string): { cutoff: DueUtcInstant; after: DueCur
   return { cutoff, after: { publishAt, id: rowId, organizationId } }
 }
 
+/** Catalog listings are ordered by their key, unique per organization. */
+function catalogPage<T extends { key: string }>(organizationId: string, kind: "agents" | "skills", rows: T[], cursor: string | null | undefined, limit: number) {
+  let after: string | null = null
+  if (cursor) {
+    const body = decodeCursor(cursor)
+    if (body.v !== 1 || body.k !== kind || body.o !== tenant(organizationId) || typeof body.key !== "string") {
+      return fail("invalid_input", "The cursor does not belong to this listing", [{ path: "cursor", message: "Invalid cursor" }])
+    }
+    after = body.key
+  }
+  // The database orders keys by its own collation; the cursor names the last item instead of comparing text here.
+  const start = after === null ? 0 : rows.findIndex(row => row.key === after) + 1
+  const items = rows.slice(start, start + limit)
+  const last = items.at(-1)
+  const more = last !== undefined && start + limit < rows.length
+  return { items, cursor: more ? encodeCursor({ v: 1, k: kind, o: tenant(organizationId), key: last.key }) : null }
+}
+
 function encodeRunsCursor(organizationId: string, t: string, idValue: string) {
   return encodeCursor({ v: 1, k: "runs", o: tenant(organizationId), t, id: idValue })
 }
@@ -440,8 +437,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
   const registry = options.content
   if (!registry && !blocks) throw new Error("createScriptum needs a block registry (`content`) or a `blocks` schema")
   if (registry) checkDefinition(registry)
-  const limits: Limits = { ...defaultLimits, ...options.limits }
-  limits.termDepth = Number.isFinite(limits.termDepth) ? Math.min(3, limits.termDepth) : 3
+  const limits: Limits = effectiveLimits(options.limits)
   const input = schemas(limits, options.languages)
   const agentLimits: EffectiveAgentLimits = { ...AGENT_DEFAULTS, ...(options.limits ?? {}) }
   const checkpoint = async (name: Checkpoint) => { await options.checkpoint?.(name) }
@@ -461,6 +457,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
     const started = performance.now()
     const meter: Meter = { policyAttempts: 0 }
     const finish = (outcome: TelemetryEvent["outcome"]) => {
+      if (meter.silent) return
       emitTelemetry({
         command: name,
         outcome,
@@ -468,6 +465,8 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         policyAttempts: meter.policyAttempts,
         packageVersion,
         ...(meter.usage ? { usage: meter.usage } : {}),
+        // A refused tool call reports only the base fields, without the model of the run.
+        ...(meter.agent && !(name === "callRunTool" && outcome === "access_denied") ? { agent: meter.agent } : {}),
       })
     }
     try {
@@ -492,12 +491,6 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
     const parsed = schema.safeParse(value)
     if (!parsed.success) fail("invalid_input", "Invalid input", zodIssues(parsed.error))
     return parsed.data as z.output<S>
-  }
-
-  interface CheckedContent {
-    format: DocumentFormat
-    /** Media key → accepted MIME types of each use, including the SEO image. */
-    media: Map<string, (readonly string[])[]>
   }
 
   async function validContent(content: Content): Promise<CheckedContent> {
@@ -594,9 +587,11 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
   /**
    * Authorizes under the current policy version, then performs the work in a transaction
    * that holds that version with a shared lock. A revocation committed in between forces
-   * a fresh decision; after the last attempt nothing is written.
+   * a fresh decision; after the last attempt nothing is written. `prepare` asks host ports between the
+   * decision and the transaction, so no lock waits for them; `work` returns RETRY when that answer became stale.
    */
-  async function authorized<T>(ctx: Context, meter: Meter, checks: Check[], work: (tx: StoreTransaction) => Promise<T>): Promise<T> {
+  async function authorized<T, P = undefined>(ctx: Context, meter: Meter, checks: Check[],
+    work: (tx: StoreTransaction, prepared: P) => Promise<T | typeof RETRY>, prepare?: () => Promise<P>): Promise<T> {
     const organizationId = ctx.organizationId
     for (let attempt = 1; attempt <= POLICY_ATTEMPTS; attempt++) {
       meter.policyAttempts = attempt
@@ -617,12 +612,14 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         }
         if (!allowed) fail("access_denied", "Access denied")
       }
+      const prepared = await prepare?.() as P
       await checkpoint("authorized")
       const outcome = await store.transaction(async tx => {
         const locked = await tx.lockPolicyVersion(organizationId)
         await checkpoint("policy.locked")
         if (locked !== version) return RETRY
-        return { value: await work(tx) }
+        const value = await work(tx, prepared)
+        return value === RETRY ? RETRY : { value }
       })
       if (outcome !== RETRY) return outcome.value
     }
@@ -992,7 +989,6 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
     })
   }
 
-  const periodOf = (date: Date) => date.toISOString().slice(0, 7)
   const validPeriod = (period: string) => {
     if (!/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(period)) return false
     const year = Number(period.slice(0, 4))
@@ -1066,6 +1062,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
   function normalizeTaskInfo(rawTask: unknown): { taskInput: JsonObject; scope: RunScopeColumns } {
     const parsed = parsePrefixed(input.runTask, rawTask, "task")
     if (jsonBytes(parsed) > 16_384) fail("invalid_input", "Task input is too large", [{ path: "task", message: "Task input is limited to 16 KiB" }])
+    if (hasNul(parsed)) fail("invalid_input", "Invalid input", [{ path: "task.input", message: "NUL characters are not allowed" }])
     if (parsed.kind === "revision") {
       const readLanguages = [...(parsed.readLanguages ?? [parsed.targetLanguage])]
       if (new Set(readLanguages).size !== readLanguages.length || !readLanguages.includes(parsed.targetLanguage)) {
@@ -1085,61 +1082,76 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
     }
   }
 
-  function resolveRunLimits(versionLimits: JsonObject, overrideRaw: unknown): Record<string, number> {
-    const base: Record<string, number> = {}
-    const defaults = AGENT_DEFAULTS as unknown as Record<string, number>
+  /** Limits only narrow: instance → agent version → run, field by field. */
+  function narrowLimits(ceiling: RunLimits, overrides: { [K in keyof RunLimits]?: number | undefined } | undefined, owner: string): RunLimits {
+    const narrowed = {} as RunLimits
     for (const key of INHERIT_LIMIT_KEYS) {
-      const value = versionLimits[key]
-      base[key] = typeof value === "number" && Number.isSafeInteger(value) ? value : defaults[key]!
-    }
-    if (overrideRaw !== undefined) {
-      if (typeof overrideRaw !== "object" || overrideRaw === null || Array.isArray(overrideRaw)) {
-        fail("invalid_input", "Invalid limits", [{ path: "limits", message: "Expected an object" }])
+      const value = overrides?.[key]
+      if (value !== undefined && value > ceiling[key]) {
+        fail("invalid_input", `Limits.${key} exceeds the ${owner} limit`, [{ path: `limits.${key}`, message: `Exceeds the ${owner} limit` }])
       }
-      for (const key of Object.keys(overrideRaw as Record<string, unknown>)) {
-        if (!(INHERIT_LIMIT_KEYS as readonly string[]).includes(key)) {
-          fail("invalid_input", `Limits.${key} is not accepted on a run`, [{ path: `limits.${key}`, message: "Not inheritable" }])
-        }
-      }
-      const override = parsePrefixed(input.runLimits, overrideRaw, "limits") as Record<string, number | undefined>
-      for (const [key, value] of Object.entries(override)) {
-        if (value === undefined) continue
-        if (value > base[key]!) fail("invalid_input", `Limits.${key} exceeds the version limit`, [{ path: `limits.${key}`, message: "Value exceeds the agent version limit" }])
-        base[key] = value
-      }
+      narrowed[key] = value ?? ceiling[key]
     }
-    if (base.maxOutputTokens! > agentLimits.maxTokensPerStep) {
-      fail("invalid_input", "Limits.maxOutputTokens exceeds the instance ceiling", [{ path: "limits.maxOutputTokens", message: "Exceeds maxTokensPerStep" }])
-    }
-    if (base.maxRunAgeMs! < base.timeoutMs! || base.maxRunAgeMs! < base.approvalMs!) {
+    if (narrowed.maxRunAgeMs < narrowed.timeoutMs || narrowed.maxRunAgeMs < narrowed.approvalMs) {
       fail("invalid_input", "Limits.maxRunAgeMs must be at least timeoutMs and approvalMs", [{ path: "limits.maxRunAgeMs", message: "Too small" }])
     }
-    return base
+    return narrowed
   }
 
-  function runAggregates(steps: RunStepRecord[]) {
-    let inputTokens = 0
-    let outputTokens = 0
-    let hasUsage = false
-    let cost = 0n
-    let costUnsafe = false
-    for (const step of steps) {
-      if (step.inputTokens !== null || step.outputTokens !== null) {
-        hasUsage = true
-        inputTokens += step.inputTokens ?? 0
-        outputTokens += step.outputTokens ?? 0
-      }
-      if (step.costMicros !== null) {
-        const safe = safeNumberOrNull(step.costMicros)
-        if (safe === null) costUnsafe = true
-        else cost += BigInt(safe)
-      }
-    }
-    return {
-      usage: hasUsage ? { inputTokens, outputTokens } : null,
-      costMicros: costUnsafe || cost > MAX_SAFE_BIGINT ? null : Number(cost),
+  /** Answer of a host port, kept until the transaction reaches the point where it matters. */
+  type Described<T> = { value: T } | "unavailable"
+  async function described<T>(ask: () => Promise<T> | undefined): Promise<Described<T | null>> {
+    try {
+      return { value: await ask() ?? null }
+    } catch {
+      return "unavailable"
     }
   }
+  type ModelAnswer = Awaited<ReturnType<ModelRegistryPort["describe"]>>
+  type ToolAnswer = Awaited<ReturnType<ToolRegistryPort["describe"]>>
+  const describeModel = (organizationId: string, capability: string) =>
+    described<ModelAnswer>(() => options.agents?.models?.describe({ organizationId, capability }))
+  const describeTool = (organizationId: string, toolId: string) =>
+    described<ToolAnswer>(() => options.agents?.tools?.describe({ organizationId, toolId }))
+
+  function frozenModel(capability: string, answer: Described<ModelAnswer>): JsonObject {
+    const invalid = (message: string) => fail("invalid_input", message, [{ path: "model.capability", message }])
+    if (answer === "unavailable") return fail("unavailable", "The model registry could not answer; retry")
+    if (!answer.value) return invalid("Unknown model capability")
+    const { provider, modelId, maxOutputTokens, pricing } = answer.value
+    const within = (value: number | undefined, min: number, max: number) => Number.isSafeInteger(value) && value! >= min && value! <= max
+    if (typeof provider !== "string" || provider.length === 0 || typeof modelId !== "string" || modelId.length === 0) {
+      return invalid("The model needs a provider and an ID")
+    }
+    if (!within(maxOutputTokens, 256, agentLimits.maxTokensPerStep)) return invalid("Model maxOutputTokens is outside the instance ceiling")
+    const { inputMicrosPerMillion, outputMicrosPerMillion } = pricing ?? {}
+    if (!within(inputMicrosPerMillion, 0, agentLimits.maxPriceMicrosPerMillion) || !within(outputMicrosPerMillion, 0, agentLimits.maxPriceMicrosPerMillion)) {
+      return invalid("Model pricing is outside the instance ceiling")
+    }
+    return { capability, provider, modelId, maxOutputTokens, pricing: { inputMicrosPerMillion, outputMicrosPerMillion } }
+  }
+
+  function frozenTool(toolId: string, answer: Described<ToolAnswer> | null): JsonObject {
+    if (isFixedTool(toolId)) return { toolId, source: "scriptum", effect: toolId === "read_task_variant" ? "read" : "propose", authoring: false }
+    const invalid = (message: string) => fail("invalid_input", message, [{ path: "tools", message: `${message}: ${toolId}` }])
+    if (answer === "unavailable") return fail("unavailable", "The tool registry could not answer; retry")
+    if (!answer?.value) return invalid("Unknown tool")
+    const tool = answer.value
+    if (tool.authoring === true || isAuthoringToolName(toolId)) return invalid("Authoring tools cannot be registered for a run")
+    if (tool.authoring !== false) return invalid("The tool registry must report the authoring mark")
+    if (tool.toolId !== toolId || !toolId.startsWith(`${tool.source}:`)) return invalid("The tool ID must match its source")
+    if (tool.source === "mcp" && tool.effect === "read") return invalid("MCP tools must be external")
+    if (tool.effect !== "read" && tool.effect !== "external") return invalid("Invalid tool effect")
+    const schema = validateToolInputSchema(tool.inputSchema)
+    if (!schema.ok) return fail("invalid_input", "Tool input schema is outside the supported JSON Schema subset", [{ path: "tools", message: schema.message }])
+    return {
+      toolId, source: tool.source, effect: tool.effect, inputSchema: schema.value, authoring: false,
+      hash: descriptorHash(tool, toolId, schema.value),
+      ...(tool.server === undefined ? {} : { server: tool.server }),
+      ...(tool.description === undefined ? {} : { description: tool.description }),
+    }
+  }
+
   function stepView(step: RunStepRecord) {
     const hasTokens = step.inputTokens !== null || step.outputTokens !== null
     return {
@@ -1182,16 +1194,14 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
     }
   }
 
-  const isFinalRunState = (state: RunRecord["state"] | string) =>
-    state === "succeeded" || state === "failed" || state === "cancelled"
   const retentionLeaseMs = () => Math.min(agentLimits.leaseMs, 60_000)
   const newAttemptExpiry = (nowDate: Date) => new Date(nowDate.getTime() + retentionLeaseMs())
 
   async function claimRetentionAttempt(
     atx: AgentsStoreTransaction, org: string, runId: string, decisionId: string, nowDate: Date,
   ): Promise<
-    | { kind: "active"; attempt: import("./agents/contracts.ts").RetentionAttemptRecord }
-    | { kind: "attempt"; attempt: import("./agents/contracts.ts").RetentionAttemptRecord; token: string }
+    | { kind: "active"; attempt: RetentionAttemptRecord }
+    | { kind: "attempt"; attempt: RetentionAttemptRecord; token: string }
   > {
     const current = await atx.getCurrentRetentionAttempt(org, runId, true)
     if (current && current.attemptExpiresAt.getTime() > nowDate.getTime()) return { kind: "active", attempt: current }
@@ -1211,8 +1221,8 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
     optionsForDecision: { trigger: "manual" | "automatic"; actorId: string | null; policyVersion: number; nowDate: Date },
   ): Promise<
     | { kind: "completed"; decision: RetentionDecisionRecord }
-    | { kind: "active"; decision: RetentionDecisionRecord; attempt: import("./agents/contracts.ts").RetentionAttemptRecord }
-    | { kind: "attempt"; decision: RetentionDecisionRecord; attempt: import("./agents/contracts.ts").RetentionAttemptRecord; token: string }
+    | { kind: "active"; decision: RetentionDecisionRecord; attempt: RetentionAttemptRecord }
+    | { kind: "attempt"; decision: RetentionDecisionRecord; attempt: RetentionAttemptRecord; token: string }
   > {
     const existing = await atx.getRetentionDecision(org, run.id, false)
     if (existing) {
@@ -1283,7 +1293,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       if (!decision || decision.decisionId !== decisionId) return "superseded"
       if (decision.state === "completed") return "alreadyPurged"
       if (decision.removeRequired && decision.removeConfirmedAt === null) return "superseded"
-      if (!isFinalRunState(run.state)) return "superseded"
+      if (!isFinalRun(run)) return "superseded"
       const current = await atx.getCurrentRetentionAttempt(org, runId, true)
       if (!current || current.tokenHash !== digest(token) || current.decisionId !== decisionId) return "superseded"
       await atx.listRunApprovals(org, runId, true)
@@ -1309,64 +1319,6 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
     return finalized
   }
 
-  async function settleOrphanSteps(
-    tx: StoreTransaction, org: string, run: RunRecord, steps: RunStepRecord[], nowDate: Date,
-  ) {
-    if (steps.length === 0) return
-    const atx = tx as AgentsStoreTransaction
-    const periods = [...new Set(steps.map(step => periodOf(step.createdAt)))].sort()
-    await atx.lockBudgetScope(org, run.agentId)
-    const agentPeriods = new Map<string, BudgetPeriodRecord>()
-    for (const period of periods) {
-      const row = await atx.getBudgetPeriod(org, run.agentId, period, true)
-      if (row) agentPeriods.set(period, row)
-    }
-    await atx.lockBudgetScope(org, null)
-    const orgPeriods = new Map<string, BudgetPeriodRecord>()
-    for (const period of periods) {
-      const row = await atx.getBudgetPeriod(org, null, period, true)
-      if (row) orgPeriods.set(period, row)
-    }
-    const apply = async (map: Map<string, BudgetPeriodRecord>, agentId: string | null, period: string, reserved: number) => {
-      const row = map.get(period)
-      if (!row) return
-      const reservedMicros = budgetInt(row.reservedMicros, "reservedMicros", false)!
-      const settledMicros = budgetInt(row.settledMicros, "settledMicros", false)!
-      const releaseAmount = Math.min(reservedMicros, reserved)
-      const total = BigInt(settledMicros) + BigInt(reserved)
-      if (total > BigInt(MAX_PERIOD_MICROS) || total > MAX_SAFE_BIGINT) return fail("unavailable", "The budget period total overflowed")
-      await atx.updateBudgetPeriod(org, row.id, { reservedMicros: reservedMicros - releaseAmount, settledMicros: Number(total) })
-      if (releaseAmount > 0) await atx.insertBudgetLedger(org, { agentId, period, runId: run.id, kind: "release", amountMicros: -releaseAmount })
-      await atx.insertBudgetLedger(org, { agentId, period, runId: run.id, kind: "settle", amountMicros: reserved })
-      map.set(period, { ...row, reservedMicros: reservedMicros - releaseAmount, settledMicros: Number(total) })
-    }
-    for (const step of steps) {
-      const reserved = budgetInt(step.reservedMicros, "reservedMicros", false)!
-      const settled = await atx.settleRunStep(org, run.id, step.stepIndex, {
-        costMicros: reserved, inputTokens: null, outputTokens: null, durationMs: null, finishReason: null, settledAt: nowDate,
-      })
-      if (!settled) continue
-      const period = periodOf(step.createdAt)
-      await apply(agentPeriods, run.agentId, period, reserved)
-      await apply(orgPeriods, null, period, reserved)
-    }
-  }
-
-  function activeMsAt(run: RunRecord, at: Date) {
-    const extra = run.state === "running" && run.activeSince !== null
-      ? Math.max(0, at.getTime() - run.activeSince.getTime())
-      : 0
-    return run.activeMs + extra
-  }
-
-  async function cancelPendingWithCalls(atx: AgentsStoreTransaction, org: string, runId: string) {
-    const pending = (await atx.listRunApprovals(org, runId, true)).filter(approval => approval.state === "pending")
-    for (const approval of pending) {
-      await atx.updateRunToolCall(org, runId, approval.toolCallId, { situation: "cancelled" })
-    }
-    return atx.cancelPendingApprovals(org, runId)
-  }
-
   type RetentionItemOutcome = "purged" | "deferred" | "skipped" | "unavailable"
   async function processRetentionItem(org: string, runId: string, nowDate: Date): Promise<RetentionItemOutcome> {
     const prepared = await store.transaction(async tx => {
@@ -1374,7 +1326,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       await atx.lockPolicyVersion(org) // shared lock only for global ordering (exception iv)
       const policyVersion = await tx.readPolicyVersion(org)
       const run = await atx.getRun(org, runId, "update")
-      if (!run || !isFinalRunState(run.state) || run.purgedAt !== null) return { kind: "skipped" as const }
+      if (!run || !isFinalRun(run) || run.purgedAt !== null) return { kind: "skipped" as const }
       const existing = await atx.getRetentionDecision(org, runId, false)
       if (existing) {
         if (existing.state === "completed") return { kind: "skipped" as const }
@@ -1400,107 +1352,75 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
   }
 
   type ReapItemOutcome = "processed" | "skipped" | "unavailable"
-  async function reapRunItem(org: string, candidate: { id: string; agentId: string }, nowDate: Date): Promise<ReapItemOutcome> {
+  /** Reservations whose own attempt can no longer settle them. */
+  async function orphanSteps(atx: AgentsStoreTransaction, org: string, run: RunRecord, at: Date) {
+    const open = (await atx.listRunSteps(org, run.id, true)).filter(step => step.settledAt === null)
+    if (open.length === 0) return open
+    const attempts = new Map((await atx.listRunAttempts(org, run.id, true)).map(attempt => [attempt.attempt, attempt]))
+    return open.filter(step => {
+      const attempt = attempts.get(step.attempt)
+      return !attempt || step.attempt !== run.currentAttempt || attempt.leaseExpiresAt <= at
+    })
+  }
+
+  async function reapRunItem(org: string, candidate: { id: string; agentId: string }): Promise<ReapItemOutcome> {
     return store.transaction(async tx => {
       const atx = tx as AgentsStoreTransaction
       await atx.lockPolicyVersion(org) // shared lock only for global ordering (exception vii)
       const agent = await atx.lockAgent(org, candidate.agentId, "share")
       const run = await atx.getRun(org, candidate.id, "update")
-      if (!run || isFinalRunState(run.state)) return "skipped"
+      if (!run) return "skipped"
+      const at = now()
+      if (isFinalRun(run)) {
+        // The last worker had until its lease expired to report the real usage of an open step.
+        const orphans = await orphanSteps(atx, org, run, at)
+        await settleSteps(atx, org, run, orphans.map(atReservedValue), at)
+        return orphans.length > 0 ? "processed" : "skipped"
+      }
       const approvals = await atx.listRunApprovals(org, run.id, true)
-      const steps = await atx.listRunSteps(org, run.id, true)
-      const limits = run.limits as Record<string, unknown>
-      const maxAgeMs = typeof limits.maxRunAgeMs === "number" ? limits.maxRunAgeMs : agentLimits.maxRunAgeMs
-      const timeoutMs = typeof limits.timeoutMs === "number" ? limits.timeoutMs : agentLimits.timeoutMs
-      const maxAttempts = typeof limits.maxAttempts === "number" ? limits.maxAttempts : agentLimits.maxAttempts
-      const activeMs = activeMsAt(run, nowDate)
-      const maxAgeExpired = nowDate.getTime() - run.createdAt.getTime() >= maxAgeMs
-      const deadlineExpired = activeMs >= timeoutMs
-      const terminalReason: string | null = maxAgeExpired ? "max_age" : deadlineExpired ? "deadline" : null
-      const archived = agent?.state === "archived"
-      const leaseExpired = run.state === "running"
-        && (run.leaseExpiresAt === null || run.leaseExpiresAt.getTime() <= nowDate.getTime())
-      const openSteps = steps.filter(step => step.settledAt === null)
-      const orphanSteps = openSteps.filter(step => leaseExpired || run.state !== "running" || step.attempt !== run.currentAttempt)
-
-      const terminate = async (reason: string) => {
-        const pending = approvals.filter(approval => approval.state === "pending")
-        for (const approval of pending) {
-          await atx.updateRunToolCall(org, run.id, approval.toolCallId, { situation: "cancelled" })
-        }
-        await atx.cancelPendingApprovals(org, run.id)
-        if (run.currentAttempt > 0) await atx.endRunAttempt(org, run.id, run.currentAttempt, nowDate, reason)
-        await settleOrphanSteps(tx, org, run, openSteps, nowDate)
-        await atx.updateRun(org, run.id, {
-          state: "failed", endReason: reason, endedAt: nowDate, activeMs, activeSince: null,
-          leaseHash: null, leaseExpiresAt: null,
-        })
-        await tx.insertEvent(org, { type: "run.failed", postId: null, data: { runId: run.id, endReason: reason } })
+      const orphans = await orphanSteps(atx, org, run, at)
+      const terminate = async (endReason: EndReason) => {
+        await tx.insertEvent(org, await endRun(atx, org, run, { state: "failed", endReason, settle: orphans }, at))
+        return "processed" as const
       }
+      const expired = expiredReason(run, at)
+      if (expired) return terminate(expired)
+      if (agent?.state === "archived" && run.state !== "running") return terminate("agent_archived")
+      const leaseLost = run.state === "running" && (run.leaseExpiresAt === null || run.leaseExpiresAt <= at)
+      if (leaseLost && run.currentAttempt >= runLimits(run).maxAttempts) return terminate("attempts_exhausted")
 
-      if (terminalReason !== null) {
-        await terminate(terminalReason)
-        return "processed"
-      }
-      if (archived && (run.state === "queued" || run.state === "awaiting_approval")) {
-        await terminate("agent_archived")
-        return "processed"
-      }
-
-      const events: { type: string; data: Record<string, string | number | boolean | null> }[] = []
       const pending = approvals.filter(approval => approval.state === "pending")
-      const expiring = pending.filter(approval => approval.expiresAt !== null && approval.expiresAt.getTime() <= nowDate.getTime())
+      const expiring = pending.filter(approval => approval.expiresAt !== null && approval.expiresAt <= at)
       for (const approval of expiring) {
-        await atx.decideApproval(org, approval.id, "expired", null, nowDate)
+        await atx.decideApproval(org, approval.id, "expired", null, at)
         await atx.updateRunToolCall(org, run.id, approval.toolCallId, { situation: "expired" })
-        events.push({ type: "approval.expired", data: { approvalId: approval.id, runId: run.id } })
       }
-      const remainingPending = pending.filter(approval => !expiring.includes(approval))
-      let changed = expiring.length > 0
-
-      if (leaseExpired) {
-        if (openSteps.length > 0) await settleOrphanSteps(tx, org, run, openSteps, nowDate)
-        if (run.currentAttempt >= maxAttempts) {
-          for (const approval of remainingPending) {
-            await atx.updateRunToolCall(org, run.id, approval.toolCallId, { situation: "cancelled" })
-          }
-          await atx.cancelPendingApprovals(org, run.id)
-          if (run.currentAttempt > 0) await atx.endRunAttempt(org, run.id, run.currentAttempt, nowDate, "attempts_exhausted")
-          await atx.updateRun(org, run.id, {
-            state: "failed", endReason: "attempts_exhausted", endedAt: nowDate, activeMs, activeSince: null,
-            leaseHash: null, leaseExpiresAt: null,
-          })
-          events.push({ type: "run.failed", data: { runId: run.id, endReason: "attempts_exhausted" } })
-          for (const event of events) await tx.insertEvent(org, { type: event.type, postId: null, data: event.data })
-          return "processed"
-        }
-        if (run.currentAttempt > 0) await atx.endRunAttempt(org, run.id, run.currentAttempt, nowDate, null)
-        const target = remainingPending.length > 0 ? "awaiting_approval" : "queued"
+      await settleSteps(atx, org, run, orphans.map(atReservedValue), at)
+      const events = expiring.map(approval => ({ type: "approval.expired", postId: null, data: { approvalId: approval.id, runId: run.id } }))
+      const waiting = pending.length > expiring.length
+      const requeued = !waiting && (leaseLost || run.state === "awaiting_approval")
+      if (leaseLost) {
+        if (run.currentAttempt > 0) await atx.endRunAttempt(org, run.id, run.currentAttempt, at, null)
         await atx.updateRun(org, run.id, {
-          state: target, endReason: null, activeMs, activeSince: null, leaseHash: null, leaseExpiresAt: null,
+          state: waiting ? "awaiting_approval" : "queued", activeMs: activeMsAt(run, at), activeSince: null, leaseHash: null, leaseExpiresAt: null,
         })
-        events.push(target === "awaiting_approval"
-          ? { type: "run.awaiting_approval", data: { runId: run.id } }
-          : { type: "run.queued", data: { runId: run.id } })
-        for (const event of events) await tx.insertEvent(org, { type: event.type, postId: null, data: event.data })
-        return "processed"
+      } else if (requeued) {
+        await atx.updateRun(org, run.id, { state: "queued" })
       }
-
-      if (orphanSteps.length > 0) {
-        await settleOrphanSteps(tx, org, run, orphanSteps, nowDate)
-        changed = true
-      }
-      if (run.state === "awaiting_approval" && remainingPending.length === 0) {
-        await atx.updateRun(org, run.id, { state: "queued", endReason: null, leaseHash: null, leaseExpiresAt: null })
-        events.push({ type: "run.queued", data: { runId: run.id } })
-        changed = true
-      }
-      for (const event of events) await tx.insertEvent(org, { type: event.type, postId: null, data: event.data })
-      return changed ? "processed" : "skipped"
+      for (const event of events) await tx.insertEvent(org, event)
+      if (requeued) await tx.insertEvent(org, queuedEvent(run))
+      else if (leaseLost) await tx.insertEvent(org, { type: "run.awaiting_approval", postId: null, data: { runId: run.id } })
+      return expiring.length > 0 || orphans.length > 0 || leaseLost || requeued ? "processed" : "skipped"
     })
   }
 
-  return {
+  const worker = createWorkerCommands({
+    store, policy, tools: options.agents?.tools, enabled: agentsEnabled, maxTokensPerStep: agentLimits.maxTokensPerStep,
+    requireApproval: { tools: options.agents?.requireApproval?.tools ?? [], effects: options.agents?.requireApproval?.effects ?? [] },
+    input, now, command, parse, validContent, verifyMedia, verifyTerms, contentOf,
+  })
+
+  const service: Scriptum & DueRunner & AgentsRunner = {
     createPost: (ctx, raw) => command("createPost", ctx, async meter => {
       const data = parse(input.createPost, raw)
       const checked = await validContent(data)
@@ -1785,21 +1705,19 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         const mediaKeys = await verifyMedia(tx, org, checked)
         await lockPost(tx, org, operation.postId, "share")
         // The organization budget is locked after the post and before taxonomy (spec 004, Q09).
-        const atx = tx as AgentsStoreTransaction
-        const budgetScope = await atx.lockBudgetScope(org, null)
+        const budgetScope = agentsStore ? await (tx as AgentsStoreTransaction).lockBudgetScope(org, null) : null
         if (budgetScope) {
+          const atx = tx as AgentsStoreTransaction
           const period = periodOf(now())
           let budgetPeriod = await atx.getBudgetPeriod(org, null, period, true)
           if (!budgetPeriod) budgetPeriod = await atx.insertBudgetPeriod(org, null, period, budgetScope.limitMicros)
           const settled = budgetInt(budgetPeriod.settledMicros, "settledMicros", false)!
-          const reserved = budgetInt(budgetPeriod.reservedMicros, "reservedMicros", false)!
           const total = BigInt(settled) + BigInt(usage.costMicros)
           if (total > BigInt(MAX_PERIOD_MICROS) || total > MAX_SAFE_BIGINT) {
             fail("invalid_input", "The budget period total is outside the supported range", [{ path: "usage.costMicros", message: "Period total overflow" }])
           }
-          await atx.updateBudgetPeriod(org, budgetPeriod.id, { settledMicros: Number(total) })
+          await atx.shiftBudgetPeriod(org, budgetPeriod.id, { settledMicros: usage.costMicros, reservedMicros: 0 })
           await atx.insertBudgetLedger(org, { agentId: null, period, runId: null, kind: "debit", amountMicros: usage.costMicros })
-          void reserved
         }
         await verifyTerms(tx, org, data.result.terms)
         const current = (await currentRevisionId(tx, org, operation.postId, operation.sourceLanguage)) === operation.sourceRevisionId
@@ -1833,6 +1751,8 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
             sourceRevisionId: operation.sourceRevisionId,
             targetBaseRevisionId: operation.targetBaseRevisionId,
             state: proposal.state,
+            kind: "translation",
+            runId: null,
           },
         })
         return { proposalId: proposal.id, state: proposal.state, created: true, mediaKeys }
@@ -2461,24 +2381,13 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       human(ctx)
       const org = ctx.organizationId
       const checks: Check[] = [{ principal: actor(ctx), action: "agent.manage", language: ANY_LANGUAGE }]
-      const effectiveLimits = { ...AGENT_DEFAULTS, ...(options.limits ?? {}) } as typeof AGENT_DEFAULTS
       const allowedAutonomy = (options.agents?.allowedAutonomy ?? ["supervised", "propose"]) as readonly ("supervised" | "propose")[]
       if (!allowedAutonomy.includes(data.autonomy)) fail("invalid_input", "Autonomy is not allowed by the instance", [{ path: "autonomy", message: "Not in allowedAutonomy" }])
       if (new Set(data.outputs).size !== data.outputs.length) fail("invalid_input", "Duplicate proposal outputs")
-      const inheritKeys = ["maxSteps", "maxOutputTokens", "maxCostMicros", "maxToolCalls", "maxAttempts", "timeoutMs", "maxRunAgeMs", "approvalMs", "allowedSeconds", "leaseMs"] as const
-      const instanceOnly = ["retentionDays", "pageSize", "maxTokensPerStep", "maxPriceMicrosPerMillion"]
-      const storedLimits: Record<string, number> = {}
-      for (const key of inheritKeys) storedLimits[key] = effectiveLimits[key]
-      for (const [key, value] of Object.entries(data.limits ?? {})) {
-        if (instanceOnly.includes(key) || !(inheritKeys as readonly string[]).includes(key)) fail("invalid_input", `Limits.${key} is not accepted on a version`)
-        if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > (effectiveLimits as Record<string, number>)[key]!) {
-          return fail("invalid_input", `Invalid limits.${key}`, [{ path: `limits.${key}`, message: "Exceeds the instance limit" }])
-        }
-        storedLimits[key] = value
-      }
-      return authorized(ctx, meter, checks, async tx => {
+      const storedLimits = narrowLimits(agentLimits, data.limits, "instance")
+      return authorized(ctx, meter, checks, async (tx, described) => {
         const atx = tx as AgentsStoreTransaction
-        const agent = (await atx.lockAgent(org, data.agentId, "update")) ?? fail("not_found", "Agent not found")
+        if (!(await atx.lockAgent(org, data.agentId, "update"))) fail("not_found", "Agent not found")
         const latest = await atx.getLatestAgentVersionNumber(org, data.agentId)
         if (latest !== data.expectedLatestNumber) fail("conflict", "The agent changed since the expected version was read")
         const skillRequired = new Set<string>()
@@ -2495,65 +2404,23 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         for (const required of skillRequired) {
           if (!toolSet.has(required)) fail("invalid_input", "A skill requires a tool missing from the version", [{ path: "tools", message: `Missing ${required}` }])
         }
-        const models = options.agents?.models
-        const toolsPort = options.agents?.tools
-        let model: { capability: string } & { provider: string; modelId: string; maxOutputTokens: number; pricing: { inputMicrosPerMillion: number; outputMicrosPerMillion: number } }
-        try {
-          const described = models ? await models.describe({ organizationId: org, capability: data.model.capability }) : null
-          if (!described) return fail("invalid_input", "Unknown model capability", [{ path: "model.capability", message: "Not registered" }])
-          const { maxOutputTokens, pricing } = described
-          if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 256 || maxOutputTokens > effectiveLimits.maxTokensPerStep) return fail("invalid_input", "Model maxOutputTokens is outside the instance ceiling")
-          if (!Number.isSafeInteger(pricing?.inputMicrosPerMillion) || !Number.isSafeInteger(pricing?.outputMicrosPerMillion)
-            || pricing.inputMicrosPerMillion < 0 || pricing.outputMicrosPerMillion < 0
-            || pricing.inputMicrosPerMillion > effectiveLimits.maxPriceMicrosPerMillion || pricing.outputMicrosPerMillion > effectiveLimits.maxPriceMicrosPerMillion) {
-            return fail("invalid_input", "Model pricing is outside the instance ceiling")
-          }
-          model = { capability: data.model.capability, provider: described.provider, modelId: described.modelId, maxOutputTokens, pricing }
-        } catch (error) {
-          if (error instanceof Failure) throw error
-          return fail("unavailable", "The model registry could not answer; retry")
-        }
-        const fixed = new Set(["read_task_variant", "propose_revision", "propose_translation"])
-        const frozenTools: Record<string, unknown>[] = []
-        for (const toolId of data.tools) {
-          if (fixed.has(toolId)) {
-            frozenTools.push({ toolId, source: "scriptum", effect: toolId === "read_task_variant" ? "read" : "propose", authoring: false })
-            continue
-          }
-          let described
-          try {
-            described = toolsPort ? await toolsPort.describe({ organizationId: org, toolId }) : null
-          } catch {
-            return fail("unavailable", "The tool registry could not answer; retry")
-          }
-          if (!described) return fail("invalid_input", "Unknown tool", [{ path: "tools", message: `Unknown ${toolId}` }])
-          if (described.authoring === true || isAuthoringToolName(toolId)) fail("invalid_input", "Authoring tools cannot be registered for a run")
-          if (described.source === "mcp" && described.effect === "read") fail("invalid_input", "MCP tools must be external")
-          if (described.effect !== "read" && described.effect !== "external") fail("invalid_input", "Invalid tool effect")
-          const checkedSchema = validateToolInputSchema(described.inputSchema)
-          if (!checkedSchema.ok) {
-            return fail("invalid_input", "Tool input schema is outside the supported JSON Schema subset", [{ path: "tools", message: checkedSchema.message }])
-          }
-          const descriptor: Record<string, unknown> = {
-            toolId, source: described.source, effect: described.effect, inputSchema: checkedSchema.value,
-            authoring: false, hash: digest({ toolId, source: described.source, effect: described.effect, inputSchema: checkedSchema.value, description: described.description ?? null }),
-          }
-          if (described.server !== undefined) descriptor.server = described.server
-          if (described.description !== undefined) descriptor.description = described.description
-          frozenTools.push(descriptor)
-        }
+        const model = frozenModel(data.model.capability, described.model)
+        const frozenTools = data.tools.map((toolId, index) => frozenTool(toolId, described.tools[index]!))
         const number = latest + 1
         const agentVersionId = randomUUID()
         const version: AgentVersionRecord = {
           id: agentVersionId, agentId: data.agentId, number, instructions: data.instructions,
-          model: model as unknown as Record<string, never>, tools: frozenTools as Record<string, never>[],
+          model: model, tools: frozenTools,
           autonomy: data.autonomy, outputs: data.outputs, limits: storedLimits,
           skillVersionIds: data.skillVersionIds, createdBy: ctx.actor.id, createdAt: now(),
         }
         await atx.insertAgentVersion(org, version)
         await tx.insertEvent(org, { type: "agent.version_created", postId: null, data: { agentId: data.agentId, agentVersionId, number } })
         return { agentVersionId, number }
-      })
+      }, async () => ({
+        model: await describeModel(org, data.model.capability),
+        tools: await Promise.all(data.tools.map(toolId => isFixedTool(toolId) ? null : describeTool(org, toolId))),
+      }))
     }),
     activateAgentVersion: (ctx, raw) => command("activateAgentVersion", ctx, async meter => {
       if (!agentsEnabled) fail("access_denied", "Automation is disabled")
@@ -2603,8 +2470,11 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       undelegated(ctx)
       const org = ctx.organizationId
       return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.read", language: ANY_LANGUAGE }], async tx => {
-        const agents = (await (tx as AgentsStoreTransaction).listAgents(org)).slice(0, data.limit)
-        return { items: agents.map(agent => ({ agentId: agent.id, key: agent.key, name: agent.name, description: agent.description, state: agent.state, currentVersionId: agent.currentVersionId })), cursor: null }
+        const page = catalogPage(org, "agents", await (tx as AgentsStoreTransaction).listAgents(org), data.cursor, data.limit)
+        return {
+          items: page.items.map(agent => ({ agentId: agent.id, key: agent.key, name: agent.name, description: agent.description, state: agent.state, currentVersionId: agent.currentVersionId })),
+          cursor: page.cursor,
+        }
       })
     }),
     getAgentVersion: (ctx, raw) => command("getAgentVersion", ctx, async meter => {
@@ -2629,8 +2499,8 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       undelegated(ctx)
       const org = ctx.organizationId
       return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.read", language: ANY_LANGUAGE }], async tx => {
-        const list = (await (tx as AgentsStoreTransaction).listSkills(org)).slice(0, data.limit)
-        return { items: list.map(skill => ({ skillId: skill.id, key: skill.key, name: skill.name, description: skill.description })), cursor: null }
+        const page = catalogPage(org, "skills", await (tx as AgentsStoreTransaction).listSkills(org), data.cursor, data.limit)
+        return { items: page.items.map(skill => ({ skillId: skill.id, key: skill.key, name: skill.name, description: skill.description })), cursor: page.cursor }
       })
     }),
     getSkillVersion: (ctx, raw) => command("getSkillVersion", ctx, async meter => {
@@ -2649,7 +2519,6 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       human(ctx)
       const org = ctx.organizationId
       const agentId = data.agentId ?? null
-      const period = periodOf(now())
       const check: Check = {
         principal: actor(ctx), action: "budget.manage", language: ANY_LANGUAGE,
         ...(agentId !== null ? { agentId } : {}),
@@ -2661,8 +2530,10 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
           if (!known) fail("not_found", "Agent not found")
         }
         const scope = await atx.lockBudgetScope(org, agentId)
+        // The month is read under the scope lock: a call that waited across the turn must reach the new period.
+        const period = periodOf(now())
         const expected = scope?.limitMicros ?? null
-        if (expected !== data.expectedLimitMicros) conflict("The budget changed since it was read", "The budget changed since it was read")
+        if (expected !== data.expectedLimitMicros) fail("conflict", "The budget changed since it was read")
         const limitMicros = data.limitMicros
         if (scope === null) await atx.insertBudgetScope(org, agentId, limitMicros)
         else await atx.updateBudgetScope(org, agentId, limitMicros)
@@ -2721,7 +2592,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         ...(data.agentVersionId !== undefined ? { agentVersionId: data.agentVersionId } : {}),
       }
       const checks = startRunChecks(actor(ctx), scope, ids)
-      return authorized(ctx, meter, checks, async tx => {
+      return authorized(ctx, meter, checks, async (tx, prepared) => {
         const atx = tx as AgentsStoreTransaction
         const existing = await atx.findRunByIntent(org, ctx.actor.id, data.intentId)
         if (existing) {
@@ -2732,39 +2603,14 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         const agent = (await atx.lockAgent(org, data.agentId, "share")) ?? fail("not_found", "Agent not found")
         if (agent.state === "archived") return conflict("agent_archived", "Agent is archived")
         const versionId = data.agentVersionId ?? agent.currentVersionId
-        if (!versionId) return conflict("Agent has no current version", "Agent has no current version")
+        if (!versionId) return fail("conflict", "Agent has no current version")
         const version = await atx.getAgentVersion(org, versionId)
         if (!version || version.agentId !== data.agentId) return fail("not_found", "Agent version not found")
         if (!version.outputs.includes(scope.taskKind)) {
-          return conflict("Agent version does not output this task kind", "Agent version does not output this task kind")
+          return fail("conflict", "Agent version does not output this task kind")
         }
-        const versionModel = version.model as unknown as { capability?: unknown }
-        const capability = versionModel.capability
-        if (typeof capability !== "string" || capability.length === 0) {
-          return fail("invalid_input", "Agent version has no model capability")
-        }
-        const models = options.agents?.models
-        let described: Awaited<ReturnType<NonNullable<ModelRegistryPort>["describe"]>> = null
-        try {
-          described = models ? await models.describe({ organizationId: org, capability }) : null
-        } catch {
-          return fail("unavailable", "The model registry could not answer; retry")
-        }
-        if (!described) return fail("invalid_input", "Unknown model capability", [{ path: "model.capability", message: "Not registered" }])
-        const { maxOutputTokens, pricing } = described
-        if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 256 || maxOutputTokens > agentLimits.maxTokensPerStep) {
-          return fail("invalid_input", "Model maxOutputTokens is outside the instance ceiling", [{ path: "model.capability", message: "Out of range" }])
-        }
-        if (!Number.isSafeInteger(pricing?.inputMicrosPerMillion) || !Number.isSafeInteger(pricing?.outputMicrosPerMillion)
-          || pricing.inputMicrosPerMillion < 0 || pricing.outputMicrosPerMillion < 0
-          || pricing.inputMicrosPerMillion > agentLimits.maxPriceMicrosPerMillion
-          || pricing.outputMicrosPerMillion > agentLimits.maxPriceMicrosPerMillion) {
-          return fail("invalid_input", "Model pricing is outside the instance ceiling", [{ path: "model.capability", message: "Pricing out of range" }])
-        }
-        const frozenCapability: JsonObject = {
-          capability, provider: described.provider, modelId: described.modelId,
-          maxOutputTokens, pricing: { inputMicrosPerMillion: pricing.inputMicrosPerMillion, outputMicrosPerMillion: pricing.outputMicrosPerMillion },
-        }
+        if (prepared?.versionId !== version.id) return RETRY
+        const capability = frozenModel(prepared.capability, prepared.model)
         const skills: JsonObject[] = []
         for (const skillVersionId of version.skillVersionIds) {
           const skill = (await atx.getSkillVersion(org, skillVersionId)) ?? fail("unavailable", "A frozen skill version is missing")
@@ -2779,7 +2625,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
           if (record.source === "scriptum") fixedTools.push(record.toolId)
           else toolDescriptors.push(tool)
         }
-        const runLimits = resolveRunLimits(version.limits, data.limits)
+        const limitsOfRun = narrowLimits(runLimits(version), data.limits === undefined ? undefined : parsePrefixed(input.runLimits, data.limits, "limits"), "agent version")
         const budgetScope = await atx.getBudgetScope(org, null, false)
         if (!budgetScope || budgetScope.limitMicros === null) {
           return conflict("budget_unconfigured", "The organization budget is not configured")
@@ -2789,7 +2635,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         const run: RunRecord = {
           id: runId, intentId: data.intentId, intentPayloadHash: payloadHash, delegatorId: ctx.actor.id,
           delegationId: null, agentId: data.agentId, agentVersionId: versionId!, agentVersion: String(version.number),
-          capability: frozenCapability, limits: runLimits as unknown as JsonObject, skills, fixedTools, toolDescriptors,
+          capability, limits: limitsOfRun, skills, fixedTools, toolDescriptors,
           state: "queued", endReason: null, currentAttempt: 0, taskKind: scope.taskKind, postId: scope.postId,
           sourceLanguage: scope.sourceLanguage, targetLanguage: scope.targetLanguage, readLanguages: scope.readLanguages,
           taskInput, createdAt, startedAt: null, endedAt: null, purgedAt: null, activeMs: 0, activeSince: null,
@@ -2805,6 +2651,17 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
           type: "run.queued", postId: null, data: { runId, agentId: data.agentId, agentVersionId: versionId! },
         })
         return { runId, state: "queued" as const, agentId: data.agentId, agentVersionId: versionId! }
+      }, async () => {
+        // A repeated intent returns its run even while the model registry is down.
+        const target = await read(async tx => {
+          const atx = tx as AgentsStoreTransaction
+          if (await atx.findRunByIntent(org, ctx.actor.id, data.intentId)) return null
+          const versionId = data.agentVersionId ?? (await atx.getAgent(org, data.agentId))?.currentVersionId
+          return versionId ? atx.getAgentVersion(org, versionId) : null
+        })
+        const capability = target?.model.capability
+        if (!target || typeof capability !== "string") return null
+        return { versionId: target.id, capability, model: await describeModel(org, capability) }
       })
     }),
     getRun: (ctx, raw) => command("getRun", ctx, async meter => {
@@ -2842,7 +2699,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       }
       const taskVisible = canTask && run.purgedAt === null
       const approvalById = new Map(approvals.map(approval => [approval.toolCallId, approval.id]))
-      const aggregates = runAggregates(steps)
+      const aggregates = runTotals(steps)
       const approvalViews = approvals.map(approval => ({
         approvalId: approval.id,
         toolCallId: approval.toolCallId,
@@ -2856,15 +2713,12 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         decidedAt: approval.decidedAt,
       }))
       const proposalViews = proposals.map(proposal => {
-        const base: Record<string, unknown> = { proposalId: proposal.id, kind: proposal.kind, state: proposal.state }
-        if (!canProposalRead) return base
-        base.decidedBy = proposal.decidedBy
-        if (canTask) base.result = proposal.result
-        return base
+        return {
+          proposalId: proposal.id, kind: proposal.kind, state: proposal.state,
+          ...(canProposalRead ? { decidedBy: proposal.decidedBy } : {}),
+          ...(canProposalRead && canTask ? { result: proposal.result } : {}),
+        }
       })
-      const viewArguments = taskVisible && approvalViews.length > 0
-        ? Object.fromEntries(approvalViews.map(approval => [approval.approvalId, approval.arguments]))
-        : null
       return {
         runId: run.id,
         state: run.state,
@@ -2894,7 +2748,6 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         approvals: approvalViews,
         proposals: proposalViews,
         taskInput: taskVisible ? run.taskInput : null,
-        arguments: viewArguments,
         hidden: !taskVisible,
       }
     }),
@@ -2926,13 +2779,11 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         const items = []
         for (const run of visible) {
           const runSteps = await atx.listRunSteps(org, run.id)
-          const aggregates = runAggregates(runSteps)
-          const [runAttempts, runCalls, runApprovals, runProposals] = await Promise.all([
-            atx.listRunAttempts(org, run.id),
-            atx.listRunToolCalls(org, run.id),
-            atx.listRunApprovals(org, run.id),
-            atx.listAgentProposalsByRun(org, run.id),
-          ])
+          const aggregates = runTotals(runSteps)
+          const runAttempts = await atx.listRunAttempts(org, run.id)
+          const runCalls = await atx.listRunToolCalls(org, run.id)
+          const runApprovals = await atx.listRunApprovals(org, run.id)
+          const runProposals = await atx.listAgentProposalsByRun(org, run.id)
           items.push({
             runId: run.id,
             state: run.state,
@@ -2970,20 +2821,8 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         const atx = tx as AgentsStoreTransaction
         const run = await atx.getRun(org, runId, "update")
         if (!run) fail("not_found", "Run not found")
-        if (run!.state === "succeeded" || run!.state === "failed" || run!.state === "cancelled") {
-          conflict(run!.endReason ?? "cancelled", "The run is already final")
-        }
-        const cancelledAt = now()
-        await cancelPendingWithCalls(atx, org, runId)
-        if (run!.currentAttempt > 0) await atx.endRunAttempt(org, runId, run!.currentAttempt, cancelledAt, "cancelled")
-        const extraActive = run!.state === "running" && run!.activeSince !== null
-          ? Math.max(0, cancelledAt.getTime() - run!.activeSince.getTime())
-          : 0
-        await atx.updateRun(org, runId, {
-          state: "cancelled", endReason: "cancelled", endedAt: cancelledAt,
-          activeMs: run!.activeMs + extraActive, activeSince: null, leaseHash: null, leaseExpiresAt: null,
-        })
-        await tx.insertEvent(org, { type: "run.cancelled", postId: null, data: { runId } })
+        if (isFinalRun(run!)) conflict(run!.endReason!, "The run is already final")
+        await tx.insertEvent(org, await endRun(atx, org, run!, { state: "cancelled", endReason: "cancelled" }, now()))
         return { runId, state: "cancelled" as const }
       })
     }),
@@ -3013,69 +2852,21 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         if (!run) fail("not_found", "Run not found")
         const approval = await atx.getApproval(org, data.approvalId, true)
         if (!approval || approval.runId !== run!.id) fail("not_found", "Approval not found")
-        if (approval!.state !== "pending") conflict("The approval is no longer pending", "The approval is no longer pending")
-        if (run!.state === "succeeded" || run!.state === "failed" || run!.state === "cancelled") {
-          conflict(run!.endReason ?? "cancelled", "The run is already final")
-        }
-        if (run!.state !== "awaiting_approval") {
-          conflict("not_awaiting_approval", "The run is not awaiting approval")
-        }
-        const decidedAt = now()
-        await atx.decideApproval(org, data.approvalId, data.decision, ctx.actor.id, decidedAt)
-        await atx.updateRunToolCall(org, run!.id, approval!.toolCallId, { situation: data.decision === "approved" ? "approved" : "denied" })
+        if (isFinalRun(run!)) conflict(run!.endReason!, "The run is already final")
+        if (approval!.state !== "pending") fail("conflict", "The approval is no longer pending")
+        if (run!.state !== "awaiting_approval") conflict("not_awaiting_approval", "The run is not awaiting approval")
+        await atx.decideApproval(org, data.approvalId, data.decision, ctx.actor.id, now())
+        await atx.updateRunToolCall(org, run!.id, approval!.toolCallId, { situation: data.decision })
+        const requeued = !(await atx.listRunApprovals(org, run!.id)).some(item => item.state === "pending")
+        if (requeued) await atx.updateRun(org, run!.id, { state: "queued" })
         await tx.insertEvent(org, {
           type: "approval.decided", postId: null, data: { approvalId: data.approvalId, runId: run!.id, state: data.decision },
         })
-        const remaining = await atx.listRunApprovals(org, run!.id)
-        if (!remaining.some(item => item.state === "pending")) {
-          await atx.updateRun(org, run!.id, { state: "queued", endReason: null, leaseHash: null, leaseExpiresAt: null })
-          await tx.insertEvent(org, {
-            type: "run.queued", postId: null, data: { runId: run!.id, agentId: run!.agentId, agentVersionId: run!.agentVersionId },
-          })
-        }
+        if (requeued) await tx.insertEvent(org, queuedEvent(run!))
         return { approvalId: data.approvalId, state: data.decision }
       })
     }),
-    claimRun: (ctx, raw) => command("claimRun", ctx, async () => {
-      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
-      void raw
-      return fail("unavailable", "Automation command is not available in this milestone")
-    }),
-    renewLease: (ctx, raw) => command("renewLease", ctx, async () => {
-      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
-      void raw
-      return fail("unavailable", "Automation command is not available in this milestone")
-    }),
-    reserveStep: (ctx, raw) => command("reserveStep", ctx, async () => {
-      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
-      void raw
-      return fail("unavailable", "Automation command is not available in this milestone")
-    }),
-    settleStep: (ctx, raw) => command("settleStep", ctx, async () => {
-      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
-      void raw
-      return fail("unavailable", "Automation command is not available in this milestone")
-    }),
-    callRunTool: (ctx, raw) => command("callRunTool", ctx, async () => {
-      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
-      void raw
-      return fail("unavailable", "Automation command is not available in this milestone")
-    }),
-    recordToolResult: (ctx, raw) => command("recordToolResult", ctx, async () => {
-      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
-      void raw
-      return fail("unavailable", "Automation command is not available in this milestone")
-    }),
-    finishRun: (ctx, raw) => command("finishRun", ctx, async () => {
-      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
-      void raw
-      return fail("unavailable", "Automation command is not available in this milestone")
-    }),
-    registerMemoryWrite: (ctx, raw) => command("registerMemoryWrite", ctx, async () => {
-      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
-      void raw
-      return fail("unavailable", "Automation command is not available in this milestone")
-    }),
+    ...worker,
     purgeRun: (ctx, raw) => command("purgeRun", ctx, async meter => {
       const { runId } = parse(input.runRef, raw)
       human(ctx)
@@ -3094,7 +2885,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         const run = await atx.getRun(org, runId, "update")
         if (!run) return fail("not_found", "Run not found")
         if (run.purgedAt !== null) return { kind: "alreadyPurged" as const }
-        if (!isFinalRunState(run.state)) return fail("conflict", "Run is not final")
+        if (!isFinalRun(run)) return fail("conflict", "Run is not final")
         const policyVersion = await tx.readPolicyVersion(org)
         const result = await prepareRetention(atx, org, run, { trigger: "manual", actorId: ctx.actor.id, policyVersion, nowDate: now() })
         if (result.kind === "completed") return { kind: "alreadyPurged" as const }
@@ -3136,7 +2927,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         const org = data.organizationId
         const decoded = data.cursor ? decodeRetentionCursor(org, data.cursor) : null
         const cutoff = new Date(now().getTime() - agentLimits.retentionDays * 86_400_000)
-        let candidates: { rows: import("./agents/contracts.ts").RetentionCandidateRecord[]; hasMore: boolean }
+        let candidates: { rows: RetentionCandidateRecord[]; hasMore: boolean }
         try {
           candidates = await read(tx => (tx as AgentsStoreTransaction).listRetentionCandidates(org, {
             cutoff, after: decoded ? { endedAt: decoded.endedAt, id: decoded.id } : null, limit: data.limit,
@@ -3239,7 +3030,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
           throw error
         }
         const decoded = data.cursor ? decodeReapCursor(data.cursor) : null
-        let candidates: import("./agents/contracts.ts").OrganizationRunRecord[]
+        let candidates: OrganizationRunRecord[]
         try {
           candidates = await read(tx => (tx as AgentsStoreTransaction).listRunsForReap(
             decoded ? { organizationId: decoded.organizationId, runId: decoded.runId } : null, data.limit + 1,
@@ -3263,7 +3054,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
           const itemStarted = performance.now()
           let outcome: ReapItemOutcome | "internal_error" = "skipped"
           try {
-            outcome = await reapRunItem(row.organizationId, { id: row.id, agentId: row.agentId }, now())
+            outcome = await reapRunItem(row.organizationId, row)
           } catch (error) {
             outcome = isTransientError(error) ? "unavailable" : "internal_error"
           }
@@ -3297,4 +3088,5 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
 
     advancePolicyVersion: organizationId => store.transaction(tx => tx.advancePolicyVersion(organizationId)),
   }
+  return markAgentsRunner(service, { models: options.agents?.models, tools: options.agents?.tools, memory: options.agents?.memory })
 }

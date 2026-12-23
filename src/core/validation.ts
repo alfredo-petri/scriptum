@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { z } from "zod"
 import { mediaKeyPattern } from "./blocks.ts"
 import type { BlockSchema, Content, ExecutionLimits, Issue, JsonValue, Limits } from "./types.ts"
-import { MAX_PERIOD_MICROS, MAX_TOKENS_PER_STEP } from "./agents/constants.ts"
+import { AGENT_DEFAULTS, MAX_PERIOD_MICROS, MAX_TOKENS_PER_STEP } from "./agents/constants.ts"
 
 export const defaultLimits: Limits = {
   title: 300,
@@ -28,6 +28,13 @@ export const defaultLimits: Limits = {
   pageSize: 100,
 }
 
+/** Limits in force for an instance; the service and the MCP schemas share this normalization. */
+export function effectiveLimits(overrides: Partial<Limits> | undefined): Limits {
+  const limits: Limits = { ...defaultLimits, ...overrides }
+  limits.termDepth = Number.isFinite(limits.termDepth) ? Math.min(3, limits.termDepth) : 3
+  return limits
+}
+
 export const defaultExecutionLimits: ExecutionLimits = {
   maxOutputTokens: 8_000,
   maxCostMicros: 1_000_000,
@@ -39,6 +46,14 @@ const reference = z.string().min(1).max(200)
 const json: z.ZodType<JsonValue> = z.lazy(() =>
   z.union([z.string(), z.number(), z.boolean(), z.null(), z.array(json), z.record(z.string(), json)]))
 const jsonObject = z.record(z.string(), json)
+
+/** Any JSON value; used where tool arguments must be hashed and stored before they are trusted. */
+export const isJson = (value: unknown): value is JsonValue => json.safeParse(value).success
+
+/** PostgreSQL text and JSON cannot hold NUL; checked where a model or a host chooses the value. */
+export const hasNul = (value: unknown): boolean => typeof value === "string"
+  ? value.includes("\0")
+  : typeof value === "object" && value !== null && Object.entries(value).some(([key, item]) => key.includes("\0") || hasNul(item))
 
 export const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "", "utf8")
 
@@ -76,6 +91,52 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     model: reference,
   }).strict()
   const cursor = z.string().min(1).max(512)
+  const runLimits = z.object({
+    maxSteps: z.number().int().min(1).max(100).optional(),
+    maxOutputTokens: z.number().int().min(256).max(MAX_TOKENS_PER_STEP).optional(),
+    maxCostMicros: z.number().int().min(0).max(MAX_PERIOD_MICROS).optional(),
+    maxToolCalls: z.number().int().min(1).max(1_000).optional(),
+    maxAttempts: z.number().int().min(1).max(20).optional(),
+    timeoutMs: z.number().int().min(1_000).max(Number.MAX_SAFE_INTEGER).optional(),
+    maxRunAgeMs: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
+    approvalMs: z.number().int().min(60_000).max(31_536_000_000).optional(),
+    allowedSeconds: z.number().int().min(1).max(600).optional(),
+    leaseMs: z.number().int().min(10_000).max(600_000).optional(),
+  }).strict()
+  const runTask = z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("revision"),
+      postId: id,
+      targetLanguage: language,
+      baseRevisionId: id.nullable(),
+      readLanguages: z.array(language).min(1).optional(),
+      input: jsonObject.optional(),
+    }).strict(),
+    z.object({
+      kind: z.literal("translation"),
+      postId: id,
+      sourceLanguage: language,
+      sourceRevisionId: id,
+      targetLanguage: language,
+      targetBaseRevisionId: id.nullable(),
+      input: jsonObject.optional(),
+    }).strict().refine(value => value.sourceLanguage !== value.targetLanguage, {
+      message: "Target language must differ from the source",
+      path: ["targetLanguage"],
+    }),
+  ])
+  const startRun = z.object({
+    agentId: id,
+    agentVersionId: id.optional(),
+    intentId: z.string().min(1).max(200),
+    task: z.unknown(),
+    limits: z.unknown().optional(),
+  }).strict()
+  // PostgreSQL text cannot hold NUL, so model-chosen identifiers refuse it before any write.
+  const callText = z.string().min(1).max(200).regex(/^[^\0]*$/, "NUL characters are not allowed")
+  const lease = { runId: id, leaseToken: z.string().min(1).max(200) }
+  const stepIndex = z.number().int().min(0).max(1_000_000)
+  const tokens = z.number().int().min(0).max(limits.maxTokensPerStep ?? AGENT_DEFAULTS.maxTokensPerStep)
   return {
     language,
     content,
@@ -134,7 +195,7 @@ export function schemas(limits: Limits, languages: readonly string[]) {
       tools: z.array(z.string().min(1).max(200)).max(32).default([]),
       autonomy: z.enum(["supervised", "propose"]),
       outputs: z.array(z.enum(["translation", "revision"])).max(2).default([]),
-      limits: jsonObject.optional(),
+      limits: runLimits.optional(),
     }).strict(),
     activateAgentVersion: z.object({ agentId: id, agentVersionId: id, expectedCurrentVersionId: id.nullable() }).strict(),
     archiveAgent: z.object({ agentId: id, expectedCurrentVersionId: id.nullable() }).strict(),
@@ -148,58 +209,41 @@ export function schemas(limits: Limits, languages: readonly string[]) {
       agentId: id.nullable().optional(),
       period: z.string().regex(/^[0-9]{4}-(0[1-9]|1[0-2])$/).optional(),
     }).strict(),
-    runTaskInput: z.object({
-      kind: z.enum(["revision", "translation"]),
-      postId: id,
-      targetLanguage: language,
-      sourceLanguage: language.optional(),
-      baseRevisionId: id.nullable().optional(),
-      sourceRevisionId: id.optional(),
-      targetBaseRevisionId: id.nullable().optional(),
-      readLanguages: z.array(language).optional(),
-      input: jsonObject.optional(),
+    runTask,
+    runLimits,
+    startRun,
+    /** `startRun` with its nested contracts, for published tool schemas; the service parses them with their own paths. */
+    startRunTool: startRun.extend({ task: runTask, limits: runLimits.optional() }),
+    claimRun: z.object({
+      runId: id,
+      leaseMs: z.number().int().min(10_000).max(limits.leaseMs ?? AGENT_DEFAULTS.leaseMs).optional(),
     }).strict(),
-    runTask: z.discriminatedUnion("kind", [
-      z.object({
-        kind: z.literal("revision"),
-        postId: id,
-        targetLanguage: language,
-        baseRevisionId: id.nullable(),
-        readLanguages: z.array(language).min(1).optional(),
-        input: jsonObject.optional(),
-      }).strict(),
-      z.object({
-        kind: z.literal("translation"),
-        postId: id,
-        sourceLanguage: language,
-        sourceRevisionId: id,
-        targetLanguage: language,
-        targetBaseRevisionId: id.nullable(),
-        input: jsonObject.optional(),
-      }).strict().refine(value => value.sourceLanguage !== value.targetLanguage, {
-        message: "Target language must differ from the source",
-        path: ["targetLanguage"],
-      }),
-    ]),
-    runLimits: z.object({
-      maxSteps: z.number().int().min(1).max(100).optional(),
-      maxOutputTokens: z.number().int().min(256).max(MAX_TOKENS_PER_STEP).optional(),
-      maxCostMicros: z.number().int().min(0).max(MAX_PERIOD_MICROS).optional(),
-      maxToolCalls: z.number().int().min(1).max(1_000).optional(),
-      maxAttempts: z.number().int().min(1).max(20).optional(),
-      timeoutMs: z.number().int().min(1_000).max(Number.MAX_SAFE_INTEGER).optional(),
-      maxRunAgeMs: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
-      approvalMs: z.number().int().min(60_000).max(31_536_000_000).optional(),
-      allowedSeconds: z.number().int().min(1).max(600).optional(),
-      leaseMs: z.number().int().min(10_000).max(600_000).optional(),
+    renewLease: z.object(lease).strict(),
+    reserveStep: z.object({ ...lease, stepIndex, estimatedInputTokens: tokens }).strict(),
+    settleStep: z.object({
+      ...lease,
+      stepIndex,
+      usage: z.object({ inputTokens: tokens, outputTokens: tokens }).strict().nullable(),
+      durationMs: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+      finishReason: z.enum(["stop", "length", "content-filter", "tool-calls", "error", "other"]),
     }).strict(),
-    startRun: z.object({
-      agentId: id,
-      agentVersionId: id.optional(),
-      intentId: z.string().min(1).max(200),
-      task: z.unknown(),
-      limits: z.unknown().optional(),
+    // `args` and `inputError` stay open here: a refused caller must get access_denied even when they are malformed.
+    callRunTool: z.object({ ...lease, stepIndex, toolCallId: callText, tool: callText, args: z.unknown().optional(), inputError: z.unknown().optional() }).strict(),
+    recordToolResult: z.object({
+      ...lease,
+      toolCallId: callText,
+      status: z.enum(["ok", "error", "timeout"]),
+      bytes: z.number().int().min(0).max(2_147_483_647),
     }).strict(),
+    finishRun: z.object({
+      ...lease,
+      outcome: z.enum(["succeeded", "failed"]),
+      code: z.enum(["model_error", "tool_error", "invalid_output", "worker_error", "tool_changed", "invalid_input"]).optional(),
+    }).strict().refine(value => value.outcome === "failed" || value.code === undefined, { message: "Only a failed run has a code", path: ["code"] }),
+    registerMemoryWrite: z.object({ ...lease, attempt: z.number().int().min(1) }).strict(),
+    readTaskVariantArgs: z.object({ language }).strict(),
+    proposeRevisionArgs: z.object({ content }).strict(),
+    proposeTranslationArgs: z.object({ result: content }).strict(),
     runList: z.object({
       cursor: z.string().min(1).max(4_096).nullable().optional(),
       limit: z.number().int().min(1).max(limits.pageSize).default(20),

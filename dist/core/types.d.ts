@@ -1,5 +1,7 @@
 import type { StoreTransaction } from "./store.ts";
 import type { AgentProposalRecord, AgentRecord, AgentVersionRecord, ApprovalRecord, AgentScheduleRecord, BudgetPeriodRecord, BudgetScopeRecord, OrganizationRunRecord, RetentionAttemptRecord, RetentionCandidateRecord, RetentionDecisionRecord, RunAttemptRecord, RunCursorRecord, RunMemoryRecord, RunPatch, RunRecord, RunStepRecord, RunToolCallRecord, SkillRecord, SkillVersionRecord } from "./agents/contracts.ts";
+import type { RunLimits } from "./agents/lifecycle.ts";
+import type { AgentSummary, AgentVersionDetail, BudgetView, CallRunToolInput, ClaimedRun, FinishedRun, FinishRunInput, LeaseInput, ListRunsInput, Page, ReapReport, RecordedToolResult, RecordToolResultInput, RenewedLease, ReservedStep, ReserveStepInput, RunDetail, RunSummary, RunToolOutcome, SettledStep, SettleStepInput, SkillSummary, SkillVersionDetail, StartedRun, StartRunInput } from "./agents/views.ts";
 export type { AgentProposalRecord } from "./agents/contracts.ts";
 export type JsonValue = string | number | boolean | null | JsonValue[] | {
     [key: string]: JsonValue;
@@ -557,6 +559,11 @@ export interface AgentsStoreTransaction extends StoreTransaction {
         settledMicros?: number;
         reservedMicros?: number;
     }): Promise<void>;
+    /** Adds to the totals with exact database arithmetic; the reserved total never goes below zero. */
+    shiftBudgetPeriod(organizationId: string, id: number, delta: {
+        settledMicros: number;
+        reservedMicros: number;
+    }): Promise<void>;
     insertBudgetLedger(organizationId: string, entry: {
         agentId: string | null;
         period: string;
@@ -598,6 +605,7 @@ export interface AgentsStoreTransaction extends StoreTransaction {
         state?: string | null;
         endReason?: string | null;
     }): Promise<RunCursorRecord[]>;
+    /** Active runs plus final runs that still hold an open reservation, in (organization_id, run_id) order. */
     listRunsForReap(after: {
         organizationId: string;
         runId: string;
@@ -607,6 +615,7 @@ export interface AgentsStoreTransaction extends StoreTransaction {
     insertRunAttempt(organizationId: string, record: RunAttemptRecord): Promise<void>;
     getRunAttempt(organizationId: string, runId: string, attempt: number, lock: boolean): Promise<RunAttemptRecord | null>;
     listRunAttempts(organizationId: string, runId: string, lock?: boolean): Promise<RunAttemptRecord[]>;
+    renewRunAttempt(organizationId: string, runId: string, attempt: number, leaseExpiresAt: Date): Promise<boolean>;
     endRunAttempt(organizationId: string, runId: string, attempt: number, endedAt: Date, endReason: string | null): Promise<boolean>;
     insertRunStep(organizationId: string, runId: string, record: RunStepRecord): Promise<boolean>;
     getRunStep(organizationId: string, runId: string, stepIndex: number, lock?: boolean): Promise<RunStepRecord | null>;
@@ -672,6 +681,7 @@ export interface AgentsStore {
     };
     transaction<T>(work: (tx: AgentsStoreTransaction) => Promise<T>): Promise<T>;
 }
+/** Automation commands and host calls of 0.5.0, returned by `createScriptum` next to the editorial commands. */
 export interface AgentsRunner {
     createSkill(ctx: Context, input: {
         key: string;
@@ -683,7 +693,7 @@ export interface AgentsRunner {
         skillId: string;
         expectedLatestNumber: number;
         instructions: string;
-        requiredTools: string[];
+        requiredTools?: string[];
     }): Promise<Result<{
         skillVersionId: string;
         number: number;
@@ -695,18 +705,19 @@ export interface AgentsRunner {
     }): Promise<Result<{
         agentId: string;
     }>>;
+    /** Freezes the described tools; the version is immutable and starts inactive. */
     createAgentVersion(ctx: Context, input: {
         agentId: string;
         expectedLatestNumber: number;
         instructions: string;
-        skillVersionIds: string[];
+        skillVersionIds?: string[];
         model: {
             capability: string;
         };
-        tools: string[];
+        tools?: string[];
         autonomy: "supervised" | "propose";
-        outputs: ("translation" | "revision")[];
-        limits?: Partial<Limits>;
+        outputs?: ("translation" | "revision")[];
+        limits?: Partial<RunLimits>;
     }): Promise<Result<{
         agentVersionId: string;
         number: number;
@@ -719,6 +730,7 @@ export interface AgentsRunner {
         agentId: string;
         currentVersionId: string | null;
     }>>;
+    /** Blocks the agent at once; `reapRuns` ends its waiting runs in batches. */
     archiveAgent(ctx: Context, input: {
         agentId: string;
         expectedCurrentVersionId: string | null;
@@ -728,55 +740,65 @@ export interface AgentsRunner {
     }>>;
     getAgent(ctx: Context, input: {
         agentId: string;
-    }): Promise<Result<unknown>>;
+    }): Promise<Result<AgentSummary>>;
     listAgents(ctx: Context, input: {
         cursor?: string | null;
         limit?: number;
-    }): Promise<Result<unknown>>;
+    }): Promise<Result<Page<AgentSummary>>>;
     getAgentVersion(ctx: Context, input: {
         agentVersionId: string;
-    }): Promise<Result<unknown>>;
+    }): Promise<Result<AgentVersionDetail>>;
     listSkills(ctx: Context, input: {
         cursor?: string | null;
         limit?: number;
-    }): Promise<Result<unknown>>;
+    }): Promise<Result<Page<SkillSummary>>>;
     getSkillVersion(ctx: Context, input: {
         skillVersionId: string;
-    }): Promise<Result<unknown>>;
+    }): Promise<Result<SkillVersionDetail>>;
+    /** Monthly ceiling of the organization, or of one agent; `null` removes it. */
     setBudget(ctx: Context, input: {
         agentId?: string | null;
         limitMicros: number | null;
         expectedLimitMicros: number | null;
-    }): Promise<Result<unknown>>;
+    }): Promise<Result<BudgetView>>;
     getBudget(ctx: Context, input: {
         agentId?: string | null;
         period?: string;
-    }): Promise<Result<unknown>>;
-    startRun(ctx: Context, input: unknown): Promise<Result<unknown>>;
+    }): Promise<Result<BudgetView>>;
+    startRun(ctx: Context, input: StartRunInput): Promise<Result<StartedRun>>;
     getRun(ctx: Context, input: {
         runId: string;
-    }): Promise<Result<unknown>>;
-    listRuns(ctx: Context, input: unknown): Promise<Result<unknown>>;
+    }): Promise<Result<RunDetail>>;
+    /** Metadata only: never the task input, arguments, approvals or proposals. */
+    listRuns(ctx: Context, input: ListRunsInput): Promise<Result<Page<RunSummary>>>;
     cancelRun(ctx: Context, input: {
         runId: string;
-    }): Promise<Result<unknown>>;
+    }): Promise<Result<{
+        runId: string;
+        state: "cancelled";
+    }>>;
     decideApproval(ctx: Context, input: {
         approvalId: string;
         decision: "approved" | "denied";
-    }): Promise<Result<unknown>>;
+    }): Promise<Result<{
+        approvalId: string;
+        state: "approved" | "denied";
+    }>>;
+    /** Delegated worker: takes a new attempt with its own lease and returns the frozen task and progress. */
     claimRun(ctx: Context, input: {
         runId: string;
         leaseMs?: number;
-    }): Promise<Result<unknown>>;
-    renewLease(ctx: Context, input: {
-        runId: string;
-        leaseToken: string;
-    }): Promise<Result<unknown>>;
-    reserveStep(ctx: Context, input: unknown): Promise<Result<unknown>>;
-    settleStep(ctx: Context, input: unknown): Promise<Result<unknown>>;
-    callRunTool(ctx: Context, input: unknown): Promise<Result<unknown>>;
-    recordToolResult(ctx: Context, input: unknown): Promise<Result<unknown>>;
-    finishRun(ctx: Context, input: unknown): Promise<Result<unknown>>;
+    }): Promise<Result<ClaimedRun>>;
+    renewLease(ctx: Context, input: LeaseInput): Promise<Result<RenewedLease>>;
+    /** Reserve before every model call and cap its output at `grantedMaxOutputTokens`. */
+    reserveStep(ctx: Context, input: ReserveStepInput): Promise<Result<ReservedStep>>;
+    /** Settle after every model call; check `run.state` before the next step. */
+    settleStep(ctx: Context, input: SettleStepInput): Promise<Result<SettledStep>>;
+    callRunTool(ctx: Context, input: CallRunToolInput): Promise<Result<RunToolOutcome>>;
+    /** Concludes a host or MCP call: status and size, never the output. */
+    recordToolResult(ctx: Context, input: RecordToolResultInput): Promise<Result<RecordedToolResult>>;
+    finishRun(ctx: Context, input: FinishRunInput): Promise<Result<FinishedRun>>;
+    /** Call before the first `RunMemoryPort.save`, so retention knows that there is memory to remove. */
     registerMemoryWrite(ctx: Context, input: {
         runId: string;
         leaseToken: string;
@@ -791,6 +813,7 @@ export interface AgentsRunner {
         purged: true;
         alreadyPurged: boolean;
     }>>;
+    /** Host call without a context: purges run content past `limits.retentionDays` in one organization. */
     runDataRetention(input: {
         organizationId: string;
         limit?: number;
@@ -811,10 +834,11 @@ export interface AgentsRunner {
         purged: true;
         alreadyPurged: boolean;
     }>>;
+    /** Host call without a context: expired leases, deadlines, approvals and orphan reservations. */
     reapRuns(input: {
         limit?: number;
         cursor?: string | null;
-    }): Promise<Result<unknown>>;
+    }): Promise<Result<ReapReport>>;
 }
 export interface MediaStoragePort {
     stat(input: {

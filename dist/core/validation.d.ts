@@ -1,8 +1,14 @@
 import { z } from "zod";
 import type { BlockSchema, Content, ExecutionLimits, Issue, JsonValue, Limits } from "./types.ts";
 export declare const defaultLimits: Limits;
+/** Limits in force for an instance; the service and the MCP schemas share this normalization. */
+export declare function effectiveLimits(overrides: Partial<Limits> | undefined): Limits;
 export declare const defaultExecutionLimits: ExecutionLimits;
 export declare const id: z.ZodUUID;
+/** Any JSON value; used where tool arguments must be hashed and stored before they are trusted. */
+export declare const isJson: (value: unknown) => value is JsonValue;
+/** PostgreSQL text and JSON cannot hold NUL; checked where a model or a host chooses the value. */
+export declare const hasNul: (value: unknown) => boolean;
 export declare const bytes: (value: unknown) => number;
 export declare function schemas(limits: Limits, languages: readonly string[]): {
     language: z.ZodString;
@@ -147,7 +153,18 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
             translation: "translation";
             revision: "revision";
         }>>>;
-        limits: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
+        limits: z.ZodOptional<z.ZodObject<{
+            maxSteps: z.ZodOptional<z.ZodNumber>;
+            maxOutputTokens: z.ZodOptional<z.ZodNumber>;
+            maxCostMicros: z.ZodOptional<z.ZodNumber>;
+            maxToolCalls: z.ZodOptional<z.ZodNumber>;
+            maxAttempts: z.ZodOptional<z.ZodNumber>;
+            timeoutMs: z.ZodOptional<z.ZodNumber>;
+            maxRunAgeMs: z.ZodOptional<z.ZodNumber>;
+            approvalMs: z.ZodOptional<z.ZodNumber>;
+            allowedSeconds: z.ZodOptional<z.ZodNumber>;
+            leaseMs: z.ZodOptional<z.ZodNumber>;
+        }, z.core.$strict>>;
     }, z.core.$strict>;
     activateAgentVersion: z.ZodObject<{
         agentId: z.ZodUUID;
@@ -169,20 +186,6 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
     budgetGet: z.ZodObject<{
         agentId: z.ZodOptional<z.ZodNullable<z.ZodUUID>>;
         period: z.ZodOptional<z.ZodString>;
-    }, z.core.$strict>;
-    runTaskInput: z.ZodObject<{
-        kind: z.ZodEnum<{
-            translation: "translation";
-            revision: "revision";
-        }>;
-        postId: z.ZodUUID;
-        targetLanguage: z.ZodString;
-        sourceLanguage: z.ZodOptional<z.ZodString>;
-        baseRevisionId: z.ZodOptional<z.ZodNullable<z.ZodUUID>>;
-        sourceRevisionId: z.ZodOptional<z.ZodUUID>;
-        targetBaseRevisionId: z.ZodOptional<z.ZodNullable<z.ZodUUID>>;
-        readLanguages: z.ZodOptional<z.ZodArray<z.ZodString>>;
-        input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
     }, z.core.$strict>;
     runTask: z.ZodDiscriminatedUnion<[z.ZodObject<{
         kind: z.ZodLiteral<"revision">;
@@ -218,6 +221,156 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
         intentId: z.ZodString;
         task: z.ZodUnknown;
         limits: z.ZodOptional<z.ZodUnknown>;
+    }, z.core.$strict>;
+    /** `startRun` with its nested contracts, for published tool schemas; the service parses them with their own paths. */
+    startRunTool: z.ZodObject<{
+        agentId: z.ZodUUID;
+        agentVersionId: z.ZodOptional<z.ZodUUID>;
+        intentId: z.ZodString;
+        task: z.ZodDiscriminatedUnion<[z.ZodObject<{
+            kind: z.ZodLiteral<"revision">;
+            postId: z.ZodUUID;
+            targetLanguage: z.ZodString;
+            baseRevisionId: z.ZodNullable<z.ZodUUID>;
+            readLanguages: z.ZodOptional<z.ZodArray<z.ZodString>>;
+            input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
+        }, z.core.$strict>, z.ZodObject<{
+            kind: z.ZodLiteral<"translation">;
+            postId: z.ZodUUID;
+            sourceLanguage: z.ZodString;
+            sourceRevisionId: z.ZodUUID;
+            targetLanguage: z.ZodString;
+            targetBaseRevisionId: z.ZodNullable<z.ZodUUID>;
+            input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
+        }, z.core.$strict>], "kind">;
+        limits: z.ZodOptional<z.ZodObject<{
+            maxSteps: z.ZodOptional<z.ZodNumber>;
+            maxOutputTokens: z.ZodOptional<z.ZodNumber>;
+            maxCostMicros: z.ZodOptional<z.ZodNumber>;
+            maxToolCalls: z.ZodOptional<z.ZodNumber>;
+            maxAttempts: z.ZodOptional<z.ZodNumber>;
+            timeoutMs: z.ZodOptional<z.ZodNumber>;
+            maxRunAgeMs: z.ZodOptional<z.ZodNumber>;
+            approvalMs: z.ZodOptional<z.ZodNumber>;
+            allowedSeconds: z.ZodOptional<z.ZodNumber>;
+            leaseMs: z.ZodOptional<z.ZodNumber>;
+        }, z.core.$strict>>;
+    }, z.core.$strict>;
+    claimRun: z.ZodObject<{
+        runId: z.ZodUUID;
+        leaseMs: z.ZodOptional<z.ZodNumber>;
+    }, z.core.$strict>;
+    renewLease: z.ZodObject<{
+        runId: z.ZodUUID;
+        leaseToken: z.ZodString;
+    }, z.core.$strict>;
+    reserveStep: z.ZodObject<{
+        stepIndex: z.ZodNumber;
+        estimatedInputTokens: z.ZodNumber;
+        runId: z.ZodUUID;
+        leaseToken: z.ZodString;
+    }, z.core.$strict>;
+    settleStep: z.ZodObject<{
+        stepIndex: z.ZodNumber;
+        usage: z.ZodNullable<z.ZodObject<{
+            inputTokens: z.ZodNumber;
+            outputTokens: z.ZodNumber;
+        }, z.core.$strict>>;
+        durationMs: z.ZodNumber;
+        finishReason: z.ZodEnum<{
+            error: "error";
+            length: "length";
+            stop: "stop";
+            "content-filter": "content-filter";
+            "tool-calls": "tool-calls";
+            other: "other";
+        }>;
+        runId: z.ZodUUID;
+        leaseToken: z.ZodString;
+    }, z.core.$strict>;
+    callRunTool: z.ZodObject<{
+        stepIndex: z.ZodNumber;
+        toolCallId: z.ZodString;
+        tool: z.ZodString;
+        args: z.ZodOptional<z.ZodUnknown>;
+        inputError: z.ZodOptional<z.ZodUnknown>;
+        runId: z.ZodUUID;
+        leaseToken: z.ZodString;
+    }, z.core.$strict>;
+    recordToolResult: z.ZodObject<{
+        toolCallId: z.ZodString;
+        status: z.ZodEnum<{
+            ok: "ok";
+            error: "error";
+            timeout: "timeout";
+        }>;
+        bytes: z.ZodNumber;
+        runId: z.ZodUUID;
+        leaseToken: z.ZodString;
+    }, z.core.$strict>;
+    finishRun: z.ZodObject<{
+        outcome: z.ZodEnum<{
+            failed: "failed";
+            succeeded: "succeeded";
+        }>;
+        code: z.ZodOptional<z.ZodEnum<{
+            tool_changed: "tool_changed";
+            invalid_input: "invalid_input";
+            model_error: "model_error";
+            tool_error: "tool_error";
+            invalid_output: "invalid_output";
+            worker_error: "worker_error";
+        }>>;
+        runId: z.ZodUUID;
+        leaseToken: z.ZodString;
+    }, z.core.$strict>;
+    registerMemoryWrite: z.ZodObject<{
+        attempt: z.ZodNumber;
+        runId: z.ZodUUID;
+        leaseToken: z.ZodString;
+    }, z.core.$strict>;
+    readTaskVariantArgs: z.ZodObject<{
+        language: z.ZodString;
+    }, z.core.$strict>;
+    proposeRevisionArgs: z.ZodObject<{
+        content: z.ZodObject<{
+            title: z.ZodString;
+            slug: z.ZodString;
+            excerpt: z.ZodString;
+            metadata: z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>;
+            document: z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>;
+            seo: z.ZodDefault<z.ZodObject<{
+                title: z.ZodOptional<z.ZodString>;
+                description: z.ZodOptional<z.ZodString>;
+                canonicalPath: z.ZodOptional<z.ZodString>;
+                noindex: z.ZodDefault<z.ZodBoolean>;
+                imageMediaKey: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>>;
+            terms: z.ZodDefault<z.ZodObject<{
+                categories: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+                tags: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+            }, z.core.$strict>>;
+        }, z.core.$strict>;
+    }, z.core.$strict>;
+    proposeTranslationArgs: z.ZodObject<{
+        result: z.ZodObject<{
+            title: z.ZodString;
+            slug: z.ZodString;
+            excerpt: z.ZodString;
+            metadata: z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>;
+            document: z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>;
+            seo: z.ZodDefault<z.ZodObject<{
+                title: z.ZodOptional<z.ZodString>;
+                description: z.ZodOptional<z.ZodString>;
+                canonicalPath: z.ZodOptional<z.ZodString>;
+                noindex: z.ZodDefault<z.ZodBoolean>;
+                imageMediaKey: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>>;
+            terms: z.ZodDefault<z.ZodObject<{
+                categories: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+                tags: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+            }, z.core.$strict>>;
+        }, z.core.$strict>;
     }, z.core.$strict>;
     runList: z.ZodObject<{
         cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
@@ -409,8 +562,8 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
         actor: z.ZodObject<{
             id: z.ZodString;
             kind: z.ZodEnum<{
-                human: "human";
                 agent: "agent";
+                human: "human";
             }>;
         }, z.core.$strict>;
         delegationId: z.ZodOptional<z.ZodString>;

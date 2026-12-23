@@ -24,6 +24,9 @@ export type EffectiveAgentLimits = {
 export declare const INHERIT_LIMIT_KEYS: readonly ["maxSteps", "maxOutputTokens", "maxCostMicros", "maxToolCalls", "maxAttempts", "timeoutMs", "maxRunAgeMs", "approvalMs", "allowedSeconds", "leaseMs"];
 export declare const INSTANCE_ONLY_LIMIT_KEYS: readonly ["retentionDays", "pageSize", "maxTokensPerStep", "maxPriceMicrosPerMillion"];
 export declare const END_REASONS: readonly ["completed", "worker_failed", "cancelled", "revoked", "agent_archived", "budget_exhausted", "step_limit", "tool_call_limit", "deadline", "max_age", "attempts_exhausted", "tool_changed"];
+export type EndReason = (typeof END_REASONS)[number];
+/** Calendar month in UTC (`YYYY-MM`) that owns a reservation and its settlement. */
+export declare const periodOf: (date: Date) => string;
 export declare const MAX_SAFE_BIGINT: bigint;
 /** Exact integer micros cost with a single ceiling rounding for the whole step. */
 export declare function stepCostMicros(tokens: {

@@ -89,7 +89,7 @@ it("S3a runs: startRun freezes revision task, idempotency, limits and budget che
   }))
   expect(replay.runId).toBe(created.runId)
   expect(await service.startRun(ctx, { ...input, limits: { maxSteps: 4 } })).toMatchObject({ ok: false, error: { code: "key_conflict" } })
-  expect(await service.startRun(ctx, { ...input, intentId: "intent-2", limits: { retentionDays: 1 } })).toMatchObject({ ok: false, error: { code: "invalid_input" } })
+  expect(await service.startRun(ctx, { ...input, intentId: "intent-2", limits: { retentionDays: 1 } as never })).toMatchObject({ ok: false, error: { code: "invalid_input" } })
   expect(await service.startRun(ctx, { ...input, intentId: "intent-3", limits: { maxSteps: 6 } })).toMatchObject({ ok: false, error: { code: "invalid_input" } })
   // Bad revision ID gives identical invalid_input path.
   expect(await service.startRun(ctx, {
@@ -103,7 +103,7 @@ it("S3a runs: startRun freezes revision task, idempotency, limits and budget che
 
   const run = unwrapTyped<Record<string, unknown>>(await service.getRun(ctx, { runId: created.runId }))
   expect(Object.keys(run).sort()).toEqual([
-    "agentId", "agentVersion", "agentVersionId", "approvals", "arguments", "attempts", "capability",
+    "agentId", "agentVersion", "agentVersionId", "approvals", "attempts", "capability",
     "costMicros", "createdAt", "endReason", "endedAt", "hidden", "limits", "proposals", "purgedAt",
     "runId", "startedAt", "state", "steps", "taskInput", "toolCalls", "usage",
   ])
@@ -111,7 +111,6 @@ it("S3a runs: startRun freezes revision task, idempotency, limits and budget che
     state: "queued", hidden: false, taskInput: input.task, limits: { maxSteps: 3, maxOutputTokens: 4_000 },
     attempts: [], steps: [], usage: null, costMicros: 0, toolCalls: [], approvals: [], proposals: [],
   })
-  expect((run.arguments as unknown)).toBeNull()
   const listed = unwrapTyped<{ items: Record<string, unknown>[]; cursor: string | null }>(await service.listRuns(ctx, { limit: 10 }))
   const summary = listed.items.find(item => item.runId === created.runId)!
   expect(Object.keys(summary).sort()).toEqual([
@@ -135,7 +134,7 @@ it("S3a runs: archive blocks startRun, cancel serializes, getRun visibility hono
   const reader: Context = { organizationId: org.id, actor: { id: `reader-${randomUUID()}`, kind: "human" } }
   world.policy.grant(org.id, `actor:${reader.actor.id}`, ["run.read"], ["en"])
   const redacted = unwrapTyped<Record<string, unknown>>(await service.getRun(reader, { runId: created.runId }))
-  expect(redacted).toMatchObject({ taskInput: null, hidden: true, arguments: null })
+  expect(redacted).toMatchObject({ taskInput: null, hidden: true })
   // Missing task read hides content; wrong language omits from listRuns.
   world.policy.grant(org.id, `actor:${reader.actor.id}`, ["revision.read"], ["en"])
   const partly = unwrapTyped<Record<string, unknown>>(await service.getRun(reader, { runId: created.runId }))
@@ -171,7 +170,7 @@ it("S3a runs: approval actionability, arguments hidden by task reads, decision a
   const approvalId = randomUUID()
   await store.transaction(async tx => {
     await tx.insertRunToolCall(org.id, run.runId, {
-      toolCallId: "call-1", tool: "host:lookup", argsHash: "a".repeat(64), situation: "pending", status: null, bytes: null,
+      toolCallId: "call-1", stepIndex: 0, tool: "host:lookup", argsHash: "a".repeat(64), situation: "pending", status: null, bytes: null,
     })
     await tx.insertApproval(org.id, {
       id: approvalId, runId: run.runId, toolCallId: "call-1", tool: "host:lookup", effect: "external",

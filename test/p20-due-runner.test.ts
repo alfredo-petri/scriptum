@@ -13,7 +13,7 @@ import {
   type TelemetryEvent,
   type TelemetryPort,
 } from "../src/index.ts"
-import { Failure } from "../src/core/service.ts"
+import { Failure } from "../src/core/failure.ts"
 import { createPostgresStore } from "../src/postgres/index.ts"
 import { createAuthoringTools } from "../src/mcp/index.ts"
 import { blocks, content, createWorld, organization, unwrap, type World } from "./support/world.ts"

@@ -159,6 +159,9 @@ CREATE TABLE scriptum_runs (
   CONSTRAINT scriptum_runs_agent_fkey FOREIGN KEY (organization_id, agent_id) REFERENCES scriptum_agents (organization_id, id),
   CONSTRAINT scriptum_runs_agent_version_fkey FOREIGN KEY (organization_id, agent_id, agent_version_id) REFERENCES scriptum_agent_versions (organization_id, agent_id, id)
 );
+CREATE INDEX scriptum_runs_active ON scriptum_runs (organization_id, id) WHERE state IN ('queued', 'running', 'awaiting_approval');
+CREATE INDEX scriptum_runs_created ON scriptum_runs (organization_id, created_at, id);
+CREATE INDEX scriptum_runs_retention ON scriptum_runs (organization_id, ended_at, id) WHERE purged_at IS NULL AND ended_at IS NOT NULL;
 
 CREATE TABLE scriptum_run_memory (
   organization_id text NOT NULL,
@@ -179,11 +182,13 @@ CREATE TABLE scriptum_run_attempts (
   lease_hash text NOT NULL,
   executor_id text NOT NULL,
   claimed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  lease_ms integer NOT NULL,
   lease_expires_at timestamptz NOT NULL,
   ended_at timestamptz,
   end_reason text,
   PRIMARY KEY (organization_id, run_id, attempt),
   CONSTRAINT scriptum_run_attempts_attempt_check CHECK (attempt > 0),
+  CONSTRAINT scriptum_run_attempts_lease_ms_check CHECK (lease_ms > 0),
   CONSTRAINT scriptum_run_attempts_end_reason_check CHECK (end_reason IS NULL OR end_reason IN ('completed', 'worker_failed', 'cancelled', 'revoked', 'agent_archived', 'budget_exhausted', 'step_limit', 'tool_call_limit', 'deadline', 'max_age', 'attempts_exhausted', 'tool_changed')),
   CONSTRAINT scriptum_run_attempts_run_fkey FOREIGN KEY (organization_id, run_id) REFERENCES scriptum_runs (organization_id, id)
 );
@@ -193,6 +198,8 @@ CREATE TABLE scriptum_run_steps (
   run_id uuid NOT NULL,
   step_index integer NOT NULL,
   attempt integer NOT NULL,
+  estimated_input_tokens bigint NOT NULL,
+  granted_max_output_tokens bigint NOT NULL,
   reserved_micros bigint NOT NULL,
   cost_micros bigint,
   input_tokens bigint,
@@ -204,6 +211,8 @@ CREATE TABLE scriptum_run_steps (
   PRIMARY KEY (organization_id, run_id, step_index),
   CONSTRAINT scriptum_run_steps_step_check CHECK (step_index >= 0),
   CONSTRAINT scriptum_run_steps_attempt_check CHECK (attempt > 0),
+  CONSTRAINT scriptum_run_steps_estimated_check CHECK (estimated_input_tokens >= 0),
+  CONSTRAINT scriptum_run_steps_granted_check CHECK (granted_max_output_tokens >= 0),
   CONSTRAINT scriptum_run_steps_reserved_check CHECK (reserved_micros >= 0),
   CONSTRAINT scriptum_run_steps_cost_check CHECK (cost_micros IS NULL OR cost_micros >= 0),
   CONSTRAINT scriptum_run_steps_input_check CHECK (input_tokens IS NULL OR input_tokens >= 0),
@@ -212,12 +221,14 @@ CREATE TABLE scriptum_run_steps (
   CONSTRAINT scriptum_run_steps_run_fkey FOREIGN KEY (organization_id, run_id) REFERENCES scriptum_runs (organization_id, id)
 );
 CREATE UNIQUE INDEX scriptum_run_steps_reservation_key ON scriptum_run_steps (organization_id, run_id, step_index, attempt);
+CREATE INDEX scriptum_run_steps_open ON scriptum_run_steps (organization_id, run_id) WHERE settled_at IS NULL;
 
 CREATE TABLE scriptum_run_tool_calls (
   organization_id text NOT NULL,
   run_id uuid NOT NULL,
   tool_call_id text NOT NULL,
   tool text NOT NULL,
+  step_index integer NOT NULL,
   args_hash text NOT NULL,
   situation text NOT NULL,
   status text,
@@ -225,6 +236,7 @@ CREATE TABLE scriptum_run_tool_calls (
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (organization_id, run_id, tool_call_id),
+  CONSTRAINT scriptum_run_tool_calls_step_check CHECK (step_index >= 0),
   CONSTRAINT scriptum_run_tool_calls_situation_check CHECK (situation IN ('pending', 'approved', 'allowed', 'executed', 'denied', 'expired', 'cancelled', 'invalid_input')),
   CONSTRAINT scriptum_run_tool_calls_status_check CHECK (status IS NULL OR status IN ('ok', 'error', 'timeout')),
   CONSTRAINT scriptum_run_tool_calls_bytes_check CHECK (bytes IS NULL OR bytes >= 0),
@@ -495,8 +507,11 @@ CREATE FUNCTION scriptum_guard_run_steps() RETURNS trigger LANGUAGE plpgsql AS $
 BEGIN
   IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'scriptum run steps cannot be deleted'; END IF;
   IF OLD.settled_at IS NOT NULL THEN RAISE EXCEPTION 'scriptum settled step is immutable'; END IF;
-  IF (NEW.organization_id, NEW.run_id, NEW.step_index, NEW.attempt, NEW.reserved_micros, NEW.created_at)
-     IS DISTINCT FROM (OLD.organization_id, OLD.run_id, OLD.step_index, OLD.attempt, OLD.reserved_micros, OLD.created_at) THEN
+  IF (NEW.organization_id, NEW.run_id, NEW.step_index, NEW.attempt, NEW.estimated_input_tokens,
+      NEW.granted_max_output_tokens, NEW.reserved_micros, NEW.created_at)
+     IS DISTINCT FROM
+     (OLD.organization_id, OLD.run_id, OLD.step_index, OLD.attempt, OLD.estimated_input_tokens,
+      OLD.granted_max_output_tokens, OLD.reserved_micros, OLD.created_at) THEN
     RAISE EXCEPTION 'scriptum step reservation is immutable';
   END IF;
   RETURN NEW;
@@ -509,14 +524,31 @@ CREATE FUNCTION scriptum_guard_run_attempts() RETURNS trigger LANGUAGE plpgsql A
 BEGIN
   IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'scriptum run attempts cannot be deleted'; END IF;
   IF OLD.ended_at IS NOT NULL THEN RAISE EXCEPTION 'scriptum ended attempt is immutable'; END IF;
-  IF (NEW.organization_id, NEW.run_id, NEW.attempt, NEW.lease_hash, NEW.executor_id, NEW.claimed_at)
-     IS DISTINCT FROM (OLD.organization_id, OLD.run_id, OLD.attempt, OLD.lease_hash, OLD.executor_id, OLD.claimed_at) THEN
+  IF (NEW.organization_id, NEW.run_id, NEW.attempt, NEW.lease_hash, NEW.lease_ms, NEW.executor_id, NEW.claimed_at)
+     IS DISTINCT FROM (OLD.organization_id, OLD.run_id, OLD.attempt, OLD.lease_hash, OLD.lease_ms, OLD.executor_id, OLD.claimed_at) THEN
     RAISE EXCEPTION 'scriptum attempt identity is immutable';
   END IF;
   RETURN NEW;
 END $$;
 CREATE TRIGGER scriptum_run_attempts_guard BEFORE UPDATE OR DELETE ON scriptum_run_attempts
   FOR EACH ROW EXECUTE FUNCTION scriptum_guard_run_attempts();
+
+-- Tool calls: identity and arguments hash immutable, one recorded result, no delete.
+CREATE FUNCTION scriptum_guard_run_tool_calls() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'scriptum run tool calls cannot be deleted'; END IF;
+  IF (NEW.organization_id, NEW.run_id, NEW.tool_call_id, NEW.tool, NEW.step_index, NEW.args_hash, NEW.created_at)
+     IS DISTINCT FROM
+     (OLD.organization_id, OLD.run_id, OLD.tool_call_id, OLD.tool, OLD.step_index, OLD.args_hash, OLD.created_at) THEN
+    RAISE EXCEPTION 'scriptum tool call identity is immutable';
+  END IF;
+  IF OLD.status IS NOT NULL AND (NEW.status, NEW.bytes, NEW.situation) IS DISTINCT FROM (OLD.status, OLD.bytes, OLD.situation) THEN
+    RAISE EXCEPTION 'scriptum recorded tool result is immutable';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER scriptum_run_tool_calls_guard BEFORE UPDATE OR DELETE ON scriptum_run_tool_calls
+  FOR EACH ROW EXECUTE FUNCTION scriptum_guard_run_tool_calls();
 
 -- Approvals: state transitions are one-way, request identity is immutable, arguments only clear to NULL.
 CREATE FUNCTION scriptum_guard_approvals() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -650,12 +682,12 @@ BEGIN
   IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'scriptum proposals cannot be deleted'; END IF;
   IF (NEW.organization_id, NEW.id, NEW.kind, NEW.operation_id, NEW.post_id, NEW.source_language,
       NEW.source_revision_id, NEW.target_language, NEW.target_base_revision_id, NEW.agent_version,
-      NEW.executor_id, NEW.run_id, NEW.tool_call_id, NEW.agent_id, NEW.agent_version_id,
+      NEW.executor_id, NEW.run_id, NEW.tool_call_id, NEW.agent_id, NEW.agent_version_id, NEW.media_keys,
       NEW.result, NEW.usage, NEW.created_at)
      IS DISTINCT FROM
      (OLD.organization_id, OLD.id, OLD.kind, OLD.operation_id, OLD.post_id, OLD.source_language,
       OLD.source_revision_id, OLD.target_language, OLD.target_base_revision_id, OLD.agent_version,
-      OLD.executor_id, OLD.run_id, OLD.tool_call_id, OLD.agent_id, OLD.agent_version_id,
+      OLD.executor_id, OLD.run_id, OLD.tool_call_id, OLD.agent_id, OLD.agent_version_id, OLD.media_keys,
       OLD.result, OLD.usage, OLD.created_at) THEN
     RAISE EXCEPTION 'scriptum proposal content and origin are immutable';
   END IF;

@@ -1,4 +1,5 @@
-import type { JsonObject, JsonValue } from "../types.ts"
+import type { Issue, JsonObject, JsonValue } from "../types.ts"
+import { canonical } from "../validation.ts"
 
 /** Internal validator/canonicalizer for the supported JSON Schema 2020-12 subset (spec 004, R4). */
 const TYPES = new Set(["object", "array", "string", "number", "integer", "boolean", "null"])
@@ -117,4 +118,51 @@ function canonicalize(schema: unknown, path: string, root: boolean): Outcome {
 
 export function validateToolInputSchema(schema: unknown): Outcome {
   return canonicalize(schema, "inputSchema", true)
+}
+
+const typeMatches = (type: string, value: unknown) => {
+  if (type === "object") return isObject(value)
+  if (type === "array") return Array.isArray(value)
+  if (type === "null") return value === null
+  if (type === "integer") return Number.isInteger(value)
+  return typeof value === type
+}
+
+/**
+ * Validates tool arguments against a schema already canonicalized by `validateToolInputSchema`. Messages name the rule
+ * only, never the received value.
+ */
+export function validateArguments(schema: JsonObject, value: unknown, path = "args"): Issue[] {
+  const issue = (message: string, at = path): Issue => ({ path: at, message })
+  const issues: Issue[] = []
+  if (typeof schema.type === "string" && !typeMatches(schema.type, value)) return [issue(`Expected ${schema.type}`)]
+  if (Array.isArray(schema.enum) && !schema.enum.some(item => canonical(item) === canonical(value))) issues.push(issue("Not an allowed value"))
+  if (Object.hasOwn(schema, "const") && canonical(schema.const) !== canonical(value)) issues.push(issue("Not the required value"))
+  const range = (size: number, min: unknown, max: unknown, what: string) => {
+    if (typeof min === "number" && size < min) issues.push(issue(`${what} must be at least ${min}`))
+    if (typeof max === "number" && size > max) issues.push(issue(`${what} must be at most ${max}`))
+  }
+  if (typeof value === "number") range(value, schema.minimum, schema.maximum, "Value")
+  if (typeof value === "string") range([...value].length, schema.minLength, schema.maxLength, "Length")
+  if (Array.isArray(value)) {
+    range(value.length, schema.minItems, schema.maxItems, "Items")
+    if (isObject(schema.items)) {
+      const items = schema.items as JsonObject
+      value.forEach((item, index) => issues.push(...validateArguments(items, item, `${path}.${index}`)))
+    }
+  }
+  if (isObject(value) && schema.type === "object") {
+    const keys = Object.keys(value)
+    range(keys.length, schema.minProperties, schema.maxProperties, "Properties")
+    const properties = isObject(schema.properties) ? schema.properties as JsonObject : {}
+    for (const name of Array.isArray(schema.required) ? schema.required as string[] : []) {
+      if (!Object.hasOwn(value, name)) issues.push(issue("Required", `${path}.${name}`))
+    }
+    for (const key of keys) {
+      if (Object.hasOwn(properties, key)) issues.push(...validateArguments(properties[key] as JsonObject, value[key], `${path}.${key}`))
+      else if (isObject(schema.additionalProperties)) issues.push(...validateArguments(schema.additionalProperties as JsonObject, value[key], `${path}.${key}`))
+      else if (schema.additionalProperties !== true) issues.push(issue("Unknown property"))
+    }
+  }
+  return issues
 }

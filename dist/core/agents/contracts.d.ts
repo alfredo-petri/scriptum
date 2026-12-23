@@ -1,4 +1,5 @@
 import type { Content, JsonObject, ProposalState, TranslationUsage } from "../types.ts";
+import type { EndReason } from "./constants.ts";
 /** Internal persistence records of the Automation context. Only AgentProposalRecord is re-exported publicly. */
 export interface AgentProposalRecord {
     id: string;
@@ -78,7 +79,7 @@ export interface RunRecord {
     fixedTools: string[];
     toolDescriptors: JsonObject[];
     state: "queued" | "running" | "awaiting_approval" | "succeeded" | "failed" | "cancelled";
-    endReason: string | null;
+    endReason: EndReason | null;
     currentAttempt: number;
     taskKind: "revision" | "translation";
     postId: string;
@@ -101,6 +102,8 @@ export interface RunAttemptRecord {
     leaseHash: string;
     executorId: string;
     claimedAt: Date;
+    /** Lease granted at claim; every worker write extends the lease by it. */
+    leaseMs: number;
     leaseExpiresAt: Date;
     endedAt: Date | null;
     endReason: string | null;
@@ -109,6 +112,8 @@ export interface RunStepRecord {
     runId: string;
     stepIndex: number;
     attempt: number;
+    estimatedInputTokens: number;
+    grantedMaxOutputTokens: number;
     reservedMicros: number;
     costMicros: number | null;
     inputTokens: number | null;
@@ -122,6 +127,8 @@ export interface RunToolCallRecord {
     runId: string;
     toolCallId: string;
     tool: string;
+    /** Step that asked for the call; approved calls are consumed later with the same index. */
+    stepIndex: number;
     argsHash: string;
     situation: "pending" | "approved" | "allowed" | "executed" | "denied" | "expired" | "cancelled" | "invalid_input";
     status: "ok" | "error" | "timeout" | null;
@@ -177,7 +184,7 @@ export interface AgentScheduleRecord {
 }
 export interface RunPatch {
     state?: RunRecord["state"];
-    endReason?: string | null;
+    endReason?: EndReason | null;
     delegationId?: string;
     currentAttempt?: number;
     startedAt?: Date | null;
@@ -232,4 +239,4 @@ export interface RetentionDecisionRecord {
     state: "authorized" | "completed";
     completedAt: Date | null;
 }
-export declare const AGENTS_STORE_PRIMITIVES: readonly ["insertSkill", "getSkill", "findSkillByKey", "listSkills", "lockSkill", "insertSkillVersion", "getSkillVersion", "getLatestSkillVersionNumber", "getSkillVersionByNumber", "insertAgent", "getAgent", "findAgentByKey", "listAgents", "lockAgent", "insertAgentVersion", "getAgentVersion", "getLatestAgentVersionNumber", "setAgentCurrentVersion", "archiveAgent", "insertAgentProposal", "getAgentProposal", "decideAgentProposal", "staleDependentAgentProposals", "getRunMemory", "insertRunMemory", "updateRunMemoryRequired", "incrementRunMemoryEpoch", "sealRunMemory", "getBudgetScope", "insertBudgetScope", "updateBudgetScope", "getBudgetPeriod", "insertBudgetPeriod", "updateBudgetPeriod", "insertBudgetLedger", "findRunByIntent", "insertRun", "getRun", "insertRetentionDecision", "getRetentionDecision", "getRetentionDecisionById", "listAgentProposalsByRun", "confirmRetentionRemoval", "completeRetentionDecision", "listRunsForRetention", "listRetentionCandidates", "updateRun", "incrementRunAttempt", "listRuns", "listRunsForReap", "markRunPurged", "clearRunApprovalArguments", "insertRunAttempt", "getRunAttempt", "listRunAttempts", "endRunAttempt", "insertRunStep", "getRunStep", "listRunSteps", "settleRunStep", "insertRunToolCall", "getRunToolCall", "listRunToolCalls", "updateRunToolCall", "insertApproval", "getApproval", "findApprovalByToolCall", "listRunApprovals", "decideApproval", "cancelPendingApprovals", "insertRetentionAttempt", "getCurrentRetentionAttempt", "getLatestRetentionAttemptNumber", "supersedeRetentionAttempt", "completeRetentionAttempt", "lockBudgetScope", "insertAgentSchedule", "getAgentSchedule", "listAgentSchedules", "updateAgentSchedule", "insertAgentScheduleTrigger", "insertAgentScheduleResumption"];
+export declare const AGENTS_STORE_PRIMITIVES: readonly ["insertSkill", "getSkill", "findSkillByKey", "listSkills", "lockSkill", "insertSkillVersion", "getSkillVersion", "getLatestSkillVersionNumber", "getSkillVersionByNumber", "insertAgent", "getAgent", "findAgentByKey", "listAgents", "lockAgent", "insertAgentVersion", "getAgentVersion", "getLatestAgentVersionNumber", "setAgentCurrentVersion", "archiveAgent", "insertAgentProposal", "getAgentProposal", "decideAgentProposal", "staleDependentAgentProposals", "getRunMemory", "insertRunMemory", "updateRunMemoryRequired", "incrementRunMemoryEpoch", "sealRunMemory", "getBudgetScope", "insertBudgetScope", "updateBudgetScope", "getBudgetPeriod", "insertBudgetPeriod", "updateBudgetPeriod", "shiftBudgetPeriod", "insertBudgetLedger", "findRunByIntent", "insertRun", "getRun", "insertRetentionDecision", "getRetentionDecision", "getRetentionDecisionById", "listAgentProposalsByRun", "confirmRetentionRemoval", "completeRetentionDecision", "listRunsForRetention", "listRetentionCandidates", "updateRun", "incrementRunAttempt", "listRuns", "listRunsForReap", "markRunPurged", "clearRunApprovalArguments", "insertRunAttempt", "getRunAttempt", "listRunAttempts", "renewRunAttempt", "endRunAttempt", "insertRunStep", "getRunStep", "listRunSteps", "settleRunStep", "insertRunToolCall", "getRunToolCall", "listRunToolCalls", "updateRunToolCall", "insertApproval", "getApproval", "findApprovalByToolCall", "listRunApprovals", "decideApproval", "cancelPendingApprovals", "insertRetentionAttempt", "getCurrentRetentionAttempt", "getLatestRetentionAttemptNumber", "supersedeRetentionAttempt", "completeRetentionAttempt", "lockBudgetScope", "insertAgentSchedule", "getAgentSchedule", "listAgentSchedules", "updateAgentSchedule", "insertAgentScheduleTrigger", "insertAgentScheduleResumption"];

@@ -161,15 +161,16 @@ const toRetentionDecision = (row) => ({
 });
 const toRunAttempt = (row) => ({
     runId: row.runId, attempt: row.attempt, leaseHash: row.leaseHash, executorId: row.executorId,
-    claimedAt: row.claimedAt, leaseExpiresAt: row.leaseExpiresAt, endedAt: row.endedAt, endReason: row.endReason,
+    claimedAt: row.claimedAt, leaseMs: row.leaseMs, leaseExpiresAt: row.leaseExpiresAt, endedAt: row.endedAt, endReason: row.endReason,
 });
 const toRunStep = (row) => ({
-    runId: row.runId, stepIndex: row.stepIndex, attempt: row.attempt, reservedMicros: row.reservedMicros,
+    runId: row.runId, stepIndex: row.stepIndex, attempt: row.attempt,
+    estimatedInputTokens: row.estimatedInputTokens, grantedMaxOutputTokens: row.grantedMaxOutputTokens, reservedMicros: row.reservedMicros,
     costMicros: row.costMicros, inputTokens: row.inputTokens, outputTokens: row.outputTokens, durationMs: row.durationMs,
     finishReason: row.finishReason, settledAt: row.settledAt, createdAt: row.createdAt,
 });
 const toRunToolCall = (row) => ({
-    runId: row.runId, toolCallId: row.toolCallId, tool: row.tool, argsHash: row.argsHash,
+    runId: row.runId, toolCallId: row.toolCallId, tool: row.tool, stepIndex: row.stepIndex, argsHash: row.argsHash,
     situation: row.situation, status: row.status,
     bytes: row.bytes, createdAt: row.createdAt, updatedAt: row.updatedAt,
 });
@@ -372,6 +373,13 @@ function agentsPrimitives(tx) {
                 updatedAt: sql `clock_timestamp()`,
             }).where(and(eq(budgetPeriods.organizationId, organizationId), eq(budgetPeriods.id, id)));
         },
+        async shiftBudgetPeriod(organizationId, id, delta) {
+            await tx.update(budgetPeriods).set({
+                settledMicros: sql `${budgetPeriods.settledMicros} + ${delta.settledMicros}::bigint`,
+                reservedMicros: sql `greatest(${budgetPeriods.reservedMicros} + ${delta.reservedMicros}::bigint, 0)`,
+                updatedAt: sql `clock_timestamp()`,
+            }).where(and(eq(budgetPeriods.organizationId, organizationId), eq(budgetPeriods.id, id)));
+        },
         async insertBudgetLedger(organizationId, entry) {
             await tx.insert(budgetLedger).values({ organizationId, ...entry });
         },
@@ -451,7 +459,9 @@ function agentsPrimitives(tx) {
             return rows.map(({ row, key: runKey }) => ({ ...toRun(row), runKey }));
         },
         async listRunsForReap(after, limit) {
-            const rows = await tx.select().from(runs).where(and(inArray(runs.state, ["queued", "running", "awaiting_approval"]), after ? sql `(${runs.organizationId}, ${runs.id}) > (${after.organizationId}, ${after.runId}::uuid)` : undefined)).orderBy(asc(runs.organizationId), asc(runs.id)).limit(limit);
+            const rows = await tx.select().from(runs).where(and(sql `(${runs.organizationId}, ${runs.id}) IN (
+          SELECT organization_id, id FROM scriptum_runs WHERE state IN ('queued', 'running', 'awaiting_approval')
+          UNION ALL SELECT organization_id, run_id FROM scriptum_run_steps WHERE settled_at IS NULL)`, after ? sql `(${runs.organizationId}, ${runs.id}) > (${after.organizationId}, ${after.runId}::uuid)` : undefined)).orderBy(asc(runs.organizationId), asc(runs.id)).limit(limit);
             return rows.map(row => ({ ...toRun(row), organizationId: row.organizationId }));
         },
         async markRunPurged(organizationId, runId, purgedAt) {
@@ -474,6 +484,10 @@ function agentsPrimitives(tx) {
             const rows = await (lock ? query.for("update") : query);
             return rows.map(toRunAttempt);
         },
+        async renewRunAttempt(organizationId, runId, attempt, leaseExpiresAt) {
+            const rows = await tx.update(runAttempts).set({ leaseExpiresAt }).where(and(eq(runAttempts.organizationId, organizationId), eq(runAttempts.runId, runId), eq(runAttempts.attempt, attempt), isNull(runAttempts.endedAt))).returning({ attempt: runAttempts.attempt });
+            return rows.length === 1;
+        },
         async endRunAttempt(organizationId, runId, attempt, endedAt, endReason) {
             const rows = await tx.update(runAttempts).set({ endedAt, endReason }).where(and(eq(runAttempts.organizationId, organizationId), eq(runAttempts.runId, runId), eq(runAttempts.attempt, attempt), isNull(runAttempts.endedAt))).returning({ attempt: runAttempts.attempt });
             return rows.length === 1;
@@ -481,6 +495,7 @@ function agentsPrimitives(tx) {
         async insertRunStep(organizationId, runId, record) {
             const rows = await tx.insert(runSteps).values({
                 organizationId, runId, stepIndex: record.stepIndex, attempt: record.attempt,
+                estimatedInputTokens: record.estimatedInputTokens, grantedMaxOutputTokens: record.grantedMaxOutputTokens,
                 reservedMicros: record.reservedMicros, costMicros: record.costMicros,
                 inputTokens: record.inputTokens, outputTokens: record.outputTokens, durationMs: record.durationMs,
                 finishReason: record.finishReason, settledAt: record.settledAt, createdAt: record.createdAt,
@@ -506,7 +521,7 @@ function agentsPrimitives(tx) {
         },
         async insertRunToolCall(organizationId, runId, record) {
             const rows = await tx.insert(runToolCalls).values({
-                organizationId, runId, toolCallId: record.toolCallId, tool: record.tool,
+                organizationId, runId, toolCallId: record.toolCallId, tool: record.tool, stepIndex: record.stepIndex,
                 argsHash: record.argsHash, situation: record.situation, status: record.status, bytes: record.bytes,
             }).onConflictDoNothing().returning({ toolCallId: runToolCalls.toolCallId });
             return rows.length === 1;

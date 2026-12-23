@@ -44,7 +44,7 @@ it("S3a store: run updates, attempts, steps, tool calls and approvals persist wi
     expect((await t.listRunsForReap(null, 10)).find(row => row.id === runId)).toMatchObject({ organizationId: org, state: "running" })
 
     await t.insertRunAttempt(org, {
-      runId, attempt: 1, leaseHash: "lease-hash", executorId: "exec", claimedAt: at,
+      runId, attempt: 1, leaseHash: "lease-hash", executorId: "exec", claimedAt: at, leaseMs: 60_000,
       leaseExpiresAt: new Date(at.getTime() + 60_000), endedAt: null, endReason: null,
     })
     expect(await t.getRunAttempt(org, runId, 1, true)).toMatchObject({ executorId: "exec", endedAt: null })
@@ -54,7 +54,7 @@ it("S3a store: run updates, attempts, steps, tool calls and approvals persist wi
     expect((await t.getRunAttempt(org, runId, 1, false))?.endedAt).toEqual(at)
 
     const step = {
-      runId, stepIndex: 0, attempt: 1, reservedMicros: 100, costMicros: null, inputTokens: null, outputTokens: null,
+      runId, stepIndex: 0, attempt: 1, estimatedInputTokens: 10, grantedMaxOutputTokens: 1_000, reservedMicros: 100, costMicros: null, inputTokens: null, outputTokens: null,
       durationMs: null, finishReason: null, settledAt: null, createdAt: at,
     }
     expect(await t.insertRunStep(org, runId, step)).toBe(true)
@@ -64,8 +64,8 @@ it("S3a store: run updates, attempts, steps, tool calls and approvals persist wi
     expect(await t.settleRunStep(org, runId, 0, { costMicros: 80, inputTokens: 1, outputTokens: 1, durationMs: 1, finishReason: "stop", settledAt: at })).toBe(false)
     expect((await t.listRunSteps(org, runId))[0]).toMatchObject({ costMicros: 90, inputTokens: 10, outputTokens: 20, finishReason: "stop" })
 
-    expect(await t.insertRunToolCall(org, runId, { toolCallId: "c1", tool: "host:x", argsHash: "a".repeat(64), situation: "allowed", status: null, bytes: null })).toBe(true)
-    expect(await t.insertRunToolCall(org, runId, { toolCallId: "c1", tool: "host:x", argsHash: "a".repeat(64), situation: "allowed", status: null, bytes: null })).toBe(false)
+    expect(await t.insertRunToolCall(org, runId, { toolCallId: "c1", stepIndex: 0, tool: "host:x", argsHash: "a".repeat(64), situation: "allowed", status: null, bytes: null })).toBe(true)
+    expect(await t.insertRunToolCall(org, runId, { toolCallId: "c1", stepIndex: 0, tool: "host:x", argsHash: "a".repeat(64), situation: "allowed", status: null, bytes: null })).toBe(false)
     expect(await t.getRunToolCall(org, runId, "c1")).toMatchObject({ situation: "allowed" })
     expect(await t.updateRunToolCall(org, runId, "c1", { situation: "executed", status: "ok", bytes: 12 })).toBe(true)
     expect((await t.listRunToolCalls(org, runId))[0]).toMatchObject({ situation: "executed", status: "ok", bytes: 12 })
@@ -79,7 +79,7 @@ it("S3a store: run updates, attempts, steps, tool calls and approvals persist wi
     expect(await t.decideApproval(org, approval.id, "approved", "human", at)).toBe(true)
     expect(await t.decideApproval(org, approval.id, "denied", "human", at)).toBe(false)
     expect((await t.getApproval(org, approval.id, false))?.state).toBe("approved")
-    await t.insertRunToolCall(org, runId, { toolCallId: "c2", tool: "host:y", argsHash: "b".repeat(64), situation: "pending", status: null, bytes: null })
+    await t.insertRunToolCall(org, runId, { toolCallId: "c2", stepIndex: 0, tool: "host:y", argsHash: "b".repeat(64), situation: "pending", status: null, bytes: null })
     await t.insertApproval(org, {
       id: randomUUID(), runId, toolCallId: "c2", tool: "host:y", effect: "external", arguments: null,
       state: "pending", decidedBy: null, decidedAt: null, expiresAt: new Date(Date.now() + 60_000), createdAt: at,

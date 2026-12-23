@@ -35,6 +35,10 @@ export const END_REASONS = [
   "completed", "worker_failed", "cancelled", "revoked", "agent_archived", "budget_exhausted",
   "step_limit", "tool_call_limit", "deadline", "max_age", "attempts_exhausted", "tool_changed",
 ] as const
+export type EndReason = (typeof END_REASONS)[number]
+
+/** Calendar month in UTC (`YYYY-MM`) that owns a reservation and its settlement. */
+export const periodOf = (date: Date) => date.toISOString().slice(0, 7)
 
 export const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER)
 

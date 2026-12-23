@@ -22,6 +22,8 @@ it("G11/G12: legacy or 0.4 proposal.* events are normalized on listEvents withou
   unwrap(await service.saveDraft(org.editor, {
     postId, language: "pt-BR", expectedRevisionId: p1, ...content("Filas 3", "filas-3", "y"),
   }))
+  // Instances on 0.4 wrote these events without `kind` and `runId`.
+  await world.db.fresh("UPDATE scriptum_events SET data = data - 'kind' - 'runId' WHERE organization_id=$1 AND type LIKE 'proposal.%'", [org.id])
   const page = unwrap(await service.listEvents({ organizationId: org.id, after: null }))
   const proposals = page.events.filter(event => event.type.startsWith("proposal."))
   expect(proposals.map(event => event.type)).toEqual(expect.arrayContaining(["proposal.created", "proposal.staled"]))
