@@ -1,8 +1,8 @@
 import type { StoreTransaction } from "./store.ts"
-import type { AgentProposalRecord, AgentRecord, AgentVersionRecord, ApprovalRecord, AgentScheduleRecord, BudgetPeriodRecord, BudgetScopeRecord, OrganizationRunRecord, RetentionAttemptRecord, RetentionCandidateRecord, RetentionDecisionRecord, RunAttemptRecord, RunCursorRecord, RunMemoryRecord, RunPatch, RunRecord, RunStepRecord, RunToolCallRecord, SkillRecord, SkillVersionRecord } from "./agents/contracts.ts"
+import type { AgentProposalRecord, AgentRecord, AgentVersionRecord, ApprovalRecord, AgentScheduleRecord, BudgetPeriodRecord, BudgetScopeRecord, OrganizationRunRecord, ReapItemRecord, RetentionAttemptRecord, RetentionCandidateRecord, RetentionDecisionRecord, RunAttemptRecord, RunCursorRecord, RunMemoryRecord, RunPatch, RunRecord, RunStepRecord, RunToolCallRecord, SkillRecord, SkillVersionRecord } from "./agents/contracts.ts"
 import type { RunLimits } from "./agents/lifecycle.ts"
 import type {
-  AgentSummary, AgentVersionDetail, BudgetView, CallRunToolInput, ClaimedRun, FinishedRun, FinishRunInput, LeaseInput, ListRunsInput, Page, ReapReport,
+  AgentScheduleSummary, AgentSummary, AgentVersionDetail, BudgetView, CallRunToolInput, ClaimedRun, CreateAgentScheduleInput, FinishedRun, FinishRunInput, LeaseInput, ListRunsInput, Page, ReapReport,
   RecordedToolResult, RecordToolResultInput, RenewedLease, ReservedStep, ReserveStepInput, RunDetail, RunSummary, RunToolOutcome, SettledStep, SettleStepInput,
   SkillSummary, SkillVersionDetail, StartedRun, StartRunInput,
 } from "./agents/views.ts"
@@ -75,6 +75,7 @@ export type PolicyAction =
   | "agent.read"
   | "agent.manage"
   | "agent.run"
+  | "agent.schedule"
   | "run.read"
   | "run.cancel"
   | "run.approve"
@@ -236,6 +237,8 @@ export interface Limits {
   retentionDays?: number
   maxTokensPerStep?: number
   maxPriceMicrosPerMillion?: number
+  /** Shortest interval of an agent schedule; may only raise the floor of 15 minutes. */
+  scheduleMinIntervalMinutes?: number
 }
 
 /** Search metadata of one revision, in its language. */
@@ -492,7 +495,6 @@ export interface MediaInfo {
   height?: number
 }
 
-/** Host storage. Scriptum only asks whether a key exists and what it holds; it never uploads or builds URLs. */
 /** Marker of the optional Automation store capability (versioned, additive). */
 export const AGENTS_STORE: unique symbol = Symbol("scriptum.agents-store")
 
@@ -613,6 +615,11 @@ export interface AgentsStoreTransaction extends StoreTransaction {
   updateAgentSchedule(organizationId: string, id: string, patch: { state?: AgentScheduleRecord["state"]; taskInput?: null; nextRunAt?: Date | null; suspensionReason?: string | null; cancelledAt?: Date | null }): Promise<boolean>
   insertAgentScheduleTrigger(organizationId: string, record: { scheduleId: string; slot: Date; runId: string }): Promise<boolean>
   insertAgentScheduleResumption(organizationId: string, record: { scheduleId: string; resumedAt?: Date; resumedBy: string }): Promise<void>
+  /** Active schedules whose window is due, in (organization_id, id) order. Optional: stores written for 0.5 have no schedules. */
+  listDueAgentSchedules?(at: Date, after: { organizationId: string; id: string } | null, limit: number): Promise<{ organizationId: string; id: string }[]>
+  getLatestAgentScheduleTrigger?(organizationId: string, scheduleId: string): Promise<{ slot: Date; runId: string } | null>
+  /** Runs as in `listRunsForReap` plus open schedules of archived agents, in (organization_id, kind, id) order. */
+  listReapItems?(after: Pick<ReapItemRecord, "organizationId" | "kind" | "id"> | null, limit: number): Promise<ReapItemRecord[]>
 }
 
 export interface AgentsStore {
@@ -664,10 +671,27 @@ export interface AgentsRunner {
   /** Host call without a context: purges run content past `limits.retentionDays` in one organization. */
   runDataRetention(input: { organizationId: string; limit?: number; cursor?: string | null }): Promise<Result<{ purged: number; deferred: number; skipped: number; unavailable: number; internal_error: number; cursor: string | null }>>
   recoverRetention(input: { organizationId: string; runId: string }): Promise<Result<{ runId: string; purged: true; alreadyPurged: boolean }>>
-  /** Host call without a context: expired leases, deadlines, approvals and orphan reservations. */
+  /** Host call without a context: expired leases, deadlines, approvals, orphan reservations and schedules of archived agents. */
   reapRuns(input: { limit?: number; cursor?: string | null }): Promise<Result<ReapReport>>
 }
 
+/** Agent schedules of 0.6.0, returned by `createScriptum` next to `AgentsRunner`. */
+export interface AgentScheduler {
+  /** Starts a run of a fixed agent version every `intervalMinutes` from `startAt`, in the name of this person. */
+  createAgentSchedule(ctx: Context, input: CreateAgentScheduleInput): Promise<Result<{ scheduleId: string; state: "active" }>>
+  /** Stops the schedule for good and erases its task; the runs it started go on. */
+  cancelAgentSchedule(ctx: Context, input: { scheduleId: string }): Promise<Result<{ scheduleId: string; state: "cancelled" }>>
+  /** Reactivates a suspended schedule once its owner is allowed again; the owner never changes. */
+  resumeAgentSchedule(ctx: Context, input: { scheduleId: string }): Promise<Result<{ scheduleId: string; state: "active" }>>
+  /** Metadata only: never the task. */
+  listAgentSchedules(ctx: Context, input: { cursor?: string | null; limit?: number }): Promise<Result<Page<AgentScheduleSummary>>>
+  /** Host call without a context: starts at most one run per schedule and window. */
+  runDueAgentSchedules(input: { limit?: number; cursor?: string | null }): Promise<Result<{
+    created: number; skipped: number; failed: number; unavailable: number; internal_error: number; cursor: string | null
+  }>>
+}
+
+/** Host storage. Scriptum only asks whether a key exists and what it holds; it never uploads or builds URLs. */
 export interface MediaStoragePort {
   stat(input: { organizationId: string; key: string }): MediaInfo | null | Promise<MediaInfo | null>
 }

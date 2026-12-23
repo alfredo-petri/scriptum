@@ -2,6 +2,11 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 export const migrationsDirectory = join(import.meta.dirname, "..", "..", "migrations");
+/**
+ * Applies pending SQL migrations in one transaction under an advisory lock.
+ * Applied files are verified by checksum and must all still be shipped; any failure leaves no partial schema.
+ * Call it explicitly from a deploy step; nothing runs on import.
+ */
 export async function migrate(pool, directory = migrationsDirectory, options = {}) {
     const lockTimeoutMs = options.lockTimeoutMs ?? 5_000;
     if (!Number.isInteger(lockTimeoutMs) || lockTimeoutMs < 1 || lockTimeoutMs > 600_000) {

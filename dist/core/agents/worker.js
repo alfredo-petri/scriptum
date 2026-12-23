@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { conflict, fail, Failure } from "../failure.js";
-import { bytes, digest, isJson, isStorable, UNSTORABLE, zodIssues } from "../validation.js";
+import { bytes, deeperThan, digest, isJson, isStorable, MAX_JSON_LEVELS, TOO_DEEP, UNSTORABLE, zodIssues } from "../validation.js";
 import { MAX_PERIOD_MICROS, MIN_GRANTED_OUTPUT_TOKENS, periodOf, safeNumberOrNull, stepCostMicros } from "./constants.js";
 import { validateArguments } from "./json-schema.js";
 import { activeMsAt, endRun, expiredReason, isFinalRun, runLimits, settleSteps } from "./lifecycle.js";
@@ -33,6 +33,12 @@ export function runTotals(steps) {
         costMicros: exact ? safeNumberOrNull(costs.reduce((total, cost) => total + BigInt(cost), 0n)) : null,
     };
 }
+/**
+ * A step whose worker had an answer to save. Only a worker gives a finish reason (`reapRuns` settles an abandoned step
+ * without one), and it gives `other` without any token to a step that the provider never answered.
+ */
+const isAnswered = (step) => step.settledAt !== null && step.finishReason !== null
+    && (step.finishReason !== "other" || (step.inputTokens ?? 0) + (step.outputTokens ?? 0) > 0);
 export function createWorkerCommands(deps) {
     const { store, policy, input, now, command, parse } = deps;
     function guardEnabled() {
@@ -264,13 +270,12 @@ export function createWorkerCommands(deps) {
                 skills, leaseToken, attempt, memoryEpoch, activeTimeRemainingMs: Math.max(0, timeoutMs - activeMs),
                 progress: {
                     nextStepIndex: steps.length,
+                    lastSettledStepIndex: steps.findLast(isAnswered)?.stepIndex ?? null,
                     ...runTotals(steps),
                     proposals: (await tx.listRunProposalRefs(org, run.id)).map(({ id, kind, state, toolCallId }) => ({ proposalId: id, kind, state, toolCallId })),
                     toolCalls: calls.map(call => ({
-                        toolCallId: call.toolCallId, tool: call.tool, situation: call.situation, status: call.status, bytes: call.bytes,
-                        ...(call.situation === "approved"
-                            ? { stepIndex: call.stepIndex, argsCanonical: approved.get(call.toolCallId).arguments ?? {} }
-                            : {}),
+                        toolCallId: call.toolCallId, tool: call.tool, situation: call.situation, status: call.status, bytes: call.bytes, stepIndex: call.stepIndex,
+                        ...(call.situation === "approved" ? { argsCanonical: approved.get(call.toolCallId).arguments ?? {} } : {}),
                     })),
                     denied: calls.filter(call => call.situation === "denied").map(({ toolCallId }) => ({ toolCallId, reason: "denied" })),
                     expired: calls.filter(call => call.situation === "expired").map(({ toolCallId }) => ({ toolCallId, reason: "expired" })),
@@ -284,6 +289,24 @@ export function createWorkerCommands(deps) {
         guardEnabled();
         const data = parse(input.renewLease, raw);
         return withRun(ctx, meter, data, { checks: run => [execute(run)] }, async (scope) => await active(scope) ?? { value: { leaseExpiresAt: await renew(scope), activeTimeRemainingMs: remainingMs(scope.run, scope.at) } });
+    });
+    /**
+     * Internal to the executor, as a renewal with its own deadline. The active clock stops, because nobody works until
+     * then; the run cannot outlive its age limit, so neither can the wait.
+     */
+    const holdLease = (ctx, { until, ...raw }) => command("renewLease", ctx, async (meter) => {
+        guardEnabled();
+        const data = parse(input.renewLease, raw);
+        return withRun(ctx, meter, data, { checks: run => [execute(run)] }, async (scope) => {
+            const blocked = await active(scope);
+            if (blocked)
+                return blocked;
+            const { tx, org, run, at } = scope;
+            const leaseExpiresAt = new Date(Math.min(until.getTime(), run.createdAt.getTime() + runLimits(run).maxRunAgeMs));
+            await tx.updateRun(org, run.id, { leaseExpiresAt, activeMs: activeMsAt(run, at), activeSince: null });
+            await tx.renewRunAttempt(org, run.id, run.currentAttempt, leaseExpiresAt);
+            return { value: { leaseExpiresAt } };
+        });
     });
     /** Largest output grant whose whole step fits what is left, or null below the useful minimum. */
     function grant(run, estimatedInputTokens, remaining) {
@@ -420,9 +443,10 @@ export function createWorkerCommands(deps) {
             const settled = { costMicros };
             if (isFinalRun(run))
                 return { value: settledView(settled, outcomeOf(run)) };
+            const overStepCeiling = data.usage !== null && (data.usage.inputTokens > deps.maxTokensPerStep || data.usage.outputTokens > deps.maxTokensPerStep);
             const endReason = scope.revoked ? "revoked"
                 : agent.state === "archived" ? "agent_archived"
-                    : expiredReason(run, at) ?? (costMicros > step.reservedMicros ? "budget_exhausted"
+                    : expiredReason(run, at) ?? (overStepCeiling || costMicros > step.reservedMicros ? "budget_exhausted"
                         : data.finishReason === "error" ? "worker_failed" : null);
             if (endReason)
                 return { value: settledView(settled, await failRun(scope, endReason)) };
@@ -463,9 +487,15 @@ export function createWorkerCommands(deps) {
                 : null,
         };
     }
+    /** A Scriptum tool that this run can call: chosen by the version and made for the kind of its task. */
+    const usableTool = (run, tool) => run.fixedTools.includes(tool)
+        && (tool === "read_task_variant" || tool === (run.taskKind === "revision" ? "propose_revision" : "propose_translation"));
     /** Deterministic validation of a call against the version of the run: tool known, schema and size. */
     function evaluate(run, data) {
         const args = data.args ?? null;
+        if (data.inputError === undefined && deeperThan(args, MAX_JSON_LEVELS)) {
+            return { hash: digest(JSON.stringify(args)), issues: [{ path: "args", message: TOO_DEEP }] };
+        }
         if (data.inputError !== undefined || !isJson(args)) {
             return { hash: INVALID_JSON, issues: [{ path: "args", message: "Arguments are not valid JSON" }] };
         }
@@ -473,8 +503,7 @@ export function createWorkerCommands(deps) {
         if (!isStorable(args))
             return { hash, issues: [{ path: "args", message: UNSTORABLE }] };
         if (isFixedTool(data.tool)) {
-            const kind = data.tool === "propose_revision" ? "revision" : data.tool === "propose_translation" ? "translation" : run.taskKind;
-            if (!run.fixedTools.includes(data.tool) || kind !== run.taskKind)
+            if (!usableTool(run, data.tool))
                 return { hash, issues: [{ path: "tool", message: "Not a tool of this run" }] };
             const invalid = (error) => ({ hash, issues: zodIssues(error).map(issue => ({ ...issue, path: `args${issue.path ? `.${issue.path}` : ""}` })) });
             if (data.tool === "read_task_variant") {
@@ -503,6 +532,9 @@ export function createWorkerCommands(deps) {
     };
     /** Policy of one call: `run.execute` plus what the kind of tool uses; host and MCP tools always need every task read. */
     function toolChecks(run, tool, args) {
+        // A tool the run cannot call is an invalid call: nobody is asked for, or revoked over, an action the task never needs.
+        if (isFixedTool(tool) && !usableTool(run, tool))
+            return [execute(run)];
         if (tool === "read_task_variant") {
             const language = requestedLanguage(args);
             if (language === null || !run.readLanguages.includes(language))
@@ -815,5 +847,5 @@ export function createWorkerCommands(deps) {
             return { value: { memoryEpoch: memory.epoch } };
         });
     });
-    return { claimRun, renewLease, reserveStep, settleStep, callRunTool, recordToolResult, finishRun, registerMemoryWrite };
+    return { claimRun, renewLease, reserveStep, settleStep, callRunTool, recordToolResult, finishRun, registerMemoryWrite, holdLease };
 }

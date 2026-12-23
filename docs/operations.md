@@ -19,9 +19,17 @@ Node 26 LTS, PostgreSQL 16, 17 and 18 (CI runs 16 and 18), `pg` 8.23 or later 8.
 
 Run it as a deploy step, then start the application. v0.2.0 starts from an empty database: v0.1.0 had no tables.
 
+### Upgrading to 0.6.0
+
+No migration: the tables of agent schedules came with `0004`. Instances on 0.5.0 may stay online during the rollout.
+
+- **Schedules.** A 0.5.0 instance does not run them and its `reapRuns` ignores them, so call `runDueAgentSchedules` only from upgraded instances.
+- **Saved `reapRuns` cursor.** 0.6.0 accepts the one that 0.5.0 returned. A 0.5.0 instance refuses the new one with `invalid_input`: during a mixed rollout, start again from `null`.
+- **Rolling back** to 0.5.0 needs no restore. Schedules stop until you upgrade again, and only the last missed window is recovered.
+
 ### Upgrading to 0.5.0
 
-Apply `0004_agents.sql` before deploying 0.5.0. It is additive and includes the agent/skill catalog, budgets, runs, approvals, run memory, retention decisions/attempts and agent schedule tables. `migrate(pool, directory?, { lockTimeoutMs })` accepts `lockTimeoutMs` as an integer from 1 to 600,000 ms (default 5,000) and sets it with `SET LOCAL lock_timeout` at the start of the transaction, before the advisory lock. The migration then locks `scriptum_posts` in `EXCLUSIVE` mode and `scriptum_publications`, `scriptum_revisions`, `scriptum_proposals` and `scriptum_media` in `SHARE` mode before its DDL. Writers from 0.4.x may stay online; a lock timeout rolls back the whole migration without a partial schema or migration row, and the host may retry `migrate` after backoff. Retry any 0.4.x write that fails with a lock timeout. Automation commands remain disabled until the host opts in; enabling them only after the whole fleet runs 0.5.0 avoids mixed proposal types.
+Apply `0004_agents.sql` before deploying 0.5.0. It is additive and includes the agent/skill catalog, budgets, runs, approvals, run memory, retention decisions/attempts and agent schedule tables. `migrate(pool, directory?, { lockTimeoutMs })` accepts `lockTimeoutMs` as an integer from 1 to 600,000 ms (default 5,000), the longest wait for each lock of that transaction, and sets it with `SET LOCAL lock_timeout` at the start of the transaction, before the advisory lock. The migration then locks `scriptum_posts` in `EXCLUSIVE` mode and `scriptum_publications`, `scriptum_revisions`, `scriptum_proposals` and `scriptum_media` in `SHARE` mode before its DDL. Writers from 0.4.x may stay online; a lock timeout rolls back the whole migration without a partial schema or migration row, and the host may retry `migrate` after backoff. Retry any 0.4.x write that fails with a lock timeout. Automation commands remain disabled until the host opts in; enabling them only after the whole fleet runs 0.5.0 avoids mixed proposal types.
 
 After the migration, run [`reapRuns` and `runDataRetention`](agents.md#host-jobs) from your scheduler and turn agents on with `agents: { enabled: true }`. A 0.4.x instance that calls `migrate(pool)` on start-up is refused once `0004` is applied, so replace those instances instead of restarting them. Rolling back means restoring the backup.
 
@@ -29,9 +37,10 @@ After the migration, run [`reapRuns` and `runDataRetention`](agents.md#host-jobs
 
 - **Schedule `reapRuns`** about as often as `leaseMs` (one minute). Without it, runs of a dead worker wait for the next claim, and deadlines, expired approvals and orphan reservations are not processed. Several instances may run it at the same time.
 - **Schedule `runDataRetention`** daily per organization. Persist both cursors between calls, or start from `null` each time and follow the cursor to the end.
-- **Alert** on `reapRuns.item` and `runDataRetention.item` with `outcome: "internal_error"`, on `budget.exhausted` events and on `run.failed` with `attempts_exhausted` or `tool_changed`.
+- **Schedule `runDueAgentSchedules`** every minute if you use [agent schedules](agents.md#schedules). Several instances may run it at the same time: a schedule being processed is skipped, never waited for.
+- **Alert** on `reapRuns.item`, `runDataRetention.item` and `runDueAgentSchedules.item` with `outcome: "internal_error"`, on `agent_schedule.failed` and `agent_schedule.suspended` events, on `budget.exhausted` events and on `run.failed` with `attempts_exhausted` or `tool_changed`.
 - **Clocks.** Leases and deadlines compare the clock of each instance with stored instants. Keep clocks synchronized to well under the 10 seconds of the shortest lease.
-- **Revoking a worker:** change your authority, then call `advancePolicyVersion`. The run ends on the next write of that worker.
+- **Stopping a worker, moving its work or revoking a delegation** have different effects on open runs: follow [this table](agents.md#stop-a-worker-or-revoke-access), and call `cancelRun` on the open runs of a delegation that you revoke.
 - **Budget rows** serialize the reservations of one organization for the length of a short transaction. Never edit totals or the ledger by hand: the ledger of a month adds up to its settled plus reserved micros.
 
 ### Upgrading to 0.4.2
@@ -91,7 +100,7 @@ Take a `pg_dump` before migrating. Restoring a dump on another server or cluster
 
 ## Concurrency model
 
-Writes to a post serialize on the post row. Locks are always taken in the same order — policy version (shared), post, agent, run, run memory, approval, budget (agent, then organization), schedule or proposal, taxonomy, then the organization's event counter — and no command takes a lock after appending its first event, so the counter is held only for the end of each write. Writes of one organization therefore commit their events one at a time; publication slugs are unique per organization and language; one proposal and one creation event exist per operation; operation keys are unique per organization. All of this is enforced by PostgreSQL constraints and locks, so any number of application instances can share the database. Keep model calls outside Scriptum calls: no command holds a transaction while your worker waits for a provider, and `registerMedia` asks your storage before opening its write transaction.
+Writes to a post serialize on the post row. Locks are always taken in the same order — policy version (shared), post, agent, agent schedule, run, run memory, approval, budget (agent, then organization), schedule or proposal, taxonomy, then the organization's event counter — and no command takes a lock after appending its first event, so the counter is held only for the end of each write. Writes of one organization therefore commit their events one at a time; publication slugs are unique per organization and language; one proposal and one creation event exist per operation; operation keys are unique per organization. All of this is enforced by PostgreSQL constraints and locks, so any number of application instances can share the database. Keep model calls outside Scriptum calls: no command holds a transaction while your worker waits for a provider, and `registerMedia` asks your storage before opening its write transaction.
 
 Reads by slug use two short transactions (resolve, then read under the authorized post) and retry a bounded number of times if the slug moves meanwhile; `listPublished` adds one policy decision per item.
 

@@ -19,3 +19,5 @@ export const AGENTS_STORE_PRIMITIVES = [
     "insertAgentSchedule", "getAgentSchedule", "listAgentSchedules", "updateAgentSchedule",
     "insertAgentScheduleTrigger", "insertAgentScheduleResumption",
 ];
+/** Added in 0.6.0 for schedules. A store without them keeps every other Automation command. */
+export const AGENT_SCHEDULER_PRIMITIVES = ["listDueAgentSchedules", "getLatestAgentScheduleTrigger", "listReapItems"];

@@ -2,7 +2,7 @@ import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } 
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres"
 import type pg from "pg"
 import { AGENTS_STORE, type AgentsStore, type AgentsStoreTransaction } from "../core/types.ts"
-import { AGENTS_STORE_PRIMITIVES, type AgentProposalRecord, type AgentRecord, type AgentScheduleRecord, type AgentVersionRecord, type ApprovalRecord, type BudgetPeriodRecord, type BudgetScopeRecord, type OrganizationRunRecord, type RetentionAttemptRecord, type RetentionCandidateRecord, type RetentionDecisionRecord, type RunAttemptRecord, type RunCursorRecord, type RunMemoryRecord, type RunRecord, type RunStepRecord, type RunToolCallRecord, type SkillRecord, type SkillVersionRecord } from "../core/agents/contracts.ts"
+import { AGENT_SCHEDULER_PRIMITIVES, AGENTS_STORE_PRIMITIVES, type AgentProposalRecord, type AgentRecord, type AgentScheduleRecord, type AgentVersionRecord, type ApprovalRecord, type BudgetPeriodRecord, type BudgetScopeRecord, type OrganizationRunRecord, type ReapItemRecord, type RetentionAttemptRecord, type RetentionCandidateRecord, type RetentionDecisionRecord, type RunAttemptRecord, type RunCursorRecord, type RunMemoryRecord, type RunRecord, type RunStepRecord, type RunToolCallRecord, type SkillRecord, type SkillVersionRecord } from "../core/agents/contracts.ts"
 import type { MediaRecord, OperationRecord, ProposalRecord, PublicationRecord, RevisionRecord, Store, StoreTransaction } from "../core/store.ts"
 import {
   agentScheduleResumptions,
@@ -147,7 +147,7 @@ const toProposal = (row: typeof proposals.$inferSelect): ProposalRecord => ({
 })
 
 
-const AGENTS_PRIMITIVES = AGENTS_STORE_PRIMITIVES
+const AGENTS_PRIMITIVES = [...AGENTS_STORE_PRIMITIVES, ...AGENT_SCHEDULER_PRIMITIVES]
 
 const toAgentProposal = (row: typeof proposals.$inferSelect): AgentProposalRecord => ({
   id: row.id,
@@ -250,6 +250,11 @@ const toAgentSchedule = (row: typeof agentSchedules.$inferSelect): AgentSchedule
   state: row.state, suspensionReason: row.suspensionReason, createdAt: row.createdAt,
   updatedAt: row.updatedAt, cancelledAt: row.cancelledAt,
 })
+
+/** Runs that `reapRuns` may have to end, requeue or settle. */
+const reapableRuns = sql`(
+  SELECT organization_id, id FROM scriptum_runs WHERE state IN ('queued', 'running', 'awaiting_approval')
+  UNION ALL SELECT organization_id, run_id FROM scriptum_run_steps WHERE settled_at IS NULL)`
 
 function agentsPrimitives(tx: Transaction): AgentsStoreTransaction {
   const scopeWhere = (organizationId: string, agentId: string | null) => and(
@@ -556,9 +561,7 @@ function agentsPrimitives(tx: Transaction): AgentsStoreTransaction {
     },
     async listRunsForReap(after, limit) {
       const rows = await tx.select().from(runs).where(and(
-        sql`(${runs.organizationId}, ${runs.id}) IN (
-          SELECT organization_id, id FROM scriptum_runs WHERE state IN ('queued', 'running', 'awaiting_approval')
-          UNION ALL SELECT organization_id, run_id FROM scriptum_run_steps WHERE settled_at IS NULL)`,
+        sql`(${runs.organizationId}, ${runs.id}) IN ${reapableRuns}`,
         after ? sql`(${runs.organizationId}, ${runs.id}) > (${after.organizationId}, ${after.runId}::uuid)` : undefined,
       )).orderBy(asc(runs.organizationId), asc(runs.id)).limit(limit)
       return rows.map(row => ({ ...toRun(row), organizationId: row.organizationId }) as OrganizationRunRecord)
@@ -781,6 +784,35 @@ function agentsPrimitives(tx: Transaction): AgentsStoreTransaction {
         organizationId, scheduleId: record.scheduleId, resumedBy: record.resumedBy,
         ...(record.resumedAt ? { resumedAt: record.resumedAt } : {}),
       })
+    },
+    async listDueAgentSchedules(at, after, limit) {
+      return tx.select({ organizationId: agentSchedules.organizationId, id: agentSchedules.id }).from(agentSchedules).where(and(
+        eq(agentSchedules.state, "active"),
+        lte(agentSchedules.nextRunAt, at),
+        after ? sql`(${agentSchedules.organizationId}, ${agentSchedules.id}) > (${after.organizationId}, ${after.id}::uuid)` : undefined,
+      )).orderBy(asc(agentSchedules.organizationId), asc(agentSchedules.id)).limit(limit)
+    },
+    async getLatestAgentScheduleTrigger(organizationId, scheduleId) {
+      const [row] = await tx.select({ slot: agentScheduleTriggers.slot, runId: agentScheduleTriggers.runId }).from(agentScheduleTriggers)
+        .where(and(eq(agentScheduleTriggers.organizationId, organizationId), eq(agentScheduleTriggers.scheduleId, scheduleId)))
+        .orderBy(desc(agentScheduleTriggers.slot)).limit(1)
+      return row ?? null
+    },
+    async listReapItems(after, limit) {
+      // The database compares the organizations: its collation may order them differently from JavaScript.
+      const page = (organization: unknown, id: unknown, kind: ReapItemRecord["kind"]) => sql`${after
+        ? sql`AND (${organization}, ${kind}::text, ${id}) > (${after.organizationId}, ${after.kind}, ${after.id}::uuid)` : sql``}
+        ORDER BY ${organization}, ${id} LIMIT ${limit}`
+      const { rows } = await tx.execute<{ kind: ReapItemRecord["kind"]; organization_id: string; id: string; agent_id: string }>(sql`
+        SELECT * FROM (
+          (SELECT 'run'::text AS kind, r.organization_id, r.id, r.agent_id FROM scriptum_runs r
+            WHERE (r.organization_id, r.id) IN ${reapableRuns} ${page(sql`r.organization_id`, sql`r.id`, "run")})
+          UNION ALL
+          (SELECT 'schedule'::text, s.organization_id, s.id, s.agent_id FROM scriptum_agent_schedules s
+            JOIN scriptum_agents a ON a.organization_id = s.organization_id AND a.id = s.agent_id AND a.state = 'archived'
+            WHERE s.state IN ('active', 'suspended') ${page(sql`s.organization_id`, sql`s.id`, "schedule")})
+        ) items ORDER BY organization_id, kind COLLATE "C", id LIMIT ${limit}`)
+      return rows.map(row => ({ kind: row.kind, organizationId: row.organization_id, id: row.id, agentId: row.agent_id }))
     },
   }
 }

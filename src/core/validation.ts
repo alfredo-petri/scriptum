@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { z } from "zod"
 import { mediaKeyPattern } from "./blocks.ts"
 import type { BlockSchema, Content, ExecutionLimits, Issue, JsonValue, Limits } from "./types.ts"
-import { AGENT_DEFAULTS, MAX_PERIOD_MICROS, MAX_TOKENS_PER_STEP } from "./agents/constants.ts"
+import { AGENT_DEFAULTS, MAX_PERIOD_MICROS, MAX_SCHEDULE_INTERVAL_MINUTES, MAX_TOKENS_PER_STEP } from "./agents/constants.ts"
 
 export const defaultLimits: Limits = {
   title: 300,
@@ -56,10 +56,35 @@ export const isStorable = (value: unknown): boolean => typeof value === "string"
   : typeof value !== "object" || value === null || Object.entries(value).every(([key, item]) => isStorable(key) && isStorable(item))
 export const UNSTORABLE = "NUL characters and lone surrogates are not allowed"
 
+/** Deepest JSON accepted as tool arguments; the recursive validators run out of stack a little above it. */
+export const MAX_JSON_LEVELS = 1_000
+export const TOO_DEEP = "Nested too deeply"
+/** Whether arrays and objects nest beyond `levels`, counted without recursion. */
+export function deeperThan(value: unknown, levels: number): boolean {
+  let layer = [value]
+  for (let level = 0; ; level++) {
+    const containers = layer.filter(item => typeof item === "object" && item !== null) as object[]
+    if (containers.length === 0) return false
+    if (level >= levels) return true
+    layer = containers.flatMap(item => Object.values(item))
+  }
+}
+
+/** `safeParse` that reports input too deep for the recursive schemas as an issue instead of a stack overflow. */
+export function parseInput<S extends z.ZodType>(schema: S, value: unknown): { data: z.output<S> } | { issues: Issue[] } {
+  try {
+    const parsed = schema.safeParse(value)
+    return parsed.success ? { data: parsed.data } : { issues: zodIssues(parsed.error) }
+  } catch (error) {
+    if (error instanceof RangeError) return { issues: [{ path: "", message: TOO_DEEP }] }
+    throw error
+  }
+}
+
 export const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "", "utf8")
 
 export function schemas(limits: Limits, languages: readonly string[]) {
-  const language = z.string().refine(value => languages.includes(value), "Language is not enabled")
+  const language = z.string().refine(value => languages.includes(value), "Language is not enabled").meta({ enum: [...languages] })
   const mediaKey = z.string().regex(mediaKeyPattern, "Use letters, digits, '/', '_', '.' and '-' (up to 512)")
   const seo = z.object({
     title: z.string().trim().min(1).max(limits.seoTitle).optional(),
@@ -104,27 +129,19 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     allowedSeconds: z.number().int().min(1).max(600).optional(),
     leaseMs: z.number().int().min(10_000).max(600_000).optional(),
   }).strict()
+  const taskInput = { input: jsonObject.optional() }
+  const revisionTask = { kind: z.literal("revision"), postId: id, targetLanguage: language, readLanguages: z.array(language).min(1).optional(), ...taskInput }
+  const translationTask = { kind: z.literal("translation"), postId: id, sourceLanguage: language, targetLanguage: language, ...taskInput }
+  const twoLanguages = (value: { sourceLanguage: string; targetLanguage: string }) => value.sourceLanguage !== value.targetLanguage
+  const sameLanguage = { message: "Target language must differ from the source", path: ["targetLanguage"] }
   const runTask = z.discriminatedUnion("kind", [
-    z.object({
-      kind: z.literal("revision"),
-      postId: id,
-      targetLanguage: language,
-      baseRevisionId: id.nullable(),
-      readLanguages: z.array(language).min(1).optional(),
-      input: jsonObject.optional(),
-    }).strict(),
-    z.object({
-      kind: z.literal("translation"),
-      postId: id,
-      sourceLanguage: language,
-      sourceRevisionId: id,
-      targetLanguage: language,
-      targetBaseRevisionId: id.nullable(),
-      input: jsonObject.optional(),
-    }).strict().refine(value => value.sourceLanguage !== value.targetLanguage, {
-      message: "Target language must differ from the source",
-      path: ["targetLanguage"],
-    }),
+    z.object({ ...revisionTask, baseRevisionId: id.nullable() }).strict(),
+    z.object({ ...translationTask, sourceRevisionId: id, targetBaseRevisionId: id.nullable() }).strict().refine(twoLanguages, sameLanguage),
+  ])
+  /** Task of a schedule: the revisions are resolved at every occurrence, so naming one is an unknown field. */
+  const runTaskTemplate = z.discriminatedUnion("kind", [
+    z.object(revisionTask).strict(),
+    z.object(translationTask).strict().refine(twoLanguages, sameLanguage),
   ])
   const startRun = z.object({
     agentId: id,
@@ -137,6 +154,8 @@ export function schemas(limits: Limits, languages: readonly string[]) {
   const lease = { runId: id, leaseToken: z.string().min(1).max(200) }
   const stepIndex = z.number().int().min(0).max(1_000_000)
   const tokens = z.number().int().min(0).max(limits.maxTokensPerStep ?? AGENT_DEFAULTS.maxTokensPerStep)
+  // Real usage settles up to the absolute ceiling even above the configured per-step ceiling (amendment E6).
+  const settledTokens = z.number().int().min(0).max(MAX_TOKENS_PER_STEP)
   return {
     language,
     content,
@@ -223,7 +242,7 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     settleStep: z.object({
       ...lease,
       stepIndex,
-      usage: z.object({ inputTokens: tokens, outputTokens: tokens }).strict().nullable(),
+      usage: z.object({ inputTokens: settledTokens, outputTokens: settledTokens }).strict().nullable(),
       durationMs: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
       finishReason: z.enum(["stop", "length", "content-filter", "tool-calls", "error", "other"]),
     }).strict(),
@@ -264,7 +283,18 @@ export function schemas(limits: Limits, languages: readonly string[]) {
       organizationId: z.string().min(1).max(200),
       runId: id,
     }).strict(),
-    reapRuns: z.object({
+    createAgentSchedule: z.object({
+      agentId: id,
+      agentVersionId: id,
+      task: runTaskTemplate,
+      intervalMinutes: z.number().int().min(limits.scheduleMinIntervalMinutes ?? AGENT_DEFAULTS.scheduleMinIntervalMinutes).max(MAX_SCHEDULE_INTERVAL_MINUTES),
+      startAt: z.iso.datetime({ offset: true }),
+      limits: runLimits.optional(),
+    }).strict(),
+    agentScheduleRef: z.object({ scheduleId: id }).strict(),
+    agentScheduleList: z.object({ cursor: z.string().min(1).max(4_096).nullable().optional(), limit: z.number().int().min(1).max(limits.pageSize).default(Math.min(20, limits.pageSize)) }).strict(),
+    /** Batches of the host jobs that rotate over every organization. */
+    hostBatch: z.object({
       limit: z.number().int().min(1).max(limits.pageSize).default(Math.min(50, limits.pageSize)),
       cursor: z.string().min(1).max(4_096).nullable().optional(),
     }).strict(),
@@ -346,6 +376,10 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     }).strict(),
   }
 }
+
+/** JSON Schema of an input, always an object at the top level. */
+export const inputJsonSchema = (schema: z.ZodType) =>
+  ({ ...z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }), type: "object" as const })
 
 export function zodIssues(error: z.ZodError): Issue[] {
   return error.issues.map(issue => ({ path: issue.path.join("."), message: issue.message }))

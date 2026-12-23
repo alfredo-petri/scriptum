@@ -52,7 +52,7 @@ it("G07: an external call waits for a human, is actionable only after the step s
   const next = await f.claim(run.runId, { instance: 1 })
   expect(next).toMatchObject({ attempt: 2, activeTimeRemainingMs: 600_000 })
   expect(next.progress).toEqual({
-    nextStepIndex: 1, usage: { inputTokens: 100, outputTokens: 50 }, costMicros: 200, proposals: [], denied: [], expired: [],
+    nextStepIndex: 1, lastSettledStepIndex: 0, usage: { inputTokens: 100, outputTokens: 50 }, costMicros: 200, proposals: [], denied: [], expired: [],
     toolCalls: [{ toolCallId: "c", tool: "mcp:crm/send", situation: "approved", status: null, bytes: null, stepIndex: 0, argsCanonical: { note: "hi" } }],
   })
   const resumed = { runId: run.runId, leaseToken: next.leaseToken }
@@ -69,7 +69,7 @@ it("G07: an external call waits for a human, is actionable only after the step s
   expect(refusal(await one.callRunTool(f.worker, send(last, "c")))).toBe("conflict")
   expect(await approvals(f, run.runId)).toMatchObject([{ state: "approved" }])
   w.clock.advance(61_000)
-  expect((await f.claim(run.runId)).progress.toolCalls).toEqual([{ toolCallId: "c", tool: "mcp:crm/send", situation: "executed", status: "ok", bytes: 3 }])
+  expect((await f.claim(run.runId)).progress.toolCalls).toEqual([{ toolCallId: "c", tool: "mcp:crm/send", situation: "executed", status: "ok", bytes: 3, stepIndex: 0 }])
 })
 
 it.each([["settleStep", 0], ["decideApproval", 1]])("G07: settling and deciding serialize on the run when %s locks first", async (_, holder) => {

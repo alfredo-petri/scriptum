@@ -25,12 +25,22 @@
 
 Escolhas onde a spec era omissa: [registro da implementação](../specs/004-agents.md#registro-da-implementação-s3a). O marco de rotação da `0.5.0` (`DueRunner`) fecha o item 1 da issue #6; os itens 2 a 8 seguem abertos.
 
+**0.6.0 ([spec 004](../specs/004-agents.md), S3b, sem migração):**
+
+- **Agendas** em `src/core/agents/scheduler.ts`, com as portas e o congelamento de run de `startRun`. Trava da agenda entre agente e run. As primitivas novas do store são opcionais, para o store da 0.5 seguir válido.
+- **Executor** em `src/ai`, único lugar que importa `ai`, um peer opcional. Acessa as portas da instância só pela marca de `capability.ts`. `tools.ts` é o único caminho de uma chamada de ferramenta até um efeito; `executor.ts` conduz etapa, uso, lease e abortos; `conversation.ts` recompõe a conversa.
+- **Estado final** vem sempre do Scriptum: o executor traduz `endReason` e nunca chama `finishRun` depois dele.
+- **Uso real:** nunca é truncado; acima de `maxTokensPerStep`, até 1e9 tokens, `settleStep` registra tudo e encerra em `budget_exhausted` (E6).
+- **Falhas do provedor (E3):** a [tabela de estados do laço](../specs/004-agents.md#estados-do-laço-do-executor) é a fonte; `test/g10-executor-states.test.ts` tem um teste por célula. Mudou o laço, mude os dois. `holdLease`, porta interna de `capability.ts`, guarda o lease até o instante pedido pelo provedor.
+- **Peer `ai`** em `~7.1.16` (E7): 7.1.16 em todo PR; a última 7.1.x em execução agendada, que não é critério de merge.
+
+[Emendas](../specs/004-agents.md#emendas-da-s3b) e [registro da implementação](../specs/004-agents.md#registro-da-implementação-s3b).
+
 ## Fronteiras planejadas
 
 - Editorial: `Post` identifica o conteúdo; revisões por idioma incluem slug, resumo, blocos, SEO e estado. `Publication` aponta para a revisão aprovada. Autores, categorias, tags, comentários, moderação e anexos têm políticas próprias. [Contrato público](../docs/editorial.md).
-- Automação (S3b, `0.6.0`): agendas de agentes e executor opcional sobre o AI SDK em `./ai`, sem migração. [Contrato público da S3a](../docs/agents.md).
 - Adapters: Fastify, PostgreSQL/Drizzle, fila pg-boss, edição React/Tiptap, armazenamento fornecido pelo host. Transação para proposta + evento de domínio; deduplicação durável por organização e operação. Revogar acesso tem efeito inclusive nas ações pendentes.
-- Modelos: AI SDK via registro de capacidades. Avaliar isoladamente `/ia/agents`, catálogo e busca da biblioteca [Integrações](https://github.com/nandobfer/integracoes/tree/v0.28.0); o servidor depende parcialmente de Mongoose e a UI tem imports de Next. Exigir teste de contrato antes de adotar. Contribuições possíveis: portas SQL e navegação injetável.
+- Avaliar isoladamente `/ia/agents`, catálogo e busca da biblioteca [Integrações](https://github.com/nandobfer/integracoes/tree/v0.28.0); o servidor depende parcialmente de Mongoose e a UI tem imports de Next. Exigir teste de contrato antes de adotar. Contribuições possíveis: portas SQL e navegação injetável.
 
 ## Evidências para o próximo incremento
 

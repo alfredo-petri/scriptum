@@ -136,6 +136,12 @@ it("runs both 0.4.2 migration routes from the Scriptum root to the same sibling 
   expect(existing).toContain(`mv ${formerDirectory} ${currentDirectory}`)
 })
 
+it("announces the package version at the top of the reference manual", () => {
+  const { version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string }
+  const reference = readFileSync(join(root, "docs", "reference.md"), "utf8")
+  expect(reference.split("\n")[2]).toBe(`Public contract of \`@alfredo-petri/scriptum\` v${version}. Everything not listed here is internal.`)
+})
+
 it("runs the documentation contract against Morpheus v0.6.0", () => {
   const workflow = readFileSync(join(root, ".github", "workflows", "docs.yml"), "utf8")
   expect(workflow).toContain("repository: alfredo-petri/morpheus")

@@ -25,11 +25,12 @@ const lockFree = (method: string, args: unknown[]) =>
   method === "insertEvent" || method === "readPolicyVersion" || (/^(list|find|get)/.test(method) && !asksLock(args))
 
 /** Global order of the Automation locks (spec 004); a lock may only be taken for the first time after the ones before it. */
-const ORDER = ["policy", "post", "agent", "run", "memory", "decision", "approval", "agent budget", "organization budget", "taxonomy"]
+const ORDER = ["policy", "post", "agent", "agent schedule", "run", "memory", "decision", "approval", "agent budget", "organization budget", "taxonomy"]
 function lockName(method: string, args: unknown[]): string | null {
   if (method === "lockPolicyVersion") return "policy"
   if (method === "lockPost") return "post"
   if (method === "lockAgent") return "agent"
+  if (method === "getAgentSchedule" && args[2] !== "read") return "agent schedule"
   if (method === "getRun" && args[2] !== "read") return "run"
   if ((method === "getRunMemory" && args[2] === true) || /RunMemory(Required|Epoch)$/.test(method) || method === "sealRunMemory") return "memory"
   if (method === "getRetentionDecision" && args[2] === true) return "decision"

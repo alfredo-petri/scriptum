@@ -45,7 +45,7 @@ import type {
   TermKind,
   TermView,
   ClockPort, DueReport, DueOutcome, DueItemReport, DueItemResult, DueCursorPosition, DuePage, DueDetailedReport, DueRunner, DueUtcInstant, ScheduleInput,
-  AgentsRunner, AgentsStore, AgentsStoreTransaction, ModelRegistryPort, ToolRegistryPort, RunMemoryPort,
+  AgentScheduler, AgentsRunner, AgentsStore, AgentsStoreTransaction, ModelRegistryPort, ToolRegistryPort, RunMemoryPort,
   UnpublishInput,
   PublishInput,
   RegenerationRequest,
@@ -62,16 +62,17 @@ import type {
 import { AGENTS_STORE, ANY_LANGUAGE } from "./types.ts"
 import { markAgentsRunner } from "./agents/capability.ts"
 import {
-  AGENTS_STORE_PRIMITIVES, type AgentProposalRecord, type AgentVersionRecord, type OrganizationRunRecord, type RetentionAttemptRecord,
+  AGENT_SCHEDULER_PRIMITIVES, AGENTS_STORE_PRIMITIVES, type AgentProposalRecord, type AgentVersionRecord, type ReapItemRecord, type RetentionAttemptRecord,
   type RetentionCandidateRecord, type RetentionDecisionRecord, type RunAttemptRecord, type RunRecord, type RunStepRecord,
 } from "./agents/contracts.ts"
-import { AGENT_DEFAULTS, INHERIT_LIMIT_KEYS, MAX_PERIOD_MICROS, MAX_SAFE_BIGINT, periodOf, safeNumberOrNull, type EffectiveAgentLimits, type EndReason } from "./agents/constants.ts"
+import { AGENT_DEFAULTS, INHERIT_LIMIT_KEYS, MAX_PERIOD_MICROS, MAX_SAFE_BIGINT, MAX_SCHEDULE_INTERVAL_MINUTES, periodOf, safeNumberOrNull, type EffectiveAgentLimits, type EndReason } from "./agents/constants.ts"
 import { AgentsRetentionRequiredError, AgentsStoreRequiredError } from "./agents/errors.ts"
 import { validateToolInputSchema } from "./agents/json-schema.ts"
 import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, queuedEvent, runLimits, settleSteps, type RunLimits } from "./agents/lifecycle.ts"
 import { descriptorHash, isFixedTool } from "./agents/tools.ts"
+import { createScheduler, endAgentSchedule, type QueuedRun } from "./agents/scheduler.ts"
 import { createWorkerCommands, runTotals } from "./agents/worker.ts"
-import { bytes as jsonBytes, digest, effectiveLimits, id, isStorable, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.ts"
+import { bytes as jsonBytes, digest, effectiveLimits, id, inputJsonSchema, isStorable, parseInput, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.ts"
 import { packageVersion } from "./version.ts"
 
 /**
@@ -103,6 +104,7 @@ const AUTHORING_TOOL_NAMES = new Set([
   "set_budget", "get_budget", "start_run", "get_run", "list_runs", "cancel_run", "decide_approval",
   "purge_run", "claim_run", "renew_lease", "reserve_step", "settle_step", "call_run_tool",
   "record_tool_result", "finish_run", "register_memory_write",
+  "create_agent_schedule", "cancel_agent_schedule", "resume_agent_schedule", "list_agent_schedules",
 ])
 const isAuthoringToolName = (toolId: string) => {
   if (AUTHORING_TOOL_NAMES.has(toolId)) return true
@@ -116,7 +118,9 @@ function validAgentsStore(store: Store): AgentsStore | null {
   const marker = (store as Partial<AgentsStore>)[AGENTS_STORE]
   if (!isRecord(marker) || marker.version !== 1 || !Array.isArray(marker.primitives)) return null
   if (!AGENTS_STORE_PRIMITIVES.every(name => marker.primitives.includes(name))) return null
-  if (marker.primitives.length !== AGENTS_STORE_PRIMITIVES.length) return null
+  // Stores written for 0.5 list only the base primitives; anything outside both lists is an unknown capability.
+  const known: readonly unknown[] = [...AGENTS_STORE_PRIMITIVES, ...AGENT_SCHEDULER_PRIMITIVES]
+  if (new Set(marker.primitives).size !== marker.primitives.length || !marker.primitives.every(name => known.includes(name))) return null
   return typeof (store as AgentsStore).transaction === "function" ? store as AgentsStore : null
 }
 
@@ -183,6 +187,7 @@ function validateAgentsOptions(options: ScriptumOptions, hasStore: boolean) {
   int(limits.leaseMs, 10_000, 600_000, "leaseMs")
   int(limits.retentionDays, 1, 3_650, "retentionDays")
   int(limits.maxRunAgeMs, 1, Number.MAX_SAFE_INTEGER, "maxRunAgeMs")
+  int(limits.scheduleMinIntervalMinutes, AGENT_DEFAULTS.scheduleMinIntervalMinutes, MAX_SCHEDULE_INTERVAL_MINUTES, "scheduleMinIntervalMinutes")
   validateOption(limits.maxRunAgeMs >= limits.timeoutMs && limits.maxRunAgeMs >= limits.approvalMs, "limits.maxRunAgeMs must be at least timeoutMs and approvalMs")
 }
 
@@ -291,7 +296,10 @@ type CursorBody =
   | { v: 1; k: "agents" | "skills"; o: string; key: string }
   | { v: 1; k: "runs"; o: string; t: string; id: string }
   | { v: 1; k: "retention"; o: string; t: string; id: string }
-  | { v: 1; k: "reapRuns"; organizationId: string; runId: string }
+  | { v: 1; k: "agentSchedules"; o: string; id: string }
+  | { v: 1; k: "runDueAgentSchedules"; organizationId: string; id: string }
+  | { v: 2; k: "reapRuns" } & ReapPosition
+type ReapPosition = Pick<ReapItemRecord, "organizationId" | "kind" | "id">
 
 const tenant = (organizationId: string) => digest(["scriptum.cursor", organizationId]).slice(0, 16)
 const encodeCursor = (body: CursorBody) => `c1.${Buffer.from(JSON.stringify(body)).toString("base64url")}`
@@ -411,30 +419,47 @@ function decodeRetentionCursor(organizationId: string, cursor: string): { endedA
   }
   return { endedAt: body.t, id: body.id }
 }
-function encodeReapCursor(organizationId: string, runId: string) {
-  return encodeCursor({ v: 1, k: "reapRuns", organizationId, runId })
+function encodeSchedulesCursor(organizationId: string, idValue: string) {
+  return encodeCursor({ v: 1, k: "agentSchedules", o: tenant(organizationId), id: idValue })
 }
-function decodeReapCursor(cursor: string): { organizationId: string; runId: string } {
-  const invalid = () => fail("invalid_input", "Unknown or malformed reapRuns cursor", [{ path: "cursor", message: "Pass back a cursor returned by Scriptum" }])
-  if (!cursor.startsWith("c1.")) return invalid()
-  let body: Record<string, unknown>
-  try {
-    const parsed: unknown = JSON.parse(Buffer.from(cursor.slice(3), "base64url").toString("utf8"))
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return invalid()
-    body = parsed as Record<string, unknown>
-  } catch { return invalid() }
-  if (Object.keys(body).sort().join(",") !== "k,organizationId,runId,v") return invalid()
-  if (body.v !== 1 || body.k !== "reapRuns" || typeof body.organizationId !== "string"
-    || body.organizationId.length < 1 || body.organizationId.length > 200
-    || typeof body.runId !== "string" || !id.safeParse(body.runId).success) return invalid()
-  return { organizationId: body.organizationId, runId: body.runId }
+function decodeSchedulesCursor(organizationId: string, cursor: string): { id: string } {
+  const body = decodeCursor(cursor)
+  if (body.v !== 1 || body.k !== "agentSchedules" || body.o !== tenant(organizationId) || !id.safeParse(body.id).success) {
+    return fail("invalid_input", "The cursor does not belong to this listing", [{ path: "cursor", message: "Invalid cursor" }])
+  }
+  return { id: body.id as string }
+}
+/** Body of a cursor that rotates over every organization; the shape must match exactly. */
+function decodeHostCursor(cursor: string, runner: string, keys: string): Record<string, unknown> & { organizationId: string } {
+  const body = decodeCursor(cursor)
+  const { organizationId } = body
+  if (body.k !== runner || Object.keys(body).sort().join(",") !== keys || typeof organizationId !== "string" || organizationId.length < 1 || organizationId.length > 200) {
+    return fail("invalid_input", `Unknown or malformed ${runner} cursor`, [{ path: "cursor", message: "Pass back a cursor returned by Scriptum" }])
+  }
+  return { ...body, organizationId }
+}
+function decodeDueSchedulesCursor(cursor: string): { organizationId: string; id: string } {
+  const body = decodeHostCursor(cursor, "runDueAgentSchedules", "id,k,organizationId,v")
+  if (body.v !== 1 || !id.safeParse(body.id).success) return fail("invalid_input", "Unknown or malformed runDueAgentSchedules cursor")
+  return { organizationId: body.organizationId, id: body.id as string }
+}
+/** Version 1, written by 0.5, only named runs; it is the same position in the rotation that also covers schedules. */
+function decodeReapCursor(cursor: string): ReapPosition {
+  const legacy = decodeCursor(cursor).v === 1
+  const body = decodeHostCursor(cursor, "reapRuns", legacy ? "k,organizationId,runId,v" : "id,k,kind,organizationId,v")
+  const [kind, position] = legacy ? ["run", body.runId] : [body.kind, body.id]
+  if ((!legacy && body.v !== 2) || (kind !== "run" && kind !== "schedule") || !id.safeParse(position).success) {
+    return fail("invalid_input", "Unknown or malformed reapRuns cursor")
+  }
+  return { organizationId: body.organizationId, kind, id: position as string }
 }
 
-export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner & AgentsRunner {
+export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner & AgentsRunner & AgentScheduler {
   const { store, policy, blocks, telemetry } = options
   const agentsStore = validAgentsStore(store)
   validateAgentsOptions(options, agentsStore !== null)
   const agentsEnabled = options.agents?.enabled === true
+  const schedulesSupported = agentsStore !== null && AGENT_SCHEDULER_PRIMITIVES.every(name => agentsStore[AGENTS_STORE].primitives.includes(name))
   const registry = options.content
   if (!registry && !blocks) throw new Error("createScriptum needs a block registry (`content`) or a `blocks` schema")
   if (registry) checkDefinition(registry)
@@ -488,10 +513,45 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
     }
   }
 
+  /** Frame of a host batch: one invocation event, input errors as results, a transient listing failure as retryable. */
+  async function hostBatch<T>(name: string, work: () => Promise<T>): Promise<Result<T>> {
+    const started = performance.now()
+    const finish = (outcome: TelemetryEvent["outcome"]) =>
+      emitTelemetry({ command: name, outcome, durationMs: Math.round(performance.now() - started), policyAttempts: 0, packageVersion })
+    try {
+      const value = await work()
+      finish("ok")
+      return { ok: true, value }
+    } catch (error) {
+      const failure = error instanceof Failure ? error : isTransient(error) ? new Failure("unavailable", `${name} could not be completed; retry`) : null
+      finish(failure?.error.code ?? "internal_error")
+      if (!failure) throw error
+      return { ok: false, error: failure.error }
+    }
+  }
+
+  /** One item of a host batch: its defects are contained and reported, so the rotation goes on. */
+  async function hostItem<O extends string>(
+    name: string, work: (onPolicyAttempt: () => void) => Promise<{ result: O; outcome?: TelemetryEvent["outcome"] }>,
+  ): Promise<O | "unavailable" | "internal_error"> {
+    const started = performance.now()
+    let policyAttempts = 0
+    const finish = <R>(result: R, outcome: TelemetryEvent["outcome"]) => {
+      emitTelemetry({ command: name, outcome, durationMs: Math.round(performance.now() - started), policyAttempts, packageVersion })
+      return result
+    }
+    try {
+      const { result, outcome = "ok" } = await work(() => { policyAttempts += 1 })
+      return finish(result, outcome)
+    } catch (error) {
+      const outcome = isTransientError(error) ? "unavailable" : "internal_error"
+      return finish(outcome, outcome)
+    }
+  }
+
   function parse<S extends z.ZodType>(schema: S, value: unknown): z.output<S> {
-    const parsed = schema.safeParse(value)
-    if (!parsed.success) fail("invalid_input", "Invalid input", zodIssues(parsed.error))
-    return parsed.data as z.output<S>
+    const parsed = parseInput(schema, value)
+    return "issues" in parsed ? fail("invalid_input", "Invalid input", parsed.issues) : parsed.data
   }
 
   async function validContent(content: Content): Promise<CheckedContent> {
@@ -711,7 +771,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
 
   type FrozenRequest = z.output<typeof input.translation>
 
-  async function openOperation(ctx: Context, meter: Meter, request: FrozenRequest, generation: string, regenerates: string | null) {
+  async function openOperation(ctx: Context, meter: Meter, request: FrozenRequest, generation: string, regenerates: OperationRecord | null) {
     const org = ctx.organizationId
     const checks: Check[] = [
       { principal: actor(ctx), action: "source.read", language: request.sourceLanguage, postId: request.postId },
@@ -724,7 +784,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       agent: request.agent,
       options: request.options,
       limits: request.limits,
-      regenerates,
+      regenerates: regenerates?.id ?? null,
     })
     const recover = async (tx: StoreTransaction, existing: OperationRecord) => {
       if (existing.payloadHash !== payloadHash) fail("key_conflict", "The same operation was requested with a different payload")
@@ -733,6 +793,8 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
     return authorized(ctx, meter, checks, async tx => {
       const existing = await tx.findOperationByKey(org, keyHash)
       if (existing) return recover(tx, existing)
+      // A run keeps its instructions in the agent version, so its operation has nothing to give another worker.
+      if (regenerates?.generation.startsWith("run:")) fail("conflict", "The operation belongs to a run; start another run instead")
       await lockPost(tx, org, request.postId, "share")
       if ((await currentRevisionId(tx, org, request.postId, request.sourceLanguage)) !== request.sourceRevisionId) {
         fail("conflict", "The source revision is no longer current")
@@ -754,7 +816,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         options: request.options,
         limits: request.limits,
         generation,
-        regeneratesOperationId: regenerates,
+        regeneratesOperationId: regenerates?.id ?? null,
         status: "requested",
         proposalId: null,
       }
@@ -763,7 +825,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       await tx.insertEvent(org, {
         type: "translation.requested",
         postId: request.postId,
-        data: { operationId: operation.id, sourceRevisionId: request.sourceRevisionId, targetLanguage: request.targetLanguage, regenerates },
+        data: { operationId: operation.id, sourceRevisionId: request.sourceRevisionId, targetLanguage: request.targetLanguage, regenerates: regenerates?.id ?? null },
       })
       return operationView(tx, org, operation, true)
     })
@@ -1013,14 +1075,12 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
   })
 
   function parsePrefixed<S extends z.ZodType>(schema: S, value: unknown, prefix: string): z.output<S> {
-    const parsed = schema.safeParse(value)
-    if (!parsed.success) {
-      fail("invalid_input", "Invalid input", zodIssues(parsed.error).map(issue => ({
-        path: prefix ? (issue.path ? `${prefix}.${issue.path}` : prefix) : issue.path,
-        message: issue.message,
-      })))
-    }
-    return parsed.data as z.output<S>
+    const parsed = parseInput(schema, value)
+    if (!("issues" in parsed)) return parsed.data
+    return fail("invalid_input", "Invalid input", parsed.issues.map(issue => ({
+      path: prefix ? (issue.path ? `${prefix}.${issue.path}` : prefix) : issue.path,
+      message: issue.message,
+    })))
   }
 
   type RunScopeColumns = Pick<RunRecord, "taskKind" | "postId" | "sourceLanguage" | "targetLanguage" | "readLanguages">
@@ -1097,6 +1157,31 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       fail("invalid_input", "Limits.maxRunAgeMs must be at least timeoutMs and approvalMs", [{ path: "limits.maxRunAgeMs", message: "Too small" }])
     }
     return narrowed
+  }
+
+  /** Freezes version, model, tools and limits in a new run; null when the delegator already used the intent. */
+  async function insertQueuedRun(atx: AgentsStoreTransaction, org: string, { version, scope, ...run }: QueuedRun): Promise<RunRecord | null> {
+    const skills: JsonObject[] = []
+    for (const skillVersionId of version.skillVersionIds) {
+      const skill = (await atx.getSkillVersion(org, skillVersionId)) ?? fail("unavailable", "A frozen skill version is missing")
+      // Runs keep shared references only; instructions stay only in the version catalog (R10).
+      skills.push({ skillVersionId: skill.id, skillId: skill.skillId, number: skill.number })
+    }
+    const fixedTools: string[] = []
+    const toolDescriptors: JsonObject[] = []
+    for (const tool of version.tools) {
+      if (typeof tool.toolId !== "string") continue
+      if (tool.source === "scriptum") fixedTools.push(tool.toolId)
+      else toolDescriptors.push(tool)
+    }
+    const record: RunRecord = {
+      ...run, limits: { ...run.limits }, id: randomUUID(), delegationId: null, agentId: version.agentId, agentVersionId: version.id, agentVersion: String(version.number),
+      skills, fixedTools, toolDescriptors, state: "queued", endReason: null, currentAttempt: 0, ...scope,
+      createdAt: now(), startedAt: null, endedAt: null, purgedAt: null, activeMs: 0, activeSince: null, leaseHash: null, leaseExpiresAt: null,
+    }
+    if (!(await atx.insertRun(org, record))) return null
+    await atx.insertRunMemory(org, record.id)
+    return record
   }
 
   /** Answer of a host port, kept until the transaction reaches the point where it matters. */
@@ -1420,13 +1505,34 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
     })
   }
 
-  const worker = createWorkerCommands({
+  /** Cancels an open schedule of an archived agent, in the lock order of every schedule write. */
+  const reapScheduleItem = (org: string, item: Pick<ReapItemRecord, "id" | "agentId">) => store.transaction(async tx => {
+    const atx = tx as AgentsStoreTransaction
+    await atx.lockPolicyVersion(org) // shared lock only for global ordering (exception vii)
+    const agent = await atx.lockAgent(org, item.agentId, "share")
+    const schedule = await atx.getAgentSchedule(org, item.id, "update")
+    if (agent?.state !== "archived" || !schedule || schedule.state === "cancelled") return "skipped" as const
+    await tx.insertEvent(org, await endAgentSchedule(atx, org, item.id, now()))
+    return "cancelled" as const
+  })
+
+  const scheduler = createScheduler({
+    store, policy, enabled: agentsEnabled, supported: schedulesSupported, scheduleDays: limits.scheduleDays, input, now, command, parse, human, actor,
+    authorized, decide, startRunChecks, taskReadChecks, normalizeTask: normalizeTaskInfo, describeModel, frozenModel, insertQueuedRun, reapRun: reapRunItem,
+    narrowLimits: (ceiling, overrides) => narrowLimits(ceiling, overrides, "agent version"), hostBatch, hostItem,
+    cursor: {
+      encodeList: encodeSchedulesCursor, decodeList: decodeSchedulesCursor, decodeDue: decodeDueSchedulesCursor,
+      encodeDue: ({ organizationId, id }) => encodeCursor({ v: 1, k: "runDueAgentSchedules", organizationId, id }),
+    },
+  })
+
+  const { holdLease, ...worker } = createWorkerCommands({
     store, policy, tools: options.agents?.tools, enabled: agentsEnabled, maxTokensPerStep: agentLimits.maxTokensPerStep,
     requireApproval: { tools: options.agents?.requireApproval?.tools ?? [], effects: options.agents?.requireApproval?.effects ?? [] },
     input, now, command, parse, validContent, verifyMedia, verifyTerms, contentOf,
   })
 
-  const service: Scriptum & DueRunner & AgentsRunner = {
+  const service: Scriptum & DueRunner & AgentsRunner & AgentScheduler = {
     createPost: (ctx, raw) => command("createPost", ctx, async meter => {
       const data = parse(input.createPost, raw)
       const checked = await validContent(data)
@@ -1660,7 +1766,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         options: previous.options,
         limits: previous.limits,
       }
-      return openOperation(ctx, meter, request, `intent:${data.intentId}`, previous.id)
+      return openOperation(ctx, meter, request, `intent:${data.intentId}`, previous)
     }),
 
     getTranslationJob: (ctx, raw) => command("getTranslationJob", ctx, async meter => {
@@ -2620,46 +2726,21 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         }
         if (prepared?.versionId !== version.id) return RETRY
         const capability = frozenModel(prepared.capability, prepared.model)
-        const skills: JsonObject[] = []
-        for (const skillVersionId of version.skillVersionIds) {
-          const skill = (await atx.getSkillVersion(org, skillVersionId)) ?? fail("unavailable", "A frozen skill version is missing")
-          // Runs keep shared references only; instructions stay only in the version catalog (R10).
-          skills.push({ skillVersionId: skill.id, skillId: skill.skillId, number: skill.number })
-        }
-        const fixedTools: string[] = []
-        const toolDescriptors: JsonObject[] = []
-        for (const tool of version.tools) {
-          const record = tool as Record<string, unknown>
-          if (typeof record.toolId !== "string") continue
-          if (record.source === "scriptum") fixedTools.push(record.toolId)
-          else toolDescriptors.push(tool)
-        }
-        const limitsOfRun = narrowLimits(runLimits(version), data.limits === undefined ? undefined : parsePrefixed(input.runLimits, data.limits, "limits"), "agent version")
+        const limits = narrowLimits(runLimits(version), data.limits === undefined ? undefined : parsePrefixed(input.runLimits, data.limits, "limits"), "agent version")
         const budgetScope = await atx.getBudgetScope(org, null, false)
         if (!budgetScope || budgetScope.limitMicros === null) {
           return conflict("budget_unconfigured", "The organization budget is not configured")
         }
-        const runId = randomUUID()
-        const createdAt = now()
-        const run: RunRecord = {
-          id: runId, intentId: data.intentId, intentPayloadHash: payloadHash, delegatorId: ctx.actor.id,
-          delegationId: null, agentId: data.agentId, agentVersionId: versionId!, agentVersion: String(version.number),
-          capability, limits: limitsOfRun, skills, fixedTools, toolDescriptors,
-          state: "queued", endReason: null, currentAttempt: 0, taskKind: scope.taskKind, postId: scope.postId,
-          sourceLanguage: scope.sourceLanguage, targetLanguage: scope.targetLanguage, readLanguages: scope.readLanguages,
-          taskInput, createdAt, startedAt: null, endedAt: null, purgedAt: null, activeMs: 0, activeSince: null,
-          leaseHash: null, leaseExpiresAt: null,
-        }
-        if (!(await atx.insertRun(org, run))) {
+        const run = await insertQueuedRun(atx, org, {
+          delegatorId: ctx.actor.id, intentId: data.intentId, intentPayloadHash: payloadHash, version, scope, taskInput, capability, limits,
+        })
+        if (!run) {
           const raced = await atx.findRunByIntent(org, ctx.actor.id, data.intentId)
           if (!raced || raced.intentPayloadHash !== payloadHash) return fail("key_conflict", "The same intent was used with a different payload")
           return { runId: raced.id, state: raced.state, agentId: raced.agentId, agentVersionId: raced.agentVersionId }
         }
-        await atx.insertRunMemory(org, runId)
-        await tx.insertEvent(org, {
-          type: "run.queued", postId: null, data: { runId, agentId: data.agentId, agentVersionId: versionId! },
-        })
-        return { runId, state: "queued" as const, agentId: data.agentId, agentVersionId: versionId! }
+        await tx.insertEvent(org, queuedEvent(run))
+        return { runId: run.id, state: "queued" as const, agentId: run.agentId, agentVersionId: run.agentVersionId }
       }, async () => {
         // A repeated intent returns its run even while the model registry is down.
         const target = await read(async tx => {
@@ -2880,6 +2961,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       })
     }),
     ...worker,
+    ...scheduler,
     purgeRun: (ctx, raw) => command("purgeRun", ctx, async meter => {
       const { runId } = parse(input.runRef, raw)
       human(ctx)
@@ -3024,83 +3106,41 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       }
     },
     reapRuns: async raw => {
-      const started = performance.now()
-      const finishInvocation = (outcome: TelemetryEvent["outcome"]) => {
-        emitTelemetry({
-          command: "reapRuns", outcome,
-          durationMs: Math.round(performance.now() - started), policyAttempts: 0, packageVersion,
-        })
-      }
       if (!agentsStore) return { ok: false, error: new Failure("unavailable", "This store does not support AgentsStore").error }
-      try {
-        let data: ReturnType<typeof parse<typeof input.reapRuns>>
-        try {
-          data = parse(input.reapRuns, raw)
-        } catch (error) {
-          if (error instanceof Failure) {
-            finishInvocation(error.error.code)
-            return { ok: false, error: error.error }
+      return hostBatch("reapRuns", async () => {
+        const { limit, cursor } = parse(input.hostBatch, raw)
+        const after = cursor ? decodeReapCursor(cursor) : null
+        const rows = await read(async tx => {
+          const atx = tx as AgentsStoreTransaction
+          if (schedulesSupported) return atx.listReapItems!(after, limit + 1)
+          const listed = await atx.listRunsForReap(after && { organizationId: after.organizationId, runId: after.id }, limit + 1)
+          return listed.map(({ organizationId, id, agentId }): ReapItemRecord => ({ organizationId, kind: "run", id, agentId }))
+        })
+        const examined = rows.slice(0, limit)
+        const runs = { examined: 0, processed: 0, skipped: 0, unavailable: 0, internal_error: 0 }
+        const schedules = { examined: 0, cancelled: 0, skipped: 0, unavailable: 0, internal_error: 0 }
+        for (const item of examined) {
+          if (item.kind === "run") {
+            runs.examined += 1
+            runs[await hostItem("reapRuns.item", async () => ({ result: await reapRunItem(item.organizationId, item) }))] += 1
+          } else {
+            schedules.examined += 1
+            schedules[await hostItem("reapRuns.item", async () => ({ result: await reapScheduleItem(item.organizationId, item) }))] += 1
           }
-          throw error
-        }
-        const decoded = data.cursor ? decodeReapCursor(data.cursor) : null
-        let candidates: OrganizationRunRecord[]
-        try {
-          candidates = await read(tx => (tx as AgentsStoreTransaction).listRunsForReap(
-            decoded ? { organizationId: decoded.organizationId, runId: decoded.runId } : null, data.limit + 1,
-          ))
-        } catch (error) {
-          if (error instanceof Failure && (error.error.code === "invalid_input" || error.error.code === "unavailable")) {
-            finishInvocation(error.error.code)
-            return { ok: false, error: error.error }
-          }
-          if (isTransient(error)) {
-            finishInvocation("unavailable")
-            return { ok: false, error: new Failure("unavailable", "Cannot list runs for reap").error }
-          }
-          finishInvocation("internal_error")
-          throw error
-        }
-        const examined = candidates.slice(0, data.limit)
-        const hasMore = candidates.length > data.limit
-        const counts = { examined: 0, processed: 0, skipped: 0, unavailable: 0, internal_error: 0 }
-        for (const row of examined) {
-          const itemStarted = performance.now()
-          let outcome: ReapItemOutcome | "internal_error" = "skipped"
-          try {
-            outcome = await reapRunItem(row.organizationId, row)
-          } catch (error) {
-            outcome = isTransientError(error) ? "unavailable" : "internal_error"
-          }
-          counts.examined += 1
-          counts[outcome] += 1
-          emitTelemetry({
-            command: "reapRuns.item",
-            outcome: outcome === "internal_error" ? "internal_error" : outcome === "unavailable" ? "unavailable" : "ok",
-            durationMs: Math.round(performance.now() - itemStarted),
-            policyAttempts: 0,
-            packageVersion,
-          })
         }
         const last = examined.at(-1)
-        const cursor = hasMore && last ? encodeReapCursor(last.organizationId, last.id) : null
-        finishInvocation("ok")
-        return { ok: true, value: { runs: counts, cursor } }
-      } catch (error) {
-        if (error instanceof Failure) {
-          finishInvocation(error.error.code)
-          return { ok: false, error: error.error }
-        }
-        if (isTransient(error)) {
-          finishInvocation("unavailable")
-          return { ok: false, error: new Failure("unavailable", "reapRuns could not be completed; retry").error }
-        }
-        finishInvocation("internal_error")
-        throw error
-      }
+        const next = rows.length > limit && last ? encodeCursor({ v: 2, k: "reapRuns", organizationId: last.organizationId, kind: last.kind, id: last.id }) : null
+        return { runs, schedules, cursor: next }
+      })
     },
 
     advancePolicyVersion: organizationId => store.transaction(tx => tx.advancePolicyVersion(organizationId)),
   }
-  return markAgentsRunner(service, { models: options.agents?.models, tools: options.agents?.tools, memory: options.agents?.memory })
+  return markAgentsRunner(service, {
+    models: options.agents?.models, tools: options.agents?.tools, memory: options.agents?.memory, schedules: schedulesSupported,
+    now, maxTokensPerStep: agentLimits.maxTokensPerStep, holdLease,
+    toolSchema: tool => inputJsonSchema({
+      read_task_variant: input.readTaskVariantArgs, propose_revision: input.proposeRevisionArgs, propose_translation: input.proposeTranslationArgs,
+    }[tool]) as unknown as JsonObject,
+  })
 }

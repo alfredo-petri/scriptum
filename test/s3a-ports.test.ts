@@ -27,7 +27,7 @@ const baseOptions = (store: Store, extra: Record<string, unknown> = {}) => ({
   store, policy: { authorize: () => true } as PolicyPort, blocks, languages, ...extra,
 })
 
-it("S3a: public exports and marker exactly match the 0.5.0 list; ./ai and AgentScheduler are absent", async () => {
+it("S3a: public values and marker match the list of the spec, and the names of ./ai stay out of the core", async () => {
   expect(typeof AGENTS_STORE).toBe("symbol")
   expect(Object.keys(core).sort()).toEqual([
     "AGENTS_STORE", "AgentsCapabilityError", "AgentsRetentionRequiredError", "AgentsStoreRequiredError",
@@ -35,8 +35,6 @@ it("S3a: public exports and marker exactly match the 0.5.0 list; ./ai and AgentS
   ])
   expect(Object.keys(postgres).sort()).toEqual(["createPostgresStore", "migrate", "migrationsDirectory"])
   expect(Object.keys(mcp).sort()).toEqual(["createAuthoringTools"])
-  const missing = await import(new URL("../src/ai/index.ts", import.meta.url).href).catch(() => null)
-  expect(missing).toBeNull()
   // Type-level guarantees (checked by tsc): legacy types compile, forbidden names do not exist.
   const limits: Limits = {
     title: 300, slug: 200, excerpt: 1_000, metadataBytes: 16_384, documentBytes: 512_000, optionsBytes: 4_000,
@@ -45,13 +43,11 @@ it("S3a: public exports and marker exactly match the 0.5.0 list; ./ai and AgentS
     tableRows: 200, tableColumns: 20, pageSize: 100,
   }
   void limits
-  // @ts-expect-error RunTask is not exported from the core root in 0.5.0
+  // @ts-expect-error RunTask is exported only from ./ai
   const noRunTask: import("../src/index.ts").RunTask = null as never
   // @ts-expect-error ModelDescription is not exported from the core root
   const noModel: import("../src/index.ts").ModelDescription = null as never
-  // @ts-expect-error AgentScheduler is not part of 0.5.0
-  const noScheduler: import("../src/index.ts").AgentScheduler = null as never
-  void noRunTask; void noModel; void noScheduler
+  void noRunTask; void noModel
   const descriptor: AuthoringToolDescriptor = mcp.createAuthoringTools(createScriptum(baseOptions(legacyStore())), { languages })[0]!
   expect(descriptor.authoring).toBe(true)
   const opts: AgentAuthoringToolsOptions = { languages, agents: true }

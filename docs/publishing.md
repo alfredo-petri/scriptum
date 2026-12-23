@@ -1,6 +1,6 @@
 # Publishing and public reads
 
-How a site serves published content per language in v0.5.0 without rebuilding, and how it keeps caches and sitemaps current.
+How a site serves published content per language in v0.6.0 without rebuilding, and how it keeps caches and sitemaps current.
 
 ## Serve one page
 

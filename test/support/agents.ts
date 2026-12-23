@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto"
 import { expect } from "vitest"
 import type {
-  AgentsRunner, AgentsStore, AgentsStoreTransaction, Context, DueRunner, ModelRegistryPort, PolicyAction, Result, RunMemoryPort, Scriptum, ToolRegistryPort,
+  AgentScheduler, AgentsRunner, AgentsStore, AgentsStoreTransaction, Context, DueRunner, ModelRegistryPort, PolicyAction, Result, RunMemoryPort, Scriptum, ToolRegistryPort,
 } from "../../src/index.ts"
 import { createPostgresStore } from "../../src/postgres/index.ts"
 import { createWorld, organization, publishedPair, unwrap, type Organization, type World, type WorldOptions } from "./world.ts"
 
-export type Service = Scriptum & DueRunner & AgentsRunner
+export type Service = Scriptum & DueRunner & AgentsRunner & AgentScheduler
 type Model = NonNullable<Awaited<ReturnType<ModelRegistryPort["describe"]>>>
 type Tool = NonNullable<Awaited<ReturnType<ToolRegistryPort["describe"]>>>
 type Value<K extends keyof AgentsRunner> = Extract<Awaited<ReturnType<AgentsRunner[K]>>, { ok: true }> extends { value: infer V } ? V : never
@@ -222,7 +222,7 @@ export function holdBefore(w: AgentsWorld, method: string, instance: number, abo
 }
 
 /** Waits until PostgreSQL itself reports a session of this database blocked on a lock. */
-export async function untilBlocked(w: AgentsWorld, count = 1) {
+export async function untilBlocked(w: { world: Pick<World, "db"> }, count = 1) {
   const deadline = Date.now() + 15_000
   for (;;) {
     const [row] = await w.world.db.fresh<{ n: number }>(

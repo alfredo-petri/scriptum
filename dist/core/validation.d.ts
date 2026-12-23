@@ -10,6 +10,17 @@ export declare const isJson: (value: unknown) => value is JsonValue;
 /** PostgreSQL holds neither NUL nor a lone surrogate in text and JSON; checked where a model or a host chooses the value. */
 export declare const isStorable: (value: unknown) => boolean;
 export declare const UNSTORABLE = "NUL characters and lone surrogates are not allowed";
+/** Deepest JSON accepted as tool arguments; the recursive validators run out of stack a little above it. */
+export declare const MAX_JSON_LEVELS = 1000;
+export declare const TOO_DEEP = "Nested too deeply";
+/** Whether arrays and objects nest beyond `levels`, counted without recursion. */
+export declare function deeperThan(value: unknown, levels: number): boolean;
+/** `safeParse` that reports input too deep for the recursive schemas as an issue instead of a stack overflow. */
+export declare function parseInput<S extends z.ZodType>(schema: S, value: unknown): {
+    data: z.output<S>;
+} | {
+    issues: Issue[];
+};
 export declare const bytes: (value: unknown) => number;
 export declare function schemas(limits: Limits, languages: readonly string[]): {
     language: z.ZodString;
@@ -189,20 +200,20 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
         period: z.ZodOptional<z.ZodString>;
     }, z.core.$strict>;
     runTask: z.ZodDiscriminatedUnion<[z.ZodObject<{
+        baseRevisionId: z.ZodNullable<z.ZodUUID>;
+        input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
         kind: z.ZodLiteral<"revision">;
         postId: z.ZodUUID;
         targetLanguage: z.ZodString;
-        baseRevisionId: z.ZodNullable<z.ZodUUID>;
         readLanguages: z.ZodOptional<z.ZodArray<z.ZodString>>;
-        input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
     }, z.core.$strict>, z.ZodObject<{
+        sourceRevisionId: z.ZodUUID;
+        targetBaseRevisionId: z.ZodNullable<z.ZodUUID>;
+        input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
         kind: z.ZodLiteral<"translation">;
         postId: z.ZodUUID;
         sourceLanguage: z.ZodString;
-        sourceRevisionId: z.ZodUUID;
         targetLanguage: z.ZodString;
-        targetBaseRevisionId: z.ZodNullable<z.ZodUUID>;
-        input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
     }, z.core.$strict>], "kind">;
     runLimits: z.ZodObject<{
         maxSteps: z.ZodOptional<z.ZodNumber>;
@@ -229,20 +240,20 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
         agentVersionId: z.ZodOptional<z.ZodUUID>;
         intentId: z.ZodString;
         task: z.ZodDiscriminatedUnion<[z.ZodObject<{
+            baseRevisionId: z.ZodNullable<z.ZodUUID>;
+            input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
             kind: z.ZodLiteral<"revision">;
             postId: z.ZodUUID;
             targetLanguage: z.ZodString;
-            baseRevisionId: z.ZodNullable<z.ZodUUID>;
             readLanguages: z.ZodOptional<z.ZodArray<z.ZodString>>;
-            input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
         }, z.core.$strict>, z.ZodObject<{
+            sourceRevisionId: z.ZodUUID;
+            targetBaseRevisionId: z.ZodNullable<z.ZodUUID>;
+            input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
             kind: z.ZodLiteral<"translation">;
             postId: z.ZodUUID;
             sourceLanguage: z.ZodString;
-            sourceRevisionId: z.ZodUUID;
             targetLanguage: z.ZodString;
-            targetBaseRevisionId: z.ZodNullable<z.ZodUUID>;
-            input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
         }, z.core.$strict>], "kind">;
         limits: z.ZodOptional<z.ZodObject<{
             maxSteps: z.ZodOptional<z.ZodNumber>;
@@ -408,7 +419,46 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
         organizationId: z.ZodString;
         runId: z.ZodUUID;
     }, z.core.$strict>;
-    reapRuns: z.ZodObject<{
+    createAgentSchedule: z.ZodObject<{
+        agentId: z.ZodUUID;
+        agentVersionId: z.ZodUUID;
+        task: z.ZodDiscriminatedUnion<[z.ZodObject<{
+            input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
+            kind: z.ZodLiteral<"revision">;
+            postId: z.ZodUUID;
+            targetLanguage: z.ZodString;
+            readLanguages: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        }, z.core.$strict>, z.ZodObject<{
+            input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
+            kind: z.ZodLiteral<"translation">;
+            postId: z.ZodUUID;
+            sourceLanguage: z.ZodString;
+            targetLanguage: z.ZodString;
+        }, z.core.$strict>], "kind">;
+        intervalMinutes: z.ZodNumber;
+        startAt: z.ZodISODateTime;
+        limits: z.ZodOptional<z.ZodObject<{
+            maxSteps: z.ZodOptional<z.ZodNumber>;
+            maxOutputTokens: z.ZodOptional<z.ZodNumber>;
+            maxCostMicros: z.ZodOptional<z.ZodNumber>;
+            maxToolCalls: z.ZodOptional<z.ZodNumber>;
+            maxAttempts: z.ZodOptional<z.ZodNumber>;
+            timeoutMs: z.ZodOptional<z.ZodNumber>;
+            maxRunAgeMs: z.ZodOptional<z.ZodNumber>;
+            approvalMs: z.ZodOptional<z.ZodNumber>;
+            allowedSeconds: z.ZodOptional<z.ZodNumber>;
+            leaseMs: z.ZodOptional<z.ZodNumber>;
+        }, z.core.$strict>>;
+    }, z.core.$strict>;
+    agentScheduleRef: z.ZodObject<{
+        scheduleId: z.ZodUUID;
+    }, z.core.$strict>;
+    agentScheduleList: z.ZodObject<{
+        cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        limit: z.ZodDefault<z.ZodNumber>;
+    }, z.core.$strict>;
+    /** Batches of the host jobs that rotate over every organization. */
+    hostBatch: z.ZodObject<{
         limit: z.ZodDefault<z.ZodNumber>;
         cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
     }, z.core.$strict>;
@@ -569,6 +619,71 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
         }, z.core.$strict>;
         delegationId: z.ZodOptional<z.ZodString>;
     }, z.core.$strict>;
+};
+/** JSON Schema of an input, always an object at the top level. */
+export declare const inputJsonSchema: (schema: z.ZodType) => {
+    type: "object";
+    "~standard": z.core.ZodStandardSchemaWithJSON<z.ZodType<unknown, unknown, z.core.$ZodTypeInternals<unknown, unknown>>>;
+    $schema?: "https://json-schema.org/draft/2020-12/schema" | "http://json-schema.org/draft-07/schema#" | "http://json-schema.org/draft-04/schema#";
+    $id?: string;
+    $anchor?: string;
+    $ref?: string;
+    $dynamicRef?: string;
+    $dynamicAnchor?: string;
+    $vocabulary?: Record<string, boolean>;
+    $comment?: string;
+    $defs?: Record<string, z.core.JSONSchema.JSONSchema>;
+    additionalItems?: z.core.JSONSchema._JSONSchema;
+    unevaluatedItems?: z.core.JSONSchema._JSONSchema;
+    prefixItems?: z.core.JSONSchema._JSONSchema[];
+    items?: z.core.JSONSchema._JSONSchema | z.core.JSONSchema._JSONSchema[];
+    contains?: z.core.JSONSchema._JSONSchema;
+    additionalProperties?: z.core.JSONSchema._JSONSchema;
+    unevaluatedProperties?: z.core.JSONSchema._JSONSchema;
+    properties?: Record<string, z.core.JSONSchema._JSONSchema>;
+    patternProperties?: Record<string, z.core.JSONSchema._JSONSchema>;
+    dependentSchemas?: Record<string, z.core.JSONSchema._JSONSchema>;
+    propertyNames?: z.core.JSONSchema._JSONSchema;
+    if?: z.core.JSONSchema._JSONSchema;
+    then?: z.core.JSONSchema._JSONSchema;
+    else?: z.core.JSONSchema._JSONSchema;
+    allOf?: z.core.JSONSchema.JSONSchema[];
+    anyOf?: z.core.JSONSchema.JSONSchema[];
+    oneOf?: z.core.JSONSchema.JSONSchema[];
+    not?: z.core.JSONSchema._JSONSchema;
+    multipleOf?: number;
+    maximum?: number;
+    exclusiveMaximum?: number | boolean;
+    minimum?: number;
+    exclusiveMinimum?: number | boolean;
+    maxLength?: number;
+    minLength?: number;
+    pattern?: string;
+    maxItems?: number;
+    minItems?: number;
+    uniqueItems?: boolean;
+    maxContains?: number;
+    minContains?: number;
+    maxProperties?: number;
+    minProperties?: number;
+    required?: string[];
+    dependentRequired?: Record<string, string[]>;
+    enum?: Array<string | number | boolean | null>;
+    const?: string | number | boolean | null;
+    id?: string;
+    title?: string;
+    description?: string;
+    default?: unknown;
+    deprecated?: boolean;
+    readOnly?: boolean;
+    writeOnly?: boolean;
+    nullable?: boolean;
+    examples?: unknown[];
+    format?: string;
+    contentMediaType?: string;
+    contentEncoding?: string;
+    contentSchema?: z.core.JSONSchema.JSONSchema;
+    _prefault?: unknown;
 };
 export declare function zodIssues(error: z.ZodError): Issue[];
 export declare function validateDocument(schema: BlockSchema, content: Content): Promise<Issue[]>;

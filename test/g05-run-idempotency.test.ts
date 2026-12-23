@@ -198,7 +198,7 @@ it("G05: an approved Scriptum call over a base that moved is consumed once as st
   expect(await inStore(w, tx => tx.listAgentProposalsByRun(f.org.id, run.runId))).toEqual([])
   expect(await events(w, f.org.id)).toHaveLength(editorial)
   w.clock.advance(61_000)
-  expect((await f.claim(run.runId)).progress.toolCalls).toEqual([{ toolCallId: "p", tool: "propose_revision", situation: "executed", status: null, bytes: null }])
+  expect((await f.claim(run.runId)).progress.toolCalls).toEqual([{ toolCallId: "p", tool: "propose_revision", situation: "executed", status: null, bytes: null, stepIndex: 0 }])
 })
 
 it("G05: a host call stays allowed with one key until its single result, which survives the end of the run", async () => {

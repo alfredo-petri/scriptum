@@ -1,5 +1,30 @@
 # Compatibility
 
+## 0.6.0
+
+Adds [agent schedules](agents.md#schedules) and an optional [run executor](executor.md) for the AI SDK. No migration, and nothing to change in code written for 0.5.0.
+
+**Upgrade steps**
+
+1. Replace the instances. 0.5.0 and 0.6.0 may run side by side ([operations](operations.md#upgrading-to-060)).
+2. Review your policy for the new action `agent.schedule`. A policy that allows everything grants it; one with an exhaustive `switch` must handle it.
+3. To use schedules, call `runDueAgentSchedules` from your scheduler. To use the executor, install the optional peer `ai@~7.1.16` and import `@alfredo-petri/scriptum/ai`. Without that import nothing needs the AI SDK. With npm, an existing compatible 7.1.x satisfies the range; an exact older version outside it needs a compatible install in the same command (see [install](executor.md#install)).
+
+**New calls:** `createAgentSchedule`, `cancelAgentSchedule`, `resumeAgentSchedule`, `listAgentSchedules` and the host call `runDueAgentSchedules`; `createAuthoringTools(scriptum, { languages, agents: true, schedules: true })`; `runScriptumAgent` and `createRunTools`; the instance limit `scheduleMinIntervalMinutes`.
+
+**Behavior to review**
+
+- `reapRuns` also returns `schedules` and cancels the schedules of archived agents. It accepts a cursor saved by 0.5.0.
+- `claimRun` adds `progress.lastSettledStepIndex` and a `stepIndex` on every call of `progress.toolCalls`.
+- A Scriptum tool made for the other kind of task, such as `propose_translation` in a `revision` run, is now `invalid_input`, recorded and counted. Before, it could end the run as `revoked` when the person lacked an action that the task never needs.
+- Tool arguments nested beyond 1,000 levels are `invalid_input`, and other input too deep to validate is too. Before, they were thrown as an error.
+- `regenerateTranslation` refuses an operation created by a run with `conflict`. Before, it created an operation without instructions. Repeating an `intentId` that already worked still returns its operation.
+- Authoring tool schemas list the enabled languages in `enum`.
+- The new tool `cancel_agent_schedule` declares `destructiveHint`: add it to the ones that a person must confirm.
+- `settleStep` records usage above `maxTokensPerStep`, up to 1,000,000,000 tokens, and ends the run with `budget_exhausted`. Before, it refused the settlement and the usage was lost.
+- Custom stores written for 0.5.0 keep working. Without the three new primitives, schedule commands answer `unavailable`.
+- `migrate` keeps its signature and result. Remember that since 0.5.0 it waits **at most 5 seconds** for each lock by default, instead of indefinitely: retry it, or raise `lockTimeoutMs`.
+
 ## 0.5.0
 
 Adds agents: a versioned catalog of agents and skills, monthly budgets, runs with a worker protocol, human approval of tool calls, retention, and authoring MCP tools for all of it. Agents only create proposals; publishing stays human. Also adds durable rotation for due publications. Automation is off until you [enable it](agents.md#enable-agents).
@@ -26,11 +51,12 @@ Adds agents: a versioned catalog of agents and skills, monthly budgets, runs wit
 - **Telemetry.** Optional `due` on due publication items and `agent` on worker commands. Dashboards with a closed list of commands need the new names.
 - **Completions and budgets.** Once an organization has a budget, `completeTranslation` adds its reported cost to the month. It is never refused for lack of budget, but it leaves less for runs.
 - **Custom stores** written for 0.4 keep working without agents; retention and `reapRuns` answer `unavailable`. Enabling agents needs a store with the `AGENTS_STORE` capability, as the PostgreSQL adapter has; otherwise `createScriptum` throws `AgentsStoreRequiredError`. Setting `agents.retention: false` on the PostgreSQL adapter throws `AgentsRetentionRequiredError`.
-- **Unchanged:** `Scriptum`, `Store`, `runDuePublications`, `AuthoringToolsOptions`, `migrate(pool, directory)` and the default set of authoring tools.
+- **`migrate`** keeps its signature and result, but now waits at most 5 seconds for each lock by default instead of indefinitely. On a timeout it rolls back everything and can be called again; raise `lockTimeoutMs` on a busy database.
+- **Unchanged:** `Scriptum`, `Store`, `runDuePublications`, `AuthoringToolsOptions` and the default set of authoring tools.
 
 **New calls:** [`runDuePublicationsDetailed`](publishing.md#scheduling-and-withdrawal) with a persisted cursor, [`reapRuns`, `runDataRetention` and `recoverRetention`](agents.md#host-jobs), `migrate(pool, directory?, { lockTimeoutMs })` and `createAuthoringTools(scriptum, { languages, agents: true })`.
 
-Not included: agent schedules and the executor package, planned for 0.6.0 without a migration.
+Agent schedules and the executor followed in 0.6.0, without a migration.
 
 ## 0.4.2
 

@@ -1,22 +1,22 @@
-import { z } from "zod";
 import { agentPorts } from "../core/agents/capability.js";
 import { AgentsCapabilityError } from "../core/agents/errors.js";
-import { effectiveLimits, schemas } from "../core/validation.js";
+import { effectiveLimits, inputJsonSchema, schemas } from "../core/validation.js";
 /** Tools that a host must confirm with a person: they withdraw content, stop work or erase data. */
-const DESTRUCTIVE = new Set(["unpublish", "archive_agent", "set_budget", "cancel_run", "purge_run"]);
+const DESTRUCTIVE = new Set(["unpublish", "archive_agent", "set_budget", "cancel_run", "purge_run", "cancel_agent_schedule"]);
 export function createAuthoringTools(scriptum, options) {
     if (options.schedules === true && options.agents !== true)
         throw new AgentsCapabilityError("schedules_requires_agents");
-    if (options.agents === true && !agentPorts(scriptum))
+    const ports = options.agents === true ? agentPorts(scriptum) : null;
+    if (options.agents === true && !ports)
         throw new AgentsCapabilityError("agents_capability_missing");
-    if (options.schedules === true)
+    if (options.schedules === true && !ports?.schedules)
         throw new AgentsCapabilityError("agent_scheduler_capability_missing");
     const input = schemas(effectiveLimits(options.limits), options.languages);
     const tool = (name, title, description, schema, kind, run) => ({
         name,
         title,
         description,
-        inputSchema: { ...z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }), type: "object" },
+        inputSchema: inputJsonSchema(schema),
         annotations: { readOnlyHint: kind === "read", destructiveHint: DESTRUCTIVE.has(name), idempotentHint: kind !== "write", openWorldHint: false },
         authoring: true,
         // The service validates `args`; the cast only hands them over.
@@ -56,7 +56,7 @@ export function createAuthoringTools(scriptum, options) {
     if (options.agents !== true)
         return editorial;
     const runner = scriptum;
-    return [
+    const automation = [
         ...editorial,
         tool("create_skill", "Create skill", "Create a skill. Its versions hold reusable instructions; skills never grant access.", input.skill, "write", runner.createSkill),
         tool("create_skill_version", "Create skill version", "Add an immutable version after `expectedLatestNumber`.", input.skillVersion, "write", runner.createSkillVersion),
@@ -85,5 +85,15 @@ export function createAuthoringTools(scriptum, options) {
         tool("record_tool_result", "Record tool result", "Delegated workers: conclude a host or MCP call with its status and size, never its output.", input.recordToolResult, "idempotent-write", runner.recordToolResult),
         tool("finish_run", "Finish run", "Delegated workers: end the run.", input.finishRun, "idempotent-write", runner.finishRun),
         tool("register_memory_write", "Register memory write", "Delegated workers: declare that conversation memory will be saved outside Scriptum.", input.registerMemoryWrite, "idempotent-write", runner.registerMemoryWrite),
+    ];
+    if (options.schedules !== true)
+        return automation;
+    const scheduler = scriptum;
+    return [
+        ...automation,
+        tool("create_agent_schedule", "Create agent schedule", "Start a run of a fixed agent version at every interval, in your name. The task names no revision: each run takes the current ones.", input.createAgentSchedule, "write", scheduler.createAgentSchedule),
+        tool("cancel_agent_schedule", "Cancel agent schedule", "Stop a schedule for good and erase its task; the runs it started go on. Confirm with a person first.", input.agentScheduleRef, "idempotent-write", scheduler.cancelAgentSchedule),
+        tool("resume_agent_schedule", "Resume agent schedule", "Reactivate a schedule suspended because its owner lost access; the owner stays the same.", input.agentScheduleRef, "write", scheduler.resumeAgentSchedule),
+        tool("list_agent_schedules", "List agent schedules", "List schedule metadata, never the task, where you may read the whole task.", input.agentScheduleList, "read", scheduler.listAgentSchedules),
     ];
 }

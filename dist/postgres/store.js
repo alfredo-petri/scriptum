@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { AGENTS_STORE } from "../core/types.js";
-import { AGENTS_STORE_PRIMITIVES } from "../core/agents/contracts.js";
+import { AGENT_SCHEDULER_PRIMITIVES, AGENTS_STORE_PRIMITIVES } from "../core/agents/contracts.js";
 import { agentScheduleResumptions, agentSchedules, agentScheduleTriggers, agentVersionSkills, agentVersions, agents, approvals, budgets, budgetPeriods, budgetLedger, eventPositions, events, media, operations, policyVersions, posts, proposals, publicationHistory, publications, retentionAttempts, retentionDecisions, revisionMedia, revisionTerms, revisions, runAttempts, runMemory, runSteps, runToolCalls, runs, schedules, skillVersions, skills, termLocalizations, terms, transitions, variants, } from "./schema.js";
 function isUniqueViolation(error, constraint) {
     for (let current = error; current; current = current.cause) {
@@ -92,7 +92,7 @@ const toProposal = (row) => ({
     decidedBy: row.decidedBy,
     acceptedRevisionId: row.acceptedRevisionId,
 });
-const AGENTS_PRIMITIVES = AGENTS_STORE_PRIMITIVES;
+const AGENTS_PRIMITIVES = [...AGENTS_STORE_PRIMITIVES, ...AGENT_SCHEDULER_PRIMITIVES];
 const toAgentProposal = (row) => ({
     id: row.id,
     kind: row.kind,
@@ -193,6 +193,10 @@ const toAgentSchedule = (row) => ({
     state: row.state, suspensionReason: row.suspensionReason, createdAt: row.createdAt,
     updatedAt: row.updatedAt, cancelledAt: row.cancelledAt,
 });
+/** Runs that `reapRuns` may have to end, requeue or settle. */
+const reapableRuns = sql `(
+  SELECT organization_id, id FROM scriptum_runs WHERE state IN ('queued', 'running', 'awaiting_approval')
+  UNION ALL SELECT organization_id, run_id FROM scriptum_run_steps WHERE settled_at IS NULL)`;
 function agentsPrimitives(tx) {
     const scopeWhere = (organizationId, agentId) => and(eq(budgets.organizationId, organizationId), agentId === null ? sql `${budgets.agentId} IS NULL` : eq(budgets.agentId, agentId));
     return {
@@ -461,9 +465,7 @@ function agentsPrimitives(tx) {
             return rows.map(({ row, key: runKey }) => ({ ...toRun(row), runKey }));
         },
         async listRunsForReap(after, limit) {
-            const rows = await tx.select().from(runs).where(and(sql `(${runs.organizationId}, ${runs.id}) IN (
-          SELECT organization_id, id FROM scriptum_runs WHERE state IN ('queued', 'running', 'awaiting_approval')
-          UNION ALL SELECT organization_id, run_id FROM scriptum_run_steps WHERE settled_at IS NULL)`, after ? sql `(${runs.organizationId}, ${runs.id}) > (${after.organizationId}, ${after.runId}::uuid)` : undefined)).orderBy(asc(runs.organizationId), asc(runs.id)).limit(limit);
+            const rows = await tx.select().from(runs).where(and(sql `(${runs.organizationId}, ${runs.id}) IN ${reapableRuns}`, after ? sql `(${runs.organizationId}, ${runs.id}) > (${after.organizationId}, ${after.runId}::uuid)` : undefined)).orderBy(asc(runs.organizationId), asc(runs.id)).limit(limit);
             return rows.map(row => ({ ...toRun(row), organizationId: row.organizationId }));
         },
         async markRunPurged(organizationId, runId, purgedAt) {
@@ -634,6 +636,31 @@ function agentsPrimitives(tx) {
                 organizationId, scheduleId: record.scheduleId, resumedBy: record.resumedBy,
                 ...(record.resumedAt ? { resumedAt: record.resumedAt } : {}),
             });
+        },
+        async listDueAgentSchedules(at, after, limit) {
+            return tx.select({ organizationId: agentSchedules.organizationId, id: agentSchedules.id }).from(agentSchedules).where(and(eq(agentSchedules.state, "active"), lte(agentSchedules.nextRunAt, at), after ? sql `(${agentSchedules.organizationId}, ${agentSchedules.id}) > (${after.organizationId}, ${after.id}::uuid)` : undefined)).orderBy(asc(agentSchedules.organizationId), asc(agentSchedules.id)).limit(limit);
+        },
+        async getLatestAgentScheduleTrigger(organizationId, scheduleId) {
+            const [row] = await tx.select({ slot: agentScheduleTriggers.slot, runId: agentScheduleTriggers.runId }).from(agentScheduleTriggers)
+                .where(and(eq(agentScheduleTriggers.organizationId, organizationId), eq(agentScheduleTriggers.scheduleId, scheduleId)))
+                .orderBy(desc(agentScheduleTriggers.slot)).limit(1);
+            return row ?? null;
+        },
+        async listReapItems(after, limit) {
+            // The database compares the organizations: its collation may order them differently from JavaScript.
+            const page = (organization, id, kind) => sql `${after
+                ? sql `AND (${organization}, ${kind}::text, ${id}) > (${after.organizationId}, ${after.kind}, ${after.id}::uuid)` : sql ``}
+        ORDER BY ${organization}, ${id} LIMIT ${limit}`;
+            const { rows } = await tx.execute(sql `
+        SELECT * FROM (
+          (SELECT 'run'::text AS kind, r.organization_id, r.id, r.agent_id FROM scriptum_runs r
+            WHERE (r.organization_id, r.id) IN ${reapableRuns} ${page(sql `r.organization_id`, sql `r.id`, "run")})
+          UNION ALL
+          (SELECT 'schedule'::text, s.organization_id, s.id, s.agent_id FROM scriptum_agent_schedules s
+            JOIN scriptum_agents a ON a.organization_id = s.organization_id AND a.id = s.agent_id AND a.state = 'archived'
+            WHERE s.state IN ('active', 'suspended') ${page(sql `s.organization_id`, sql `s.id`, "schedule")})
+        ) items ORDER BY organization_id, kind COLLATE "C", id LIMIT ${limit}`);
+            return rows.map(row => ({ kind: row.kind, organizationId: row.organization_id, id: row.id, agentId: row.agent_id }));
         },
     };
 }
