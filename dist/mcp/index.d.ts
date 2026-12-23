@@ -1,5 +1,5 @@
 import type { Scriptum } from "../core/service.ts";
-import type { Context, Limits, Result } from "../core/types.ts";
+import type { AgentsRunner, Context, Limits, Result } from "../core/types.ts";
 /** JSON Schema of a tool's arguments (draft 2020-12), always an object at the top level. */
 export type ToolInputSchema = {
     type: "object";
@@ -39,9 +39,12 @@ export type AgentAuthoringToolsOptions = AuthoringToolsOptions & {
 };
 /**
  * Definitions of the authoring tools over the editorial commands. Host-only calls (`listEvents`,
- * `runDuePublications`, `advancePolicyVersion`, `migrate`) are not tools: they have no user context.
+ * `runDuePublications`, `reapRuns`, `runDataRetention`, `recoverRetention`, `advancePolicyVersion`, `migrate`)
+ * are not tools: they have no user context. With `agents: true` the Automation commands are added; without it
+ * the set never grows, whatever the service can do.
  */
 export declare function createAuthoringTools(scriptum: Scriptum, options: AuthoringToolsOptions & {
     agents?: never;
     schedules?: never;
 }): AuthoringToolDescriptor[];
+export declare function createAuthoringTools(scriptum: Scriptum & AgentsRunner, options: AgentAuthoringToolsOptions): AuthoringToolDescriptor[];

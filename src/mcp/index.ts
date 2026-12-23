@@ -1,7 +1,9 @@
 import { z } from "zod"
 import type { Scriptum } from "../core/service.ts"
-import type { Context, Limits, Result } from "../core/types.ts"
-import { defaultLimits, schemas } from "../core/validation.ts"
+import { agentPorts } from "../core/agents/capability.ts"
+import { AgentsCapabilityError } from "../core/agents/errors.ts"
+import type { AgentsRunner, Context, Limits, Result } from "../core/types.ts"
+import { effectiveLimits, schemas } from "../core/validation.ts"
 
 /** JSON Schema of a tool's arguments (draft 2020-12), always an object at the top level. */
 export type ToolInputSchema = { type: "object"; [keyword: string]: unknown }
@@ -35,13 +37,24 @@ export interface AuthoringToolDescriptor extends AuthoringTool {
 export type AgentAuthoringToolsOptions = AuthoringToolsOptions & { agents: true; schedules?: false }
 
 type Kind = "read" | "write" | "idempotent-write"
+/** Tools that a host must confirm with a person: they withdraw content, stop work or erase data. */
+const DESTRUCTIVE = new Set(["unpublish", "archive_agent", "set_budget", "cancel_run", "purge_run"])
 
 /**
  * Definitions of the authoring tools over the editorial commands. Host-only calls (`listEvents`,
- * `runDuePublications`, `advancePolicyVersion`, `migrate`) are not tools: they have no user context.
+ * `runDuePublications`, `reapRuns`, `runDataRetention`, `recoverRetention`, `advancePolicyVersion`, `migrate`)
+ * are not tools: they have no user context. With `agents: true` the Automation commands are added; without it
+ * the set never grows, whatever the service can do.
  */
-export function createAuthoringTools(scriptum: Scriptum, options: AuthoringToolsOptions & { agents?: never; schedules?: never }): AuthoringToolDescriptor[] {
-  const input = schemas({ ...defaultLimits, ...options.limits }, options.languages)
+export function createAuthoringTools(scriptum: Scriptum, options: AuthoringToolsOptions & { agents?: never; schedules?: never }): AuthoringToolDescriptor[]
+export function createAuthoringTools(scriptum: Scriptum & AgentsRunner, options: AgentAuthoringToolsOptions): AuthoringToolDescriptor[]
+export function createAuthoringTools(
+  scriptum: Scriptum | Scriptum & AgentsRunner, options: AuthoringToolsOptions & { agents?: boolean; schedules?: boolean },
+): AuthoringToolDescriptor[] {
+  if (options.schedules === true && options.agents !== true) throw new AgentsCapabilityError("schedules_requires_agents")
+  if (options.agents === true && !agentPorts(scriptum)) throw new AgentsCapabilityError("agents_capability_missing")
+  if (options.schedules === true) throw new AgentsCapabilityError("agent_scheduler_capability_missing")
+  const input = schemas(effectiveLimits(options.limits), options.languages)
   const tool = <A>(
     name: string, title: string, description: string, schema: z.ZodType, kind: Kind,
     run: (context: Context, args: A) => Promise<Result<unknown>>,
@@ -50,13 +63,13 @@ export function createAuthoringTools(scriptum: Scriptum, options: AuthoringTools
     title,
     description,
     inputSchema: { ...z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }), type: "object" } as ToolInputSchema,
-    annotations: { readOnlyHint: kind === "read", destructiveHint: name === "unpublish", idempotentHint: kind !== "write", openWorldHint: false },
+    annotations: { readOnlyHint: kind === "read", destructiveHint: DESTRUCTIVE.has(name), idempotentHint: kind !== "write", openWorldHint: false },
     authoring: true,
     // The service validates `args`; the cast only hands them over.
     call: (context, args) => run(context, args as A),
   })
   type I<K extends keyof typeof input> = z.input<(typeof input)[K]>
-  return [
+  const editorial = [
     tool<I<"createPost">>("create_post", "Create post", "Create a post with its first draft in one language.", input.createPost, "write",
       (ctx, args) => scriptum.createPost(ctx, args as never)),
     tool<I<"saveDraft">>("save_draft", "Save draft", "Save a new draft from the revision you read (`expectedRevisionId`, or null for a new language).", input.saveDraft, "write",
@@ -106,5 +119,37 @@ export function createAuthoringTools(scriptum: Scriptum, options: AuthoringTools
       (ctx, args) => scriptum.registerMedia(ctx, args as never)),
     tool("get_media_usage", "Get media usage", "Revisions and publications that reference a media key.", input.media, "read",
       (ctx, args) => scriptum.getMediaUsage(ctx, args as never)),
+  ]
+  if (options.agents !== true) return editorial
+  const runner = scriptum as AgentsRunner
+  return [
+    ...editorial,
+    tool("create_skill", "Create skill", "Create a skill. Its versions hold reusable instructions; skills never grant access.", input.skill, "write", runner.createSkill),
+    tool("create_skill_version", "Create skill version", "Add an immutable version after `expectedLatestNumber`.", input.skillVersion, "write", runner.createSkillVersion),
+    tool("create_agent", "Create agent", "Create an agent without a current version.", input.agent, "write", runner.createAgent),
+    tool("create_agent_version", "Create agent version", "Freeze instructions, skills, model capability, tools, autonomy and limits in an immutable version. It does not activate it.", input.agentVersion, "write", runner.createAgentVersion),
+    tool("activate_agent_version", "Activate agent version", "Choose the version of future runs, naming the current one you saw (null the first time).", input.activateAgentVersion, "write", runner.activateAgentVersion),
+    tool("archive_agent", "Archive agent", "Stop an agent for good: new runs are refused and its open runs end. Confirm with a person first.", input.archiveAgent, "write", runner.archiveAgent),
+    tool("get_agent", "Get agent", "Read an agent and its current version ID.", input.agentRef, "read", runner.getAgent),
+    tool("list_agents", "List agents", "List the agents of the organization.", input.agentList, "read", runner.listAgents),
+    tool("get_agent_version", "Get agent version", "Read the frozen configuration of a version.", input.agentVersionRef, "read", runner.getAgentVersion),
+    tool("list_skills", "List skills", "List the skills of the organization.", input.skillList, "read", runner.listSkills),
+    tool("get_skill_version", "Get skill version", "Read the instructions and required tools of a skill version.", input.skillVersionRef, "read", runner.getSkillVersion),
+    tool("set_budget", "Set budget", "Set the monthly ceiling in micros, naming the one you saw; null removes it. Lowering it stops runs: confirm with a person first.", input.budgetSet, "write", runner.setBudget),
+    tool("get_budget", "Get budget", "Read the ceiling, settled and reserved micros of a UTC month.", input.budgetGet, "read", runner.getBudget),
+    tool("start_run", "Start run", "Queue a run of an agent over one task; the same `intentId` returns the same run.", input.startRunTool, "idempotent-write", runner.startRun),
+    tool("get_run", "Get run", "Read the history of a run; task input and approval arguments need the reads of its task.", input.runRef, "read", runner.getRun),
+    tool("list_runs", "List runs", "List run metadata in the languages you may read.", input.runList, "read", runner.listRuns),
+    tool("cancel_run", "Cancel run", "Cancel a run that has not ended, with its pending approvals. Confirm with a person first.", input.runRef, "write", runner.cancelRun),
+    tool("decide_approval", "Decide approval", "Approve or deny one pending tool call. Requires a human decision.", input.approvalDecision, "write", runner.decideApproval),
+    tool("purge_run", "Purge run content", "Erase the task input, approval arguments and memory of a finished run; proposals stay. Confirm with a person first.", input.runRef, "idempotent-write", runner.purgeRun),
+    tool("claim_run", "Claim run", "Delegated workers: take the lease of a run and read its frozen task, tools and progress.", input.claimRun, "idempotent-write", runner.claimRun),
+    tool("renew_lease", "Renew lease", "Delegated workers: extend the lease during a long external call.", input.renewLease, "idempotent-write", runner.renewLease),
+    tool("reserve_step", "Reserve step", "Delegated workers: reserve budget before a model call and read the output tokens granted.", input.reserveStep, "idempotent-write", runner.reserveStep),
+    tool("settle_step", "Settle step", "Delegated workers: report the usage of a model call; Scriptum computes the cost.", input.settleStep, "idempotent-write", runner.settleStep),
+    tool("call_run_tool", "Call run tool", "Delegated workers: ask to run one tool call of the model.", input.callRunTool, "idempotent-write", runner.callRunTool),
+    tool("record_tool_result", "Record tool result", "Delegated workers: conclude a host or MCP call with its status and size, never its output.", input.recordToolResult, "idempotent-write", runner.recordToolResult),
+    tool("finish_run", "Finish run", "Delegated workers: end the run.", input.finishRun, "idempotent-write", runner.finishRun),
+    tool("register_memory_write", "Register memory write", "Delegated workers: declare that conversation memory will be saved outside Scriptum.", input.registerMemoryWrite, "idempotent-write", runner.registerMemoryWrite),
   ]
 }
