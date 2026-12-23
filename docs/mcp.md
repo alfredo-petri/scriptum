@@ -6,7 +6,7 @@ Use Git, Node 26 LTS and pnpm 11.8.0. Put the two tagged checkouts side by side.
 
 ```sh
 git clone --branch v0.6.0 https://github.com/alfredo-petri/morpheus.git
-git clone --branch v0.6.0 https://github.com/alfredo-petri/scriptum.git
+git clone --branch v0.7.0 https://github.com/alfredo-petri/scriptum.git
 pnpm --dir morpheus install --frozen-lockfile
 pnpm --dir scriptum install --frozen-lockfile
 pnpm --dir scriptum test:docs
@@ -34,3 +34,5 @@ If startup fails, check the sibling directory names, selected tags and frozen in
 The authoring tools include `create_term`, `localize_term`, `move_term`, `archive_term`, `list_terms`, `schedule_publication`, `cancel_schedule`, `acknowledge_source` and `unpublish`. Require human confirmation for withdrawal. `move_term`, and `create_term` with `parentId`, require a human with `taxonomy.manage` in `*`; they reject cycles, archived parents and levels beyond three. After `unpublish`, republishing needs a new draft, review and approval. A successful move emits `term.moved`. Keep `runDuePublications` in the trusted host scheduler.
 
 The agent tools (`create_agent`, `start_run`, `decide_approval`, `claim_run` and the others) appear only with `createAuthoringTools(scriptum, { languages, agents: true })`; see the [full list](reference.md#authoring-mcp-tools). Require human confirmation for `archive_agent`, `set_budget`, `cancel_run`, `purge_run` and `cancel_agent_schedule`, and keep `runDueAgentSchedules`, `reapRuns`, `runDataRetention` and `recoverRetention` in the scheduler. The [schedule](agents.md#schedules) tools need `schedules: true` as well.
+
+The community tools (`create_contributor`, `create_comment`, `moderate_comment` and 14 others) appear only with `community: true`. Require human confirmation for `erase_contributor`, `withdraw_comment` and `redact_comment`; each also takes `confirm: true`. Keep `eraseCommenter` and `isMediaReferenced` in your host: they have no user context.

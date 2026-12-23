@@ -71,6 +71,12 @@ const examples: { file: string; guide: string; heading: string; output: string[]
     ],
   },
   {
+    file: "community.ts", guide: "community.md", heading: "## Example",
+    output: [
+      "credits: Ana Souza (author)", "comment: pending again: false", "discussion: Leo: Great read | Bia: Agreed", "after the erasure: (removed) | Bia: Agreed",
+    ],
+  },
+  {
     file: "executor.ts", guide: "executor.md", heading: "## Complete example", ai: true,
     output: [
       "created: 1 again: 0", "first: awaiting_approval steps: 1 cost: 3900", 'approve: mcp:search/web {"query":"message queues"}',

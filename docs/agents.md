@@ -1,6 +1,6 @@
 # Agent integration
 
-Two ways to put a model to work in v0.6.0. Both end in a proposal that a person accepts or rejects; neither can publish.
+Two ways to put a model to work in v0.7.0. Both end in a proposal that a person accepts or rejects; neither can publish.
 
 - **Runs** (since 0.5.0): Scriptum keeps the agent catalog, the budget, approvals and the progress of a run. The ready-made [executor](executor.md) calls the model with the AI SDK, or your own worker drives the [worker protocol](#worker-protocol). [Schedules](#schedules) start runs at an interval.
 - **[Translation operations](#translation-operations)** (since 0.2.0): one request, one result. Your host keeps the agent configuration and pays the model on its own.
@@ -159,7 +159,7 @@ Repeat any call whose answer you lost: reservations, settlements, tool calls and
 
 `settleStep` accepts real usage above `maxTokensPerStep` up to the absolute ceiling of 1,000,000,000 tokens per input or output; `reserveStep` and the configuration still reject values above the configured ceiling.
 
-Limits only narrow: instance → version → run. `retentionDays`, `maxTokensPerStep` and `maxPriceMicrosPerMillion` belong to the instance. See all ranges in the [reference](reference.md#limits).
+Limits only narrow: instance → version → run. `retentionDays`, `maxTokensPerStep`, `maxPriceMicrosPerMillion` and the community limits belong to the instance. See all ranges in the [reference](reference.md#limits).
 
 ### Permissions of a run
 
@@ -172,6 +172,8 @@ Scriptum asks the policy for the delegating person, the executor and the delegat
 | other worker calls | `run.execute` |
 
 The reads of a `revision` task are `revision.read` in each of its languages; those of a `translation` task are `source.read` on the source and `revision.read` on the target. `read_task_variant` adds the published revision only with `publication.read`.
+
+With [credits](community.md#credits) on, the content of `read_task_variant` and the `source.credits` of `getTranslationJob` hold only credits that a new proposal may repeat, so the worker can copy them as they are. A proposal without `credits` credits nobody.
 
 ### Stop a worker or revoke access
 

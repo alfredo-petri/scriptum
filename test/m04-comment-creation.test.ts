@@ -67,9 +67,12 @@ it("M04: preconditions refuse without a row: publication, discussion, parent and
   const eager = c.person()
   for (let n = 0; n < 20; n++) await c.comment(eager)
   expect(await refused({}, eager)).toBe("conflict")
+  // The ceiling keeps the queue short, so it does not stop a comment that will not enter it.
+  w.world.policy.grant(c.org.id, `actor:${eager.actor.id}`, ["comment.publish"], ["en"])
+  expect(unwrap(await one.createComment(eager, input(c))).state).toBe("approved")
   unwrap(await one.setCommentThread(c.moderator(), { postId: c.postId, language: "en", status: "closed", expectedStatus: "open" }))
   expect(await refused({})).toBe("conflict")
-  expect(await count(w, "scriptum_comments", c.org.id)).toBe(before + 20)
+  expect(await count(w, "scriptum_comments", c.org.id)).toBe(before + 21)
 })
 
 it("M04: the text is normalized and bounded before anybody is asked", async () => {
