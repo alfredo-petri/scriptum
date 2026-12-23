@@ -81,5 +81,5 @@ export function createCredits(deps) {
         const usable = new Set(found.filter(({ state }) => state === "active").map(({ contributorId }) => contributorId));
         return listed(credits).filter(({ contributorId, role }) => usable.has(contributorId) && roles.includes(role));
     }
-    return { check, checkNow, verify, attach, of, withCredits, holdProfiles, published, rolesFor, copyable };
+    return { active, check, checkNow, verify, attach, of, withCredits, holdProfiles, published, rolesFor, copyable };
 }

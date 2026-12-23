@@ -405,6 +405,47 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
             }, z.core.$strict>>>;
         }, z.core.$strict>;
     }, z.core.$strict>;
+    /** What a model is offered while no credit would be accepted; the arguments are still checked by the ones above. */
+    proposeRevisionOffer: z.ZodObject<{
+        content: z.ZodObject<{
+            title: z.ZodString;
+            slug: z.ZodString;
+            document: z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>;
+            excerpt: z.ZodString;
+            metadata: z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>;
+            seo: z.ZodDefault<z.ZodObject<{
+                title: z.ZodOptional<z.ZodString>;
+                description: z.ZodOptional<z.ZodString>;
+                canonicalPath: z.ZodOptional<z.ZodString>;
+                noindex: z.ZodDefault<z.ZodBoolean>;
+                imageMediaKey: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>>;
+            terms: z.ZodDefault<z.ZodObject<{
+                categories: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+                tags: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+            }, z.core.$strict>>;
+        }, z.core.$strict>;
+    }, z.core.$strict>;
+    proposeTranslationOffer: z.ZodObject<{
+        result: z.ZodObject<{
+            title: z.ZodString;
+            slug: z.ZodString;
+            document: z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>;
+            excerpt: z.ZodString;
+            metadata: z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>;
+            seo: z.ZodDefault<z.ZodObject<{
+                title: z.ZodOptional<z.ZodString>;
+                description: z.ZodOptional<z.ZodString>;
+                canonicalPath: z.ZodOptional<z.ZodString>;
+                noindex: z.ZodDefault<z.ZodBoolean>;
+                imageMediaKey: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>>;
+            terms: z.ZodDefault<z.ZodObject<{
+                categories: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+                tags: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+            }, z.core.$strict>>;
+        }, z.core.$strict>;
+    }, z.core.$strict>;
     runList: z.ZodObject<{
         cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
         limit: z.ZodDefault<z.ZodNumber>;

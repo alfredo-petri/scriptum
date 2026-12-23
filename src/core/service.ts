@@ -3205,7 +3205,9 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
     models: options.agents?.models, tools: options.agents?.tools, memory: options.agents?.memory, schedules: schedulesSupported,
     now, maxTokensPerStep: agentLimits.maxTokensPerStep, holdLease,
     toolSchema: tool => inputJsonSchema({
-      read_task_variant: input.readTaskVariantArgs, propose_revision: input.proposeRevisionArgs, propose_translation: input.proposeTranslationArgs,
+      read_task_variant: input.readTaskVariantArgs,
+      propose_revision: credits.active ? input.proposeRevisionArgs : input.proposeRevisionOffer,
+      propose_translation: credits.active ? input.proposeTranslationArgs : input.proposeTranslationOffer,
     }[tool]) as unknown as JsonObject,
   })
 }

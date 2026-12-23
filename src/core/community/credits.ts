@@ -99,6 +99,6 @@ export function createCredits(deps: {
     return listed(credits).filter(({ contributorId, role }) => usable.has(contributorId) && roles.includes(role))
   }
 
-  return { check, checkNow, verify, attach, of, withCredits, holdProfiles, published, rolesFor, copyable }
+  return { active, check, checkNow, verify, attach, of, withCredits, holdProfiles, published, rolesFor, copyable }
 }
 export type CreditTools = ReturnType<typeof createCredits>

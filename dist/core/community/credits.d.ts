@@ -19,6 +19,7 @@ export declare function createCredits(deps: {
     credits: boolean;
     rules(organizationId: string): Promise<CommunityRules>;
 }): {
+    active: boolean;
     check: (organizationId: string, credits: Content["credits"], path?: string) => Promise<CheckedCredits | null>;
     checkNow: (organizationId: string, credits: Content["credits"]) => Promise<CheckedCredits | null>;
     verify: (tx: StoreTransaction, organizationId: string, checked: CheckedCredits | null) => Promise<void>;

@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto"
 import { afterAll, beforeAll, expect, it } from "vitest"
 import { createScriptum, type CommunityRunner, type Content, type Context, type PolicyAction, type RevisionComparison, type Scriptum, type Store } from "../src/index.ts"
+import { agentPorts } from "../src/core/agents/capability.ts"
+import { descriptorHash } from "../src/core/agents/tools.ts"
+import { createAuthoringTools } from "../src/mcp/index.ts"
 import { createPostgresStore } from "../src/postgres/index.ts"
 import { createAgentsWorld, events, fixture, inStore, refusal as reasonOf, type AgentsWorld, type Fixture } from "./support/agents.ts"
 import { code, community, count, createCommunityWorld, eventsOf, follow, forged, opened, paths, publishRevision, refusal, type Community, type CommunityWorld, type Service } from "./support/community.ts"
@@ -306,4 +309,66 @@ it("M02: credits may be given by whoever edits a revision, and only a manager ha
   w.world.policy.grant(c.org.id, "actor:robot", manage, ["*", "en"])
   expect(code(await one.createContributor(agentContext, { name: "R", slug: "r" }))).toBe("access_denied")
   expect(code(await one.createContributor(writer, { name: "R", slug: "r" }))).toBe("access_denied")
+})
+
+it("M02: the model is offered credits only while the instance takes them", () => {
+  const offered = (service: Scriptum) => {
+    const ports = agentPorts(service)!
+    const fields = (tool: "propose_revision" | "propose_translation", field: string) =>
+      Object.keys((ports.toolSchema(tool) as { properties: Record<string, { properties: object }> }).properties[field]!.properties)
+    return [fields("propose_revision", "content"), fields("propose_translation", "result")]
+  }
+  const usual = ["title", "slug", "excerpt", "metadata", "document", "seo", "terms"]
+  for (const fields of offered(instance({ community: { credits: { enabled: true } } }))) expect(fields).toEqual([...usual, "credits"])
+  for (const off of [instance(), instance({ community: { enabled: false, credits: { enabled: true } } }), instance({ legacy: true })]) for (const fields of offered(off)) expect(fields).toEqual(usual)
+})
+
+it("M02: an empty list of credits is still accepted from a model while they are off", async () => {
+  const a = await createAgentsWorld()
+  try {
+    const f = await fixture(a)
+    const run = await f.open()
+    expect(unwrap(await callTool(a, f, run, "empty", "propose_revision", { content: { ...content("T", "t"), credits: [] } }))).toMatchObject({ kind: "executed" })
+    expect(reasonOf(await callTool(a, f, run, "some", "propose_revision", { content: { ...content("T", "t"), credits: [by(randomUUID())] } }))).toBe("invalid_input")
+  } finally { await close(a) }
+})
+
+it("M11: the 17 names of the community tools are refused in new agent versions, a version frozen before them goes on, and another ID is the way out", async () => {
+  const a = await createAgentsWorld()
+  try {
+    const f = await fixture(a)
+    const service = a.services[0]!
+    const names = createAuthoringTools(service as typeof service & CommunityRunner, { languages: ["en"], community: true }).slice(29).map(tool => tool.name)
+    expect(names).toHaveLength(17)
+    const register = (toolId: string) => a.tools.set(toolId, { ...a.tools.get("mcp:crm/send")!, toolId, server: "github" })
+    let number = 1
+    const version = async (toolId: string) => {
+      const result = await service.createAgentVersion(f.editor, {
+        agentId: f.agentId, expectedLatestNumber: number, instructions: "", skillVersionIds: [], model: { capability: "quality" }, tools: [toolId], autonomy: "propose", outputs: ["revision"],
+      })
+      if (result.ok) number += 1
+      return result
+    }
+    for (const name of names) {
+      register(`mcp:github/${name}`)
+      expect(await version(`mcp:github/${name}`), name).toMatchObject({ ok: false, error: { code: "invalid_input", issues: [{ path: "tools" }] } })
+    }
+    register("mcp:github/issue_comments")
+    const { agentVersionId } = unwrap(await version("mcp:github/issue_comments"))
+
+    // As 0.6.0 left it: the same version, with a name that was free then.
+    const toolId = "mcp:github/list_comments"
+    const [row] = await a.world.db.fresh<{ tools: Record<string, unknown>[] }>("SELECT tools FROM scriptum_agent_versions WHERE id = $1", [agentVersionId])
+    const described = a.tools.get(toolId)!
+    const frozen = { ...row!.tools[0]!, toolId, hash: descriptorHash(described, toolId, row!.tools[0]!.inputSchema as never) }
+    const client = await a.world.db.pool().connect()
+    try {
+      await client.query("SET session_replication_role = replica")
+      await client.query("UPDATE scriptum_agent_versions SET tools = $2 WHERE id = $1", [agentVersionId, JSON.stringify([frozen])])
+      await client.query("RESET session_replication_role")
+    } finally { client.release() }
+    unwrap(await service.activateAgentVersion(f.editor, { agentId: f.agentId, agentVersionId, expectedCurrentVersionId: f.agentVersionId }))
+    const run = await f.open()
+    expect(unwrap(await callTool(a, f, run, "call", toolId, { note: "x" }))).toMatchObject({ kind: "approval_required" })
+  } finally { await close(a) }
 })

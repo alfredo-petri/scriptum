@@ -309,6 +309,9 @@ export function schemas(limits, languages) {
         readTaskVariantArgs: z.object({ language }).strict(),
         proposeRevisionArgs: z.object({ content }).strict(),
         proposeTranslationArgs: z.object({ result: content }).strict(),
+        /** What a model is offered while no credit would be accepted; the arguments are still checked by the ones above. */
+        proposeRevisionOffer: z.object({ content: content.omit({ credits: true }) }).strict(),
+        proposeTranslationOffer: z.object({ result: content.omit({ credits: true }) }).strict(),
         runList: z.object({
             cursor: z.string().min(1).max(4_096).nullable().optional(),
             limit: z.number().int().min(1).max(limits.pageSize).default(20),
