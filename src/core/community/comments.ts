@@ -3,7 +3,7 @@ import type { Check, Meter } from "../command.ts"
 import { fail, Failure, unsupported } from "../failure.ts"
 import type { Context, Issue } from "../types.ts"
 import { digest } from "../validation.ts"
-import { decodePosition, encodePosition } from "./cursors.ts"
+import { decodePosition, encodePosition, invalidCursor } from "./cursors.ts"
 import { policyTools, RETRY, type CommunityDependencies } from "./dependencies.ts"
 import { lengthIssues, type CommunityRules } from "./settings.ts"
 import type { CommentOwnItem, CommentPublicRow, CommentRecord, CommunityRunner, CommunityStoreTransaction, PublicCommentItem, RemovedCommentMarker } from "./types.ts"
@@ -193,7 +193,8 @@ export function createCommentCommands(deps: CommunityDependencies): Commands {
   const listMyComments: Commands["listMyComments"] = (ctx, raw) => command("listMyComments", ctx, async meter => {
     const { postId, language, cursor, limit } = parse(input.listMyComments, raw)
     const org = ctx.organizationId
-    const bound = [org, ctx.actor.id, postId ?? "*", language ?? "*"]
+    // The person is not in it: a cursor kept after an erasure would still tell whose the comment was.
+    const bound = [org, postId ?? "*", language ?? "*"]
     const after = decodePosition("ownComments", bound, cursor)
     human(ctx)
     gate()
@@ -214,7 +215,10 @@ export function createCommentCommands(deps: CommunityDependencies): Commands {
       if (await allows(ctx, version, [check])) allowed.push(candidate)
       else if (language !== undefined) fail("access_denied", "Access denied")
     }
-    return transaction(tx => tx.listMyComments(ctx.organizationId, { authorId: ctx.actor.id, languages: allowed, ...(postId === undefined ? {} : { postId }), ...page }))
+    return transaction(async tx => {
+      if (page.after && (await tx.getComment(ctx.organizationId, page.after.commentId))?.authorId !== ctx.actor.id) return invalidCursor()
+      return tx.listMyComments(ctx.organizationId, { authorId: ctx.actor.id, languages: allowed, ...(postId === undefined ? {} : { postId }), ...page })
+    })
   }
 
   const reportComment: Commands["reportComment"] = (ctx, raw) => command("reportComment", ctx, async meter => {

@@ -280,13 +280,11 @@ export function communityPrimitives(tx) {
         async eraseCommenterContributors(organizationId, actorId, limit) {
             const { rows } = await tx.execute(sql `
         WITH picked AS MATERIALIZED (
-          SELECT id, actor_id IS NOT DISTINCT FROM ${actorId} AS linked FROM scriptum_contributors
+          SELECT id FROM scriptum_contributors
           WHERE organization_id = ${organizationId} AND (actor_id = ${actorId} OR created_by = ${actorId}) ORDER BY id LIMIT ${limit} FOR UPDATE
-        ), unlinked AS (
-          UPDATE scriptum_contributors c SET actor_id = nullif(c.actor_id, ${actorId}), created_by = nullif(c.created_by, ${actorId}), version = c.version + 1
-          FROM picked WHERE c.organization_id = ${organizationId} AND c.id = picked.id RETURNING c.id, picked.linked
-        ) SELECT * FROM unlinked ORDER BY id`);
-            return rows.map(row => ({ contributorId: row.id, actorIdRemoved: row.linked }));
+        ) UPDATE scriptum_contributors c SET actor_id = nullif(c.actor_id, ${actorId}), created_by = nullif(c.created_by, ${actorId}), version = c.version + 1
+          FROM picked WHERE c.organization_id = ${organizationId} AND c.id = picked.id RETURNING c.id`);
+            return rows.length;
         },
         async countEraseCommenterRemaining(organizationId, actorId) {
             const { rows } = await tx.execute(sql `SELECT (

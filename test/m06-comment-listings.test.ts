@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { afterAll, beforeAll, expect, it } from "vitest"
-import type { Context } from "../src/index.ts"
-import { code, community, createCommunityWorld, eventsOf, follow, forged, hold, opened, readerActions, refusal, type Community, type CommunityWorld, type Service } from "./support/community.ts"
+import type { Context, Result } from "../src/index.ts"
+import { code, community, createCommunityWorld, eventsOf, follow, forged, hold, opened, paths, readerActions, refusal, type Community, type CommunityWorld, type Service } from "./support/community.ts"
 import { unwrap } from "./support/world.ts"
 
 let w: CommunityWorld
@@ -269,5 +269,34 @@ it("M06: a policy version that moves during the read of the queue asks again up 
     w.world.before = undefined
     if (moves === 1) expect(unwrap(result).items).toHaveLength(2)
     else expect(refusal(result)).toMatchObject({ code: "unavailable", retryable: true })
+  }
+})
+
+it("M06: a cursor with a day that does not exist is refused in every listing, never sent to the database", async () => {
+  const c = await community(w)
+  const everything = c.person([...readerActions, "comment.moderate", "contributor.read", "publication.read"], ["en", "*"])
+  const people: string[] = []
+  for (let n = 0; n < 2; n++) {
+    await c.comment(everything)
+    await c.approved()
+    people.push(unwrap(await one.createContributor(c.editor, { name: "N", slug: `n-${n}` })).contributorId)
+  }
+  for (let n = 0; n < 2; n++) await c.publish({ credits: [{ contributorId: people[0]!, role: "author" }] })
+  const listings: Record<string, (cursor?: string) => Promise<Result<{ cursor: string | null }>>> = {
+    comments: cursor => one.listComments(everything, { postId: c.postId, language: "en", limit: 1, ...(cursor ? { cursor } : {}) }),
+    queue: cursor => one.listModerationQueue(everything, { language: "en", limit: 1, ...(cursor ? { cursor } : {}) }),
+    mine: cursor => one.listMyComments(everything, { limit: 1, ...(cursor ? { cursor } : {}) }),
+    contributors: cursor => one.listContributors(everything, { language: "en", limit: 1, ...(cursor ? { cursor } : {}) }),
+    published: cursor => one.listPublished(everything, { language: "en", limit: 1, ...(cursor ? { cursor } : {}) }),
+    "published by a contributor": cursor => one.listPublished(everything, { language: "en", contributor: people[0]!, limit: 1, ...(cursor ? { cursor } : {}) }),
+  }
+  for (const [name, list] of Object.entries(listings)) {
+    const { cursor } = unwrap(await list())
+    const at = (t: string) => list(forged({ ...opened(cursor!), t }))
+    expect((await at("2024-02-29T00:00:00.000000Z")).ok, name).toBe(true)
+    for (const day of ["2026-02-29", "2026-02-30", "2026-02-31", "2026-04-31", "2026-13-01", "2026-00-10", "0000-01-01"]) {
+      expect(paths(await at(`${day}T00:00:00.000000Z`)), `${name} ${day}`).toEqual(["cursor"])
+    }
+    for (const time of ["24:00:00", "23:60:00", "23:59:60"]) expect(paths(await at(`2026-01-01T${time}.000000Z`)), `${name} ${time}`).toEqual(["cursor"])
   }
 })

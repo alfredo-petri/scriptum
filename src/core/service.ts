@@ -72,7 +72,7 @@ import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, isHeldR
 import { descriptorHash, isFixedTool } from "./agents/tools.ts"
 import { createScheduler, endAgentSchedule, type QueuedRun } from "./agents/scheduler.ts"
 import { createWorkerCommands, runTotals } from "./agents/worker.ts"
-import { bytes as jsonBytes, digest, effectiveLimits, id, inputJsonSchema, isStorable, parseInput, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.ts"
+import { bytes as jsonBytes, digest, effectiveLimits, id, inputJsonSchema, isRealUtcInstant, isStorable, parseInput, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.ts"
 import { createCommentCommands } from "./community/comments.ts"
 import { createContributorCommands } from "./community/contributors.ts"
 import { createCredits } from "./community/credits.ts"
@@ -356,28 +356,14 @@ function decodeEventCursor(organizationId: string, cursor: string): { position: 
 
 function decodeListingCursor(organizationId: string, language: string, filter: string, contributor: string | undefined, cursor: string) {
   const body = decodeCursor(cursor)
-  const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/
   if (body.v !== (contributor === undefined ? 1 : 2) || body.c !== contributor || body.k !== "published" || body.o !== tenant(organizationId) || body.l !== language || (body.f === undefined ? "|" : body.f) !== filter
-    || typeof body.t !== "string" || !iso.test(body.t) || typeof body.p !== "string" || !id.safeParse(body.p).success) {
+    || typeof body.t !== "string" || !isRealUtcInstant(body.t) || typeof body.p !== "string" || !id.safeParse(body.p).success) {
     return fail("invalid_input", "The cursor does not belong to this listing", [{ path: "cursor", message: "Invalid cursor" }])
   }
   return { firstPublishedAt: body.t, postId: body.p }
 }
 const MOVED = Symbol("moved")
 
-const DUE_UTC = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{6})Z$/
-const pad = (value: number, width: number) => String(value).padStart(width, "0")
-function isRealUtcInstant(value: string): value is DueUtcInstant {
-  const match = DUE_UTC.exec(value)
-  if (!match) return false
-  const [year, month, day, hour, minute, second, fraction] = match.slice(1).map(Number) as [number, number, number, number, number, number, number]
-  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return false
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
-  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!
-  if (day < 1 || day > days) return false
-  const roundTrip = `${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}T${pad(hour, 2)}:${pad(minute, 2)}:${pad(second, 2)}.${pad(fraction, 6)}Z`
-  return roundTrip === value
-}
 function dueInstantOf(date: Date): DueUtcInstant {
   const iso = date.toISOString()
   // JS Date has millisecond precision; complete the remaining three microsecond digits with zeros.

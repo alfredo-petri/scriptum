@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { z } from "zod"
 import { mediaKeyPattern } from "./blocks.ts"
-import type { BlockSchema, Content, ExecutionLimits, Issue, JsonValue, Limits } from "./types.ts"
+import type { DueUtcInstant, BlockSchema, Content, ExecutionLimits, Issue, JsonValue, Limits } from "./types.ts"
 import { COMMUNITY_LIMIT_DEFAULTS } from "./community/limits.ts"
 import { AGENT_DEFAULTS, MAX_PERIOD_MICROS, MAX_SCHEDULE_INTERVAL_MINUTES, MAX_TOKENS_PER_STEP } from "./agents/constants.ts"
 
@@ -447,6 +447,17 @@ export async function validateDocument(schema: BlockSchema, content: Content): P
       typeof segment === "object" ? String(segment.key) : String(segment))].join("."),
     message: issue.message,
   }))
+}
+
+const UTC_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.\d{6}Z$/
+/** An instant in microseconds that exists in the calendar, as cursors carry it. PostgreSQL would throw on any other. */
+export function isRealUtcInstant(value: string): value is DueUtcInstant {
+  const match = UTC_INSTANT.exec(value)
+  if (!match) return false
+  const [year, month, day, hour, minute, second] = match.slice(1).map(Number) as [number, number, number, number, number, number]
+  if (year < 1 || month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return false
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  return day >= 1 && day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!
 }
 
 /** Stable JSON: object keys sorted recursively, arrays kept in order. */

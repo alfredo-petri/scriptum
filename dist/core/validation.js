@@ -436,6 +436,18 @@ export async function validateDocument(schema, content) {
         message: issue.message,
     }));
 }
+const UTC_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.\d{6}Z$/;
+/** An instant in microseconds that exists in the calendar, as cursors carry it. PostgreSQL would throw on any other. */
+export function isRealUtcInstant(value) {
+    const match = UTC_INSTANT.exec(value);
+    if (!match)
+        return false;
+    const [year, month, day, hour, minute, second] = match.slice(1).map(Number);
+    if (year < 1 || month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59)
+        return false;
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    return day >= 1 && day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+}
 /** Stable JSON: object keys sorted recursively, arrays kept in order. */
 export function canonical(value) {
     if (Array.isArray(value))

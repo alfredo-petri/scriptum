@@ -98,11 +98,11 @@ it("M07: an erasure leaves anonymous rows, every reply and the whole moderation 
   expect(code(await one.updateContributor(c.editor, { contributorId: s.contributors.linked, expectedVersion: 1, actorId: leo.actor.id }))).toBe("conflict")
 
   const events = (await eventsOf(w, c.org.id)).slice(before.events).map(({ type, data }) => [type, data.commentId ?? data.contributorId, data.removal])
-  expect(events).toHaveLength(3)
+  // Nothing about the contributor: next to these events, its public name would tell who wrote the comments.
+  expect(events).toHaveLength(2)
   expect(events).toEqual(expect.arrayContaining([["comment.removed", s.approved, "erased"], ["comment.removed", s.pending, "erased"]]))
-  expect(events.at(-1)).toEqual(["contributor.updated", s.contributors.linked, undefined])
   expect(unwrap(await erase(c, leo.actor.id))).toEqual({ comments: 0, reports: 0, remaining: 0 })
-  expect(await eventsOf(w, c.org.id)).toHaveLength(before.events + 3)
+  expect(await eventsOf(w, c.org.id)).toHaveLength(before.events + 2)
 })
 
 it("D-055: after the erasure no table, event, index, cursor, answer or telemetry holds personal data, nor anything that ties a row to the person", async () => {
@@ -131,14 +131,16 @@ it("D-055: after the erasure no table, event, index, cursor, answer or telemetry
   expect(files).toEqual([])
   // 5. A contributor keeps its public name, so nothing may tie it to the anonymous rows: neither a transaction nor an instant.
   const marks = await w.world.db.fresh<{ kind: string; at: string }>(`SELECT 'comment' AS kind, created_at::text AS at FROM scriptum_events WHERE organization_id = $1 AND data ->> 'removal' = 'erased'
-    UNION ALL SELECT 'comment', author_erased_at::text FROM scriptum_comments WHERE organization_id = $1 AND author_erased_at IS NOT NULL
-    UNION ALL SELECT 'contributor', created_at::text FROM scriptum_events WHERE organization_id = $1 AND type = 'contributor.updated'`, [c.org.id])
-  const instants = (kind: string) => marks.filter(mark => mark.kind === kind).map(mark => mark.at)
-  expect(instants("contributor")).toHaveLength(1)
-  expect(instants("comment").filter(at => instants("contributor").includes(at))).toEqual([])
+    UNION ALL SELECT 'comment', author_erased_at::text FROM scriptum_comments WHERE organization_id = $1 AND author_erased_at IS NOT NULL`, [c.org.id])
+  // No column of a contributor or of its bios says when it was unlinked: every instant there is older than the erasure.
+  const [profile] = await w.world.db.fresh<{ latest: string }>(`SELECT greatest((SELECT max(created_at) FROM scriptum_contributors WHERE organization_id = $1), (SELECT max(updated_at) FROM scriptum_contributor_bios WHERE organization_id = $1))::text AS latest`, [c.org.id])
+  expect(marks.length).toBeGreaterThan(2)
+  expect(marks.every(mark => mark.at > profile!.latest)).toBe(true)
+  const clocks = await w.world.db.fresh<{ name: string }>("SELECT attrelid::regclass || '.' || attname AS name FROM pg_attribute WHERE attrelid IN ('scriptum_contributors'::regclass, 'scriptum_contributor_bios'::regclass) AND atttypid = 'timestamptz'::regtype AND NOT attisdropped ORDER BY 1")
+  expect(clocks.map(row => row.name)).toEqual(["scriptum_contributor_bios.updated_at", "scriptum_contributors.created_at"])
   const versions = async (table: string, where: string) => (await w.world.db.fresh<{ version: string }>(`SELECT xmin::text AS version FROM ${table} WHERE organization_id = $1 AND ${where}`, [c.org.id])).map(row => row.version)
   const anonymous = [...await versions("scriptum_comments", "author_erased_at IS NOT NULL"), ...await versions("scriptum_events", "data ->> 'removal' = 'erased'"), ...await versions("scriptum_comment_reports", "reporter_id IS NULL")]
-  const named = [...await versions("scriptum_contributors", "version > 1"), ...await versions("scriptum_events", "type = 'contributor.updated'")]
+  const named = await versions("scriptum_contributors", "version > 1")
   expect(named.length).toBeGreaterThan(1)
   expect(named.filter(version => anonymous.includes(version))).toEqual([])
   // 6. No answer, to anybody, and no cursor.
@@ -182,7 +184,6 @@ it("M07: one budget covers comments, reports and contributors, in that order, do
   expect(calls.map(({ comments, reports, remaining }) => [comments, reports, remaining])).toEqual([[1, 0, 5], [1, 0, 4], [0, 1, 3], [0, 1, 2], [0, 0, 1], [0, 0, 0]])
   const removed = (await eventsOf(w, c.org.id, "comment.removed")).map(event => event.data.commentId)
   expect(removed).toEqual([...mine].sort())
-  // Only a creator was unlinked: nothing that a reader sees changed, so there is no event.
   expect(await eventsOf(w, c.org.id, "contributor.updated")).toEqual([])
 })
 
@@ -311,4 +312,62 @@ it("M07: after the erasure a blocked person is refused, and one that the policy 
   expect(fresh.commentId).not.toBe(old.commentId)
   // A link made by an administrator afterwards is a new operation of the host.
   unwrap(await one.createContributor(c.editor, { name: "Leo", slug: "leo", actorId: leo.actor.id }))
+})
+
+it.each([1, 100])("D-055: from the first call with batches of %i, no event, audit row, telemetry or answer names the contributor", async limit => {
+  const { c, leo, contributors } = await scenario()
+  const people = Object.values(contributors)
+  const everywhere = async () => {
+    const tables = await w.world.db.fresh<{ name: string }>("SELECT relname AS name FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace AND relname LIKE 'scriptum%'")
+    return Object.fromEntries(await Promise.all(tables.map(async ({ name }) => [name, (await w.world.db.fresh<{ n: number }>(`SELECT count(*)::int AS n FROM ${name} t WHERE EXISTS (SELECT 1 FROM unnest($1::text[]) s WHERE position(s IN t::text) > 0)`, [people]))[0]!.n])))
+  }
+  const rows = await everywhere()
+  const events = (await eventsOf(w, c.org.id)).length
+  w.world.telemetry.length = 0
+  const answers = await drain(c, leo.actor.id, limit)
+  expect(answers).toHaveLength(limit === 1 ? 7 : 2)
+
+  const written = (await eventsOf(w, c.org.id)).slice(events)
+  expect(written.map(event => event.type)).toEqual(["comment.removed", "comment.removed"])
+  expect(w.world.telemetry.map(event => event.command)).toEqual(answers.map(() => "eraseCommenter"))
+  for (const id of people) expect(JSON.stringify([written, w.world.telemetry, answers])).not.toContain(id)
+  // Every table names them in as many rows as before: nothing was added anywhere.
+  expect(await everywhere()).toEqual(rows)
+
+  // The link is gone all the same, and a form that was open cannot bring it back.
+  expect(await w.world.db.fresh("SELECT version FROM scriptum_contributors WHERE id = ANY($1) AND actor_id IS NULL ORDER BY version", [[contributors.linked, contributors.created]])).toEqual([{ version: 2 }, { version: 2 }])
+  expect(code(await one.updateContributor(c.editor, { contributorId: contributors.linked, expectedVersion: 1, actorId: leo.actor.id }))).toBe("conflict")
+})
+
+it("D-055: a cursor of my comments kept somewhere does not tell whose they were, and nobody else can use it", async () => {
+  const c = await community(w)
+  const [leo, bia] = [c.person(), c.person()]
+  for (const person of [leo, leo, bia, bia]) await c.comment(person)
+  const page = async (by: Context, cursor?: string | null) => one.listMyComments(by, { limit: 1, ...(cursor === undefined ? {} : { cursor }) })
+  const [mine, theirs] = [unwrap(await page(leo)).cursor!, unwrap(await page(bia)).cursor!]
+  // Same listing, two people: only the position differs, so nothing in it can be checked against a person.
+  const { i: mineId, t: _t, ...bound } = opened(mine)
+  const { i: _i, t: _u, ...other } = opened(theirs)
+  expect(bound).toEqual(other)
+  expect(paths(await page(bia, mine))).toEqual(["cursor"])
+  expect(unwrap(await page(leo, mine)).items).toHaveLength(1)
+  await drain(c, leo.actor.id)
+  expect(paths(await page(leo, mine))).toEqual(["cursor"])
+  expect((await rowOf(w, mineId as string)).author_id).toBeNull()
+})
+
+it("D-055: VACUUM (ANALYZE) after the erasure clears the values that the statistics of PostgreSQL copied", async () => {
+  const { c, leo, d1, d2 } = await scenario()
+  const tables = ["scriptum_comments", "scriptum_comment_decisions", "scriptum_comment_reports", "scriptum_contributors"]
+  // The same person many times over, so that the statistics certainly keep the values.
+  await w.world.db.fresh(`SET session_replication_role = replica; INSERT INTO scriptum_comments (organization_id, id, post_id, language, author_id, request_id, request_hash, display_name, body, state, on_revision_id)
+    SELECT '${c.org.id}', gen_random_uuid(), '${c.postId}', 'en', '${leo.actor.id}', 'SECRET-stat-' || i, 'h', 'SECRET-stat-name', 'SECRET-stat-body', 'pending', '${c.revisions.en}' FROM generate_series(1, 200) i`)
+  const found = async () => (await w.world.db.fresh<{ name: string }>(`SELECT DISTINCT tablename || '.' || attname AS name FROM pg_stats
+    WHERE tablename = ANY($1) AND EXISTS (SELECT 1 FROM unnest($2::text[]) s WHERE position(s IN concat(most_common_vals::text, histogram_bounds::text)) > 0) ORDER BY 1`, [tables, [leo.actor.id, "SECRET-stat"]])).map(row => row.name)
+  await w.world.db.fresh(`ANALYZE ${tables.join(", ")}`)
+  expect(await found()).toEqual(expect.arrayContaining(["scriptum_comments.author_id", "scriptum_comments.body", "scriptum_comments.display_name"]))
+  for (const { actor } of [leo, d1, d2]) await drain(c, actor.id)
+  expect((await found()).length).toBeGreaterThan(0) // the erasure alone is not enough
+  await w.world.db.fresh(`VACUUM (ANALYZE) ${tables.join(", ")}`)
+  expect(await found()).toEqual([])
 })

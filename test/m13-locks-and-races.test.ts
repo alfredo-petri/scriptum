@@ -106,13 +106,14 @@ async function approvedRevision(c: Community, credits?: Content["credits"]) {
   unwrap(await one.approve(c.editor, ref))
   return ref
 }
-/** Pending proposal of a translation of the Portuguese page into English. */
-async function proposal(c: Community, credits?: Content["credits"]) {
-  const { operationId } = unwrap(await one.requestTranslation(c.editor, {
-    postId: c.postId, sourceLanguage: "pt-BR", sourceRevisionId: await head(c, "pt-BR"), targetLanguage: "en", targetBaseRevisionId: await head(c), agent,
-  }))
-  return unwrap(await one.completeTranslation(c.org.executor, { operationId, result: { ...content("Proposed", "proposed"), ...(credits ? { credits } : {}) }, usage: { inputTokens: 1, outputTokens: 1, costMicros: 1, durationMs: 1 } }))
-}
+const translated = { inputTokens: 1, outputTokens: 1, costMicros: 1, durationMs: 1 }
+/** Requested translation of the Portuguese page into English. */
+const translation = async (c: Community) => unwrap(await one.requestTranslation(c.editor, {
+  postId: c.postId, sourceLanguage: "pt-BR", sourceRevisionId: await head(c, "pt-BR"), targetLanguage: "en", targetBaseRevisionId: await head(c), agent,
+})).operationId
+/** Its pending proposal. */
+const proposal = async (c: Community, credits?: Content["credits"]) =>
+  unwrap(await one.completeTranslation(c.org.executor, { operationId: await translation(c), result: { ...content("Proposed", "proposed"), ...(credits ? { credits } : {}) }, usage: translated }))
 
 it.each(Object.keys(editorial).flatMap(name => [[name, "comment"], [name, "editorial"]] as const))("M13: a comment and %s on one post wait for each other when the %s command holds the post first, and both finish", async (name, first) => {
   const c = await community(w)
@@ -150,25 +151,42 @@ it.each(["draft", "proposal"] as const)("M13: saveDraft and acceptProposal of on
   expect(await w.world.db.fresh("SELECT count(*)::int AS n FROM scriptum_revision_credits WHERE organization_id = $1", [c.org.id])).toEqual([{ n: 1 }])
 })
 
-const writes = {
+/** Writes that give credits: how to prepare each one, where a refused credit is reported and how many rows it leaves. */
+const writes: Record<string, (c: Community, credits: Content["credits"]) => Promise<(service: Service) => Promise<Result<unknown>>>> = {
   saveDraft: async (c: Community, credits: Content["credits"]) => { const expected = await head(c); return (service: Service) => service.saveDraft(c.editor, draft(c, expected, credits)) },
   createPost: async (c: Community, credits: Content["credits"]) => (service: Service) => service.createPost(c.editor, { language: "en", ...content("New", `new-${randomUUID()}`), credits: credits! }),
   acceptProposal: async (c: Community, credits: Content["credits"]) => { const { proposalId } = await proposal(c, credits); return (service: Service) => service.acceptProposal(c.editor, { proposalId }) },
+  restoreRevision: async (c, credits) => {
+    const { revisionId } = unwrap(await one.saveDraft(c.editor, draft(c, await head(c), credits)))
+    const { revisionId: expectedRevisionId } = unwrap(await one.saveDraft(c.editor, draft(c, revisionId)))
+    return service => service.restoreRevision(c.editor, { postId: c.postId, language: "en", revisionId, expectedRevisionId })
+  },
+  acknowledgeSource: async (c, credits) => {
+    const { proposalId } = await proposal(c, credits)
+    const { revisionId: expectedRevisionId } = unwrap(await one.acceptProposal(c.editor, { proposalId }))
+    const { revisionId: sourceRevisionId } = unwrap(await one.saveDraft(c.editor, { postId: c.postId, language: "pt-BR", expectedRevisionId: await head(c, "pt-BR"), ...content("Outra", `outra-${randomUUID()}`) }))
+    return service => service.acknowledgeSource(c.editor, { postId: c.postId, language: "en", expectedRevisionId, sourceRevisionId })
+  },
+  completeTranslation: async (c, credits) => {
+    const operationId = await translation(c)
+    return service => service.completeTranslation(c.org.executor, { operationId, result: { ...content("Proposed", "proposed"), credits: credits! }, usage: translated })
+  },
 }
-it.each((Object.keys(writes) as (keyof typeof writes)[]).flatMap(name => (["archive", "erase"] as const).map(change => [name, change] as const)))("M13: %s with a credit crosses the %s of the contributor in both orders, never with a partial write", async (name, change) => {
+it.each(Object.keys(writes).flatMap(name => (["archive", "erase"] as const).map(change => [name, change] as const)))("M13: %s with a credit crosses the %s of the contributor in both orders, never with a partial write", async (name, change) => {
   for (const first of ["write", "change"] as const) {
     const c = await community(w)
     const ana = await contributor(c)
-    const write = await writes[name](c, [by(ana)])
-    const credited = await count(w, "scriptum_revision_credits", c.org.id)
-    const revisions = await count(w, "scriptum_revisions", c.org.id)
+    const write = await writes[name]!(c, [by(ana)])
+    // A translation leaves a proposal, with its credits inside; the others leave a revision and its credits.
+    const tables = name === "completeTranslation" ? ["scriptum_proposals"] : ["scriptum_revision_credits", "scriptum_revisions"]
+    const totals = () => Promise.all(tables.map(table => count(w, table, c.org.id)))
+    const before = await totals()
     const alter = (service: Service): Promise<Result<unknown>> => change === "archive" ? service.archiveContributor(c.editor, { contributorId: ana }) : service.eraseContributor(c.editor, { contributorId: ana, confirm: true })
     const [winner, loser] = first === "write" ? await ordered(write, alter) : await ordered(alter, write)
     expect(winner.ok).toBe(true)
     if (first === "write") expect(loser.ok).toBe(true)
-    else expect(paths(loser)).toEqual(["credits.0.contributorId"])
-    const written = first === "write" ? 1 : 0
-    expect([await count(w, "scriptum_revision_credits", c.org.id), await count(w, "scriptum_revisions", c.org.id)]).toEqual([credited + written, revisions + written])
+    else expect(paths(loser)).toEqual([name === "completeTranslation" ? "result.credits.0.contributorId" : "credits.0.contributorId"])
+    expect(await totals()).toEqual(before.map(total => total + (first === "write" ? 1 : 0)))
   }
 })
 
@@ -197,9 +215,9 @@ it("M13: the erasure of a commenter crosses every command on contributors, and a
     if (name === "updateContributor" && first === "erasure") expect(code(loser), label).toBe("conflict")
     else expect(loser.ok, label).toBe(true)
     expect(unwrap(await erase(one)), label).toEqual({ comments: 0, reports: 0, remaining: 0 })
-    const updated = (await eventsOf(w, c.org.id, "contributor.updated")).length
-    const own = name === "updateContributor" && first === "command" ? 1 : 0
-    expect(updated, label).toBe(own + (name === "eraseContributor" && first === "command" ? 0 : 1))
+    // The unlinking itself is never announced: it would name the contributor next to the anonymous comments.
+    expect((await eventsOf(w, c.org.id, "contributor.updated")).length, label).toBe(name === "updateContributor" && first === "command" ? 1 : 0)
+    expect(await w.world.db.fresh("SELECT actor_id FROM scriptum_contributors WHERE id = $1", [contributorId]), label).toEqual([{ actor_id: null }])
   }
 }, 60_000)
 
@@ -218,20 +236,64 @@ it("M13: a draft with terms and credits crosses moveTerm without a deadlock", as
   }
 })
 
-it("M13: a withdrawal of the publication and a new policy version finish during a burst of comments, and nothing is written after them", async () => {
+it("M13: a withdrawal of the publication and a new policy version finish while comments never stop, and nothing is written after them", async () => {
   const c = await community(w)
-  const people = Array.from({ length: 30 }, () => c.person())
-  const burst = people.flatMap((person, index) => Array.from({ length: 4 }, () => comment(c, index % 2 ? one : two, person)))
+  const results: Result<unknown>[] = []
+  const created = Promise.withResolvers<void>()
+  let answered = false
+  const deadline = Date.now() + 20_000
+  // Eight people comment one after the other until the withdrawal answers, and then once more.
+  const people = Array.from({ length: 8 }, async (_, index) => {
+    const reader = c.person(undefined, ["en"])
+    const send = async () => { const result = await comment(c, index % 2 ? one : two, reader); results.push(result); if (result.ok) created.resolve(); return result }
+    let sent = 0
+    for (; !answered && sent < 19 && Date.now() < deadline; sent++) await send()
+    // Whoever filled the ceiling of pending comments goes on as somebody else.
+    while (!answered && Date.now() < deadline) { const result = await comment(c, index % 2 ? one : two); results.push(result) }
+    return send()
+  })
+  await created.promise
   const moved = two.advancePolicyVersion(c.org.id)
   const unpublished = one.unpublish(c.editor, { postId: c.postId, language: "en", expectedPublishedRevisionId: c.revisions.en })
   await moved
-  expect((await unpublished).ok).toBe(true)
-  const results = await Promise.all(burst)
+  const outcome = await unpublished
+  answered = true
+  expect(Date.now()).toBeLessThan(deadline)
+  expect(outcome.ok).toBe(true)
+  for (const last of await Promise.all(people)) expect(code(last)).toBe("not_found")
+
+  const written = results.filter(result => result.ok).length
+  expect(written).toBeGreaterThan(0)
   for (const result of results) if (!result.ok) expect(["not_found", "unavailable"]).toContain(result.error.code)
-  expect(await count(w, "scriptum_comments", c.org.id)).toBe(results.filter(result => result.ok).length)
+  expect(await count(w, "scriptum_comments", c.org.id)).toBe(written)
   const types = (await w.world.db.fresh<{ type: string }>("SELECT type FROM scriptum_events WHERE organization_id = $1 ORDER BY position", [c.org.id])).map(row => row.type)
+  expect(types.indexOf("comment.created")).toBeLessThan(types.indexOf("publication.unpublished"))
   expect(types.lastIndexOf("comment.created")).toBeLessThan(types.indexOf("publication.unpublished"))
 }, 60_000)
+
+it.each(["moderation", "redaction"] as const)("M13: the erasure of a commenter and a %s of the same comment have one order, and no note survives", async kind => {
+  for (const first of [kind, "erasure"] as const) {
+    const c = await community(w)
+    const [author, moderator] = [c.person(), c.moderator()]
+    const { commentId } = await c.comment(author)
+    unwrap(await one.moderateComment(moderator, { commentId, expectedState: "pending", decision: "approve", note: "PRIVATE-1" }))
+    const decide = (service: Service): Promise<Result<unknown>> => kind === "moderation"
+      ? service.moderateComment(moderator, { commentId, expectedState: "approved", decision: "reject", reason: "abuse", note: "PRIVATE-2" })
+      : service.redactComment(moderator, { commentId, reason: "personal_data", confirm: true })
+    const erase = (service: Service) => service.eraseCommenter({ organizationId: c.org.id, actorId: author.actor.id })
+    const [winner, loser] = first === "erasure" ? await ordered(erase, decide) : await ordered(decide, erase)
+    expect(winner.ok).toBe(true)
+    if (first === "erasure") expect(code(loser)).toBe("conflict")
+    else expect(loser).toEqual({ ok: true, value: { comments: 1, reports: 0, remaining: 0 } })
+    const row = await rowOf(w, commentId)
+    expect(row).toMatchObject({ author_id: null, request_id: null, body: null, display_name: null, request_hash: null, author_erased_at: expect.any(Date) })
+    // A redaction that came first stays one; a decision that lost the race left no trace.
+    expect([row.removal, row.state]).toEqual([kind === "redaction" && first !== "erasure" ? "redacted" : "erased", kind === "moderation" && first !== "erasure" ? "rejected" : "approved"])
+    const decisions = await w.world.db.fresh<{ note: string | null }>("SELECT note FROM scriptum_comment_decisions WHERE comment_id = $1", [commentId])
+    expect(decisions).toEqual(Array(first === "erasure" ? 1 : 2).fill({ note: null }))
+    expect(await eventsOf(w, c.org.id, "comment.removed")).toHaveLength(1)
+  }
+})
 
 it("M13: one request keeps its answer in one organization and says nothing to the others", async () => {
   const c = await community(w)

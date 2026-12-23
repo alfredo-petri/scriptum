@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fail, Failure, unsupported } from "../failure.js";
 import { digest } from "../validation.js";
-import { decodePosition, encodePosition } from "./cursors.js";
+import { decodePosition, encodePosition, invalidCursor } from "./cursors.js";
 import { policyTools, RETRY } from "./dependencies.js";
 import { lengthIssues } from "./settings.js";
 export const ownItem = (row) => ({
@@ -194,7 +194,8 @@ export function createCommentCommands(deps) {
     const listMyComments = (ctx, raw) => command("listMyComments", ctx, async (meter) => {
         const { postId, language, cursor, limit } = parse(input.listMyComments, raw);
         const org = ctx.organizationId;
-        const bound = [org, ctx.actor.id, postId ?? "*", language ?? "*"];
+        // The person is not in it: a cursor kept after an erasure would still tell whose the comment was.
+        const bound = [org, postId ?? "*", language ?? "*"];
         const after = decodePosition("ownComments", bound, cursor);
         human(ctx);
         gate();
@@ -215,7 +216,11 @@ export function createCommentCommands(deps) {
             else if (language !== undefined)
                 fail("access_denied", "Access denied");
         }
-        return transaction(tx => tx.listMyComments(ctx.organizationId, { authorId: ctx.actor.id, languages: allowed, ...(postId === undefined ? {} : { postId }), ...page }));
+        return transaction(async (tx) => {
+            if (page.after && (await tx.getComment(ctx.organizationId, page.after.commentId))?.authorId !== ctx.actor.id)
+                return invalidCursor();
+            return tx.listMyComments(ctx.organizationId, { authorId: ctx.actor.id, languages: allowed, ...(postId === undefined ? {} : { postId }), ...page });
+        });
     }
     const reportComment = (ctx, raw) => command("reportComment", ctx, async (meter) => {
         const { commentId, reason } = parse(input.reportComment, raw);

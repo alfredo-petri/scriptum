@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { BlockSchema, Content, ExecutionLimits, Issue, JsonValue, Limits } from "./types.ts";
+import type { DueUtcInstant, BlockSchema, Content, ExecutionLimits, Issue, JsonValue, Limits } from "./types.ts";
 export declare const defaultLimits: Limits;
 /** Limits in force for an instance; the service and the MCP schemas share this normalization. */
 export declare function effectiveLimits(overrides: Partial<Limits> | undefined): Limits;
@@ -860,6 +860,8 @@ export declare const inputJsonSchema: (schema: z.ZodType) => {
 };
 export declare function zodIssues(error: z.ZodError): Issue[];
 export declare function validateDocument(schema: BlockSchema, content: Content): Promise<Issue[]>;
+/** An instant in microseconds that exists in the calendar, as cursors carry it. PostgreSQL would throw on any other. */
+export declare function isRealUtcInstant(value: string): value is DueUtcInstant;
 /** Stable JSON: object keys sorted recursively, arrays kept in order. */
 export declare function canonical(value: unknown): string;
 export declare const digest: (value: unknown) => string;

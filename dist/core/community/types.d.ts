@@ -263,11 +263,11 @@ export interface CommunityStoreTransaction extends StoreTransaction {
         removed: boolean;
     }[]>;
     eraseCommenterReports(organizationId: string, actorId: string, limit: number): Promise<number>;
-    /** Unlinks the actor from contributors, as their actor or creator, with a new version; the public profile stays. */
-    eraseCommenterContributors(organizationId: string, actorId: string, limit: number): Promise<{
-        contributorId: string;
-        actorIdRemoved: boolean;
-    }[]>;
+    /**
+     * Unlinks the actor from contributors, as their actor or creator, with a new version; the public profile stays. It answers
+     * only how many, because nothing may name them next to the comments that became anonymous.
+     */
+    eraseCommenterContributors(organizationId: string, actorId: string, limit: number): Promise<number>;
     /** Rows of the three tables that still name the actor. */
     countEraseCommenterRemaining(organizationId: string, actorId: string): Promise<number>;
     /** As `insertEvent` for each one, in order, in a single write: a contributor may be credited in thousands of publications. */
