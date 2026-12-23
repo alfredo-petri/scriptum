@@ -1,2 +1,2 @@
 /** Kept in sync with package.json by `pnpm release:version`; a test compares both. */
-export const packageVersion = "0.4.2"
+export const packageVersion = "0.5.0"
