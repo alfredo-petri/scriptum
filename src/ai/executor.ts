@@ -4,22 +4,29 @@ import { END_REASONS, MAX_TOKENS_PER_STEP, type EndReason } from "../core/agents
 import type { ClaimedRun, FinishRunInput, RunOutcome, SettleStepInput, TokenUsage } from "../core/agents/views.ts"
 import type { ScriptumError, TranslationUsage } from "../core/types.ts"
 import {
-  briefing, callIndex, instructionsOf, progressNote, reminder, restored, restoredCall, results, savable, withoutUnanswered, type Answer,
+  briefing, callIndex, instructionsOf, progressNote, reminder, restored, restoredCall, results, savable, withoutUnanswered, type Answer, type SavedConversation,
 } from "./conversation.ts"
-import { buildStepTools, mediate, portsOf, retried, RunToolsError, toolAliases, ToolChangedError, untilAborted, type StepTools } from "./tools.ts"
+import {
+  buildStepTools, mediate, portsOf, retried, RunToolsError, toolAliases, ToolChangedError, untilAborted, whileActive, type Mediated, type StepTools,
+} from "./tools.ts"
 import type { ScriptumAgentRunOptions, ScriptumAgentRunResult } from "./types.ts"
 
-/** Repetitions of a model call that failed before any answer, inside the reservation of its step. */
-const MODEL_RETRIES = 2
-const RETRY_DELAY_MS = 1_000
-const MAX_RETRY_DELAY_MS = 60_000
-/** Only these provider answers say that no request was charged, so only they are repeated inside the step. */
-const RETRYABLE_STATUS = new Set([429, 503, 529])
+/** Consecutive model calls without an answer that end the run; an answer starts the count again. */
+const MAX_FAILURES = 3
+/** First wait after such a call; it doubles with every consecutive one. */
+const FAILURE_DELAY_MS = 1_000
+/** A provider that asks for a longer wait stops the attempt instead of holding the worker. */
+const MAX_WAIT_MS = 60_000
+const LONGEST_WAIT_MS = 31_536_000_000
+/** The provider refused the request before working on it. */
+const REFUSED_STATUS = new Set<unknown>([429, 503, 529])
+/** The request never left: there was no connection to send it on. */
+const UNSENT_CODES = new Set<unknown>(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"])
 /** Shortest lease that Scriptum grants: the first renewal cannot wait for more than a part of it. */
 const SHORTEST_LEASE_MS = 10_000
 const MAX_TIMER_MS = 2_147_483_647
 
-type Ending = Pick<ScriptumAgentRunResult, "outcome" | "code" | "endReason">
+type Ending = Pick<ScriptumAgentRunResult, "outcome" | "code" | "endReason" | "retryAt">
 type FinishCode = NonNullable<FinishRunInput["code"]>
 type Model = Exclude<LanguageModel, string>
 
@@ -32,28 +39,28 @@ function refusal({ code, reason }: ScriptumError): Ending {
   return reason !== undefined && isEndReason(reason) ? over(reason) : { outcome: "failed", code: reason ?? code }
 }
 
-/** The AI SDK marks an error as retryable when the provider was unreachable, overloaded or limiting the rate. */
-const isRetryable = (error: unknown) => error instanceof Error && (error as { isRetryable?: unknown }).isRetryable === true
+/**
+ * Why a model call had no answer. `refused` certainly cost nothing; `ambiguous` may have been charged; `permanent` will
+ * not go away by itself.
+ */
+interface Failure { kind: "refused" | "ambiguous" | "permanent"; retryAfterMs: number }
 
-/** `retry-after-ms`, `retry-after` in seconds or an HTTP date; above 60 s the executor does not wait inside the step. */
-function retryDelay(error: unknown, attempt: number, now: Date): number | "too-long" {
-  const headers = (error as { responseHeaders?: Record<string, string> }).responseHeaders ?? {}
-  const header = (name: string) => Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1]?.trim()
-  const numeric = (raw: string | undefined, factor = 1) => {
-    if (raw === undefined || !/^\d+(\.\d+)?$/.test(raw)) return null
-    return Number(raw) * factor
-  }
-  const delay = (ms: number) => ms > MAX_RETRY_DELAY_MS ? "too-long" as const : ms
-  const milliseconds = numeric(header("retry-after-ms"))
-  if (milliseconds !== null) return delay(milliseconds)
-  const after = header("retry-after")
-  const seconds = numeric(after, 1_000)
-  if (seconds !== null) return delay(seconds)
-  if (after !== undefined && /^[A-Za-z]/.test(after)) {
-    const date = Date.parse(after)
-    if (!Number.isNaN(date)) return delay(Math.max(0, date - now.getTime()))
-  }
-  return RETRY_DELAY_MS * 2 ** attempt
+function failureOf(error: unknown, now: Date): Failure {
+  const { isRetryable, statusCode, cause, responseHeaders } = (error ?? {}) as { isRetryable?: unknown; statusCode?: unknown; cause?: unknown; responseHeaders?: Record<string, string> }
+  if (!(error instanceof Error) || isRetryable !== true) return { kind: "permanent", retryAfterMs: 0 }
+  const refused = REFUSED_STATUS.has(statusCode) || (statusCode === undefined && UNSENT_CODES.has((cause as { code?: unknown } | undefined)?.code))
+  return { kind: refused ? "refused" : "ambiguous", retryAfterMs: Math.min(retryAfter(responseHeaders ?? {}, now), LONGEST_WAIT_MS) }
+}
+
+/** `retry-after-ms`, or `retry-after` in seconds or as an HTTP date; 0 when the provider asked for nothing. */
+function retryAfter(headers: Record<string, string>, now: Date): number {
+  const header = (name: string) => Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1]?.trim() ?? ""
+  const isNumber = (text: string) => /^\d+(\.\d+)?$/.test(text)
+  const [ms, after] = [header("retry-after-ms"), header("retry-after")]
+  if (isNumber(ms)) return Number(ms)
+  if (isNumber(after)) return Number(after) * 1_000
+  const date = /^[A-Za-z]/.test(after) ? Date.parse(after) : Number.NaN
+  return Number.isNaN(date) ? 0 : Math.max(0, date - now.getTime())
 }
 
 const tokens = (value: unknown) =>
@@ -70,7 +77,18 @@ const finishReasonOf = (reason: string) => (FINISH_REASONS.includes(reason) ? re
 const estimateTokens = (sent: unknown) => Math.ceil(Buffer.byteLength(JSON.stringify(sent), "utf8") / 2)
 
 /** One model call of a step as it really happened, whatever the SDK does with the answer afterwards. */
-interface ModelCall { answered: boolean; usage: TokenUsage | null; durationMs: number; unusableUsage: boolean; newStep: boolean }
+interface ModelCall {
+  answered: boolean
+  usage: TokenUsage | null
+  durationMs: number
+  unusableUsage: boolean
+  /** The answer ends the work of the model: it stopped and asked for nothing. */
+  final: boolean
+  /** Some request of this step may have been charged. */
+  exposed: boolean
+  /** Last call without an answer; null while a call is out. */
+  failure: Failure | null
+}
 
 class Attempt {
   readonly controller = new AbortController()
@@ -81,11 +99,14 @@ class Attempt {
   halted: Ending | null = null
   crash: { error: unknown } | null = null
   outOfTime = false
+  /** Consecutive calls without an answer. */
+  failures = 0
   steps = 0
   usage: TranslationUsage | null = null
   private beat: NodeJS.Timeout | undefined
   private deadline: NodeJS.Timeout | undefined
   private leaseUntil = 0
+  private renewing: Promise<unknown> = Promise.resolve()
 
   constructor(options: ScriptumAgentRunOptions, ports: AgentPorts) {
     this.options = options
@@ -98,6 +119,22 @@ class Attempt {
   halt(ending: Ending) {
     if (!this.halted || (ending.endReason && !this.halted.endReason)) this.halted = ending
     this.controller.abort()
+  }
+
+  /** How a stopped attempt ends. Past the deadline the run has nothing to wait for, so it ends too. */
+  async stopped(): Promise<Ending> {
+    return this.outOfTime ? this.finish("worker_error") : this.halted ?? { outcome: "failed" }
+  }
+
+  /** Wait before the next call to the provider: it grows, and is never shorter than the one that the provider asked for. */
+  waitMs({ retryAfterMs }: Failure) { return Math.max(retryAfterMs, FAILURE_DELAY_MS * 2 ** (this.failures - 1)) }
+
+  /** Leaves the run to a later attempt, which nobody can start before the provider accepts calls again. */
+  async holdUntil(until: Date): Promise<Ending> {
+    this.stopClock()
+    await this.renewing
+    const held = await retried(() => this.ports.holdLease(this.options.context, { ...this.lease, until }))
+    return held.ok ? { outcome: "failed", code: "retry_later", retryAt: held.value.leaseExpiresAt } : refusal(held.error)
   }
 
   /** Waits for a host port, but not past the end of the attempt. */
@@ -150,7 +187,7 @@ class Attempt {
   private armBeat(delayMs: number) {
     clearTimeout(this.beat)
     this.beat = setTimeout(() => {
-      this.renew().catch(error => {
+      this.renewing = this.renew().catch(error => {
         this.crash ??= { error }
         this.halt({ outcome: "failed" })
       })
@@ -158,11 +195,8 @@ class Attempt {
   }
   private async renew() {
     const timer = this.beat
-    const renewed = await this.orAbort(retried(() => this.options.scriptum.renewLease(this.options.context, this.lease))).catch(error => {
-      if (this.signal.aborted) return null
-      throw error
-    })
-    if (renewed === null || this.beat !== timer || this.halted) return
+    const renewed = await whileActive(() => this.options.scriptum.renewLease(this.options.context, this.lease), this.signal)
+    if (renewed === "aborted" || this.beat !== timer || this.halted) return
     // Instants come from the clock of the instance, so they are compared with the same clock.
     const now = this.ports.now().getTime()
     if (!renewed.ok) {
@@ -202,7 +236,7 @@ class Attempt {
   }
 }
 
-/** The model of the host with explicit retries and the usage of the answer, taken before any tool can fail. */
+/** The model of the host. It repeats what the provider refused, and takes the usage of the answer before any tool can fail. */
 function meteredModel(attempt: Attempt, model: Model, call: ModelCall, onAnswer: (toolNames: string[]) => void) {
   return wrapLanguageModel({
     model,
@@ -211,36 +245,35 @@ function meteredModel(attempt: Attempt, model: Model, call: ModelCall, onAnswer:
       async wrapGenerate({ doGenerate }) {
         const started = performance.now()
         try {
-          for (let retry = 0; ; retry++) {
+          for (;;) {
+            attempt.signal.throwIfAborted()
+            call.failure = null
+            call.exposed = true
+            let answer
             try {
-              attempt.signal.throwIfAborted()
-              const answer = await attempt.orAbort(Promise.resolve(doGenerate()))
-              const raw = [answer.usage?.inputTokens?.total, answer.usage?.outputTokens?.total] as const
-              const [inputTokens, outputTokens] = [tokens(raw[0]), tokens(raw[1])]
-              call.answered = true
-              call.usage = inputTokens === null || outputTokens === null ? null : { inputTokens, outputTokens }
-              // Above the absolute ceiling the real value cannot be recorded: charge the reservation as unknown usage and end the run.
-              call.unusableUsage = raw.some(aboveAbsoluteCeiling)
-              if (call.unusableUsage) throw new Error("The provider reported usage above the absolute ceiling")
-              onAnswer(answer.content.flatMap(part => part.type === "tool-call" ? [part.toolName] : []))
-              return answer
+              answer = await attempt.orAbort(Promise.resolve(doGenerate()))
             } catch (error) {
-              if (attempt.signal.aborted || call.answered) throw error
-              const retryable = isRetryable(error)
-              if (!retryable) throw error
-              const status = (error as { statusCode?: unknown }).statusCode
-              if (!RETRYABLE_STATUS.has(status as number)) {
-                call.newStep = true
-                throw error
-              }
-              if (retry === MODEL_RETRIES) throw error
-              const wait = retryDelay(error, retry, attempt.ports.now())
-              if (wait === "too-long") {
-                call.newStep = true
-                throw error
-              }
-              await attempt.pause(wait)
+              if (attempt.signal.aborted) throw error
+              call.failure = failureOf(error, attempt.ports.now())
+              attempt.failures += 1
+              if (call.failure.kind !== "refused") throw error
+              call.exposed = false
+              if (attempt.failures === MAX_FAILURES || call.failure.retryAfterMs > MAX_WAIT_MS) throw error
+              await attempt.pause(attempt.waitMs(call.failure))
+              continue
             }
+            const raw = [answer.usage?.inputTokens?.total, answer.usage?.outputTokens?.total] as const
+            const [inputTokens, outputTokens] = [tokens(raw[0]), tokens(raw[1])]
+            const toolNames = answer.content.flatMap(part => part.type === "tool-call" ? [part.toolName] : [])
+            call.answered = true
+            attempt.failures = 0
+            call.usage = inputTokens === null || outputTokens === null ? null : { inputTokens, outputTokens }
+            // Above the absolute ceiling the real value cannot be recorded: charge the reservation as unknown usage and end the run.
+            call.unusableUsage = raw.some(aboveAbsoluteCeiling)
+            if (call.unusableUsage) throw new Error("The provider reported usage above the absolute ceiling")
+            call.final = answer.finishReason.unified === "stop" && toolNames.length === 0
+            onAnswer(toolNames)
+            return answer
           }
         } finally {
           call.durationMs = Math.round(performance.now() - started)
@@ -284,15 +317,22 @@ async function openMemory(attempt: Attempt) {
      * attempt is refused by the epoch in the storage of the host; losing it only costs a restart. A worker that is being
      * stopped still saves: the step is about to be settled, and the next attempt looks for its entry.
      */
-    async save(stepIndex: number, messages: ModelMessage[]) {
+    async save(stepIndex: number, conversation: SavedConversation) {
       const declared = await retried(() => options.scriptum.registerMemoryWrite(options.context, { ...attempt.lease, attempt: claim.attempt }))
       if (!declared.ok) return
-      const saving = async () => memory.save({ ...scope, stepIndex, messages: savable(messages), memoryEpoch: declared.value.memoryEpoch })
+      const saving = async () => memory.save({ ...scope, stepIndex, messages: savable(conversation), memoryEpoch: declared.value.memoryEpoch })
       await untilAborted(saving(), attempt.signal).catch(() => {})
     },
   }
 }
 type Memory = Awaited<ReturnType<typeof openMemory>>
+
+/** How the attempt ends when a call, asked outside a model call, has no reply for the model. */
+async function endingOf(attempt: Attempt, outcome: Exclude<Mediated, { reply: unknown }>): Promise<Ending> {
+  if ("endReason" in outcome) return over(outcome.endReason)
+  if ("stop" in outcome) return refusal(outcome.stop)
+  return "pending" in outcome ? { outcome: "awaiting_approval" } : attempt.stopped()
+}
 
 /** Rebuilds the conversation and finishes the calls that a person decided, before any new model call. */
 async function resume(attempt: Attempt, memory: Memory): Promise<ModelMessage[] | Ending> {
@@ -303,7 +343,9 @@ async function resume(attempt: Attempt, memory: Memory): Promise<ModelMessage[] 
   const name = (id: string) => names.get(id) ?? id
   const last = progress.lastSettledStepIndex ?? null
   const saved = last === null ? null : await memory?.load(last) ?? null
-  const messages = saved ?? []
+  // An earlier worker stopped between the final answer and the end of the run.
+  if (saved?.done) return attempt.finish()
+  const messages = saved?.messages ?? []
   const { asked, answered } = callIndex(messages)
 
   const open: Answer[] = []
@@ -319,10 +361,7 @@ async function resume(attempt: Attempt, memory: Memory): Promise<ModelMessage[] 
       continue
     }
     const outcome = await mediate({ ...options, ...attempt.lease, ports }, { toolCallId, tool, stepIndex, args: argsCanonical ?? shown?.input, signal: attempt.signal })
-    if ("endReason" in outcome) return over(outcome.endReason)
-    if ("stop" in outcome) return refusal(outcome.stop)
-    if ("aborted" in outcome) return attempt.halted!
-    if ("pending" in outcome) return { outcome: "awaiting_approval" }
+    if (!("reply" in outcome)) return endingOf(attempt, outcome)
     if (shown) open.push({ toolCallId, toolName: name(tool), reply: outcome.reply })
     else if (argsCanonical) lost.push(restoredCall(toolCallId, name(tool), argsCanonical), results([{ toolCallId, toolName: name(tool), reply: outcome.reply }]))
   }
@@ -346,10 +385,7 @@ async function runStep(attempt: Attempt, model: Model, memory: Memory, messages:
       attempt.halt("error" in stop ? refusal(stop.error) : { outcome: "failed" })
     }))
   } catch (error) {
-    if (attempt.signal.aborted) {
-      if (attempt.outOfTime) return attempt.finish("worker_error")
-      return attempt.halted ?? { outcome: "failed" }
-    }
+    if (attempt.signal.aborted) return attempt.stopped()
     if (error instanceof ToolChangedError) return attempt.finish("tool_changed")
     if (!(error instanceof RunToolsError)) throw error
     // The registry may answer the next attempt; the run stays queued for it.
@@ -359,18 +395,11 @@ async function runStep(attempt: Attempt, model: Model, memory: Memory, messages:
   const schemas = await Promise.all(Object.values(step.tools).map(({ description, inputSchema }) => [description, (inputSchema as { jsonSchema: unknown }).jsonSchema]))
   const estimatedInputTokens = estimateTokens([instructions, messages, schemas])
   if (estimatedInputTokens > ports.maxTokensPerStep) return attempt.finish("model_error")
-  let reserved
-  try {
-    reserved = await attempt.orAbort(retried(() => options.scriptum.reserveStep(options.context, {
-      ...attempt.lease, stepIndex, estimatedInputTokens,
-    })))
-  } catch (error) {
-    if (!attempt.signal.aborted) throw error
-    return attempt.outOfTime ? attempt.finish("worker_error") : attempt.halted ?? { outcome: "failed" }
-  }
+  const reserved = await whileActive(() => options.scriptum.reserveStep(options.context, { ...attempt.lease, stepIndex, estimatedInputTokens }), attempt.signal)
+  if (reserved === "aborted") return attempt.stopped()
   if (!reserved.ok) return refusal(reserved.error)
 
-  const call: ModelCall = { answered: false, usage: null, durationMs: 0, unusableUsage: false, newStep: false }
+  const call: ModelCall = { answered: false, usage: null, durationMs: 0, unusableUsage: false, final: false, exposed: false, failure: null }
   let unknownTool = false
   const generated = await generateText({
     model: meteredModel(attempt, model, call, names => {
@@ -390,48 +419,81 @@ async function runStep(attempt: Attempt, model: Model, memory: Memory, messages:
     telemetry: { isEnabled: false }, onWarning: () => {},
   }).catch(() => null)
 
-  if (attempt.crash) throw attempt.crash.error
-  if (!call.answered) {
-    if (attempt.halted && !attempt.outOfTime) return attempt.halted
-    // Nothing tells what an unanswered call cost, so the reserved value stands.
-    const run = await attempt.settle(stepIndex, call, attempt.outOfTime || call.newStep ? "other" : "error")
-    if ("code" in run) return refusal(run)
-    if (attempt.outOfTime) return run.endReason ? over(run.endReason) : attempt.finish("worker_error")
-    if (call.newStep && !run.endReason) return null
-    return run.endReason ? over(run.endReason, run.endReason === "worker_failed" ? "model_error" : undefined) : attempt.finish("model_error")
-  }
+  if (!call.answered) return unanswered(attempt, stepIndex, call)
 
-  const finishReason = call.unusableUsage ? "error" : generated ? finishReasonOf(generated.finishReason) : "other"
+  const finishReason = call.unusableUsage ? "error" : call.final ? "stop" : generated ? finishReasonOf(generated.finishReason) : "other"
   if (generated) messages.push(...withoutUnanswered(generated.response.messages, step.unanswered))
-  if (!attempt.halted?.endReason && finishReason !== "error") await memory?.save(stepIndex, messages)
-  // The usage of an answer is real even if the run was cancelled, revoked or stopped while its tools worked.
-  const run = await attempt.settle(stepIndex, call, finishReason)
+  try {
+    if (!attempt.halted?.endReason && finishReason !== "error") await memory?.save(stepIndex, { messages, done: call.final })
+  } catch (error) {
+    attempt.crash ??= { error }
+  }
+  // The usage of an answer is real even if the run was cancelled, revoked or stopped, or a defect appeared, meanwhile.
+  const run = await attempt.settle(stepIndex, call, finishReason).catch(error => { throw attempt.crash ? attempt.crash.error : error })
+  if (attempt.crash) throw attempt.crash.error
   if ("code" in run) return attempt.halted ?? refusal(run)
   if (run.state === "awaiting_approval") return { outcome: "awaiting_approval" }
   if (run.endReason) return over(run.endReason, run.endReason === "worker_failed" ? "model_error" : undefined)
-  if (attempt.outOfTime) return attempt.finish("worker_error")
-  if (attempt.halted) return attempt.halted
+  // The work is done: a worker that is being stopped still says so, instead of leaving one write to the next attempt.
+  if (call.final && !attempt.halted?.endReason) return attempt.finish()
+  if (attempt.halted) return attempt.stopped()
   if (unknownTool) return attempt.finish("tool_error")
   if (!generated) return attempt.finish("invalid_output")
-  if (generated.toolCalls.length > 0) {
-    // An answer cut short may name calls that never ran; going on would leave them without a result.
-    return finishReason === "stop" || finishReason === "tool-calls" ? null : attempt.finish("invalid_output")
+  // An answer cut short may name calls that never ran; going on would leave them without a result.
+  if (generated.toolCalls.length === 0 || (finishReason !== "stop" && finishReason !== "tool-calls")) return attempt.finish("invalid_output")
+
+  // The run did not stop for these approvals, so they expired while the step was open: the model has to know.
+  const open: Answer[] = []
+  for (const { toolCallId, toolName, input } of generated.toolCalls) {
+    if (!step.unanswered.has(toolCallId)) continue
+    const outcome = await mediate({ ...options, ...attempt.lease, ports }, { toolCallId, tool: step.aliases.get(toolName)!, stepIndex, args: input, signal: attempt.signal })
+    if (!("reply" in outcome)) return endingOf(attempt, outcome)
+    open.push({ toolCallId, toolName, reply: outcome.reply })
   }
-  return finishReason === "stop" ? attempt.finish() : attempt.finish("invalid_output")
+  if (open.length > 0) messages.push(results(open))
+  return null
+}
+
+/**
+ * Closes a step that the provider never answered, as the state table of spec 004 says. What it certainly refused is
+ * settled with zero tokens, its real usage, which gives the reservation back; what may have been charged costs the
+ * reserved value once.
+ */
+async function unanswered(attempt: Attempt, stepIndex: number, call: ModelCall): Promise<Ending | null> {
+  const { failure } = call
+  const { limits } = attempt.claim.snapshot
+  const failedAt = attempt.ports.now()
+  if (!call.exposed) call.usage = { inputTokens: 0, outputTokens: 0 }
+  if (attempt.halted && !attempt.outOfTime) {
+    // A call that was out when the attempt stopped is left to `reapRuns`: its cost is unknown and nobody waits for it.
+    if (!failure && call.exposed) {
+      if (attempt.crash) throw attempt.crash.error
+      return attempt.halted
+    }
+    const run = await attempt.settle(stepIndex, call, "other").catch(error => { throw attempt.crash ? attempt.crash.error : error })
+    if (attempt.crash) throw attempt.crash.error
+    return "endReason" in run && run.endReason ? over(run.endReason) : attempt.halted
+  }
+  const long = failure !== null && failure.retryAfterMs > MAX_WAIT_MS
+  const gaveUp = !failure || failure.kind === "permanent" || attempt.failures >= MAX_FAILURES || (long && attempt.claim.attempt >= limits.maxAttempts)
+  const run = await attempt.settle(stepIndex, call, !attempt.outOfTime && gaveUp ? "error" : "other")
+  if ("code" in run) return refusal(run)
+  if (run.endReason) return over(run.endReason, run.endReason === "worker_failed" ? "model_error" : undefined)
+  if (attempt.halted || !failure) return attempt.stopped()
+  // Without a step left there is nothing to wait for: the next reservation ends the run.
+  if (stepIndex + 1 >= limits.maxSteps) return null
+  if (long) return attempt.holdUntil(new Date(failedAt.getTime() + failure.retryAfterMs))
+  await attempt.pause(attempt.waitMs(failure)).catch(() => {})
+  return attempt.halted ? attempt.stopped() : null
 }
 
 async function execute(attempt: Attempt): Promise<Ending> {
   const { options } = attempt
   if (attempt.halted) return attempt.halted
-  let claimed
-  try {
-    claimed = await attempt.orAbort(retried(() => options.scriptum.claimRun(options.context, {
-      runId: options.runId, ...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }),
-    })))
-  } catch (error) {
-    if (!attempt.signal.aborted) throw error
-    return attempt.halted ?? { outcome: "failed" }
-  }
+  const claimed = await whileActive(() => options.scriptum.claimRun(options.context, {
+    runId: options.runId, ...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }),
+  }), attempt.signal)
+  if (claimed === "aborted") return attempt.stopped()
   if (!claimed.ok) return refusal(claimed.error)
   attempt.claim = claimed.value
   attempt.startClock()
@@ -443,7 +505,7 @@ async function execute(attempt: Attempt): Promise<Ending> {
   const messages = await resume(attempt, memory)
   if (!Array.isArray(messages)) return messages
   for (let stepIndex = attempt.claim.progress.nextStepIndex; ; stepIndex++) {
-    if (attempt.halted) return attempt.outOfTime ? attempt.finish("worker_error") : attempt.halted
+    if (attempt.halted) return attempt.stopped()
     const ending = await runStep(attempt, model, memory, messages, stepIndex)
     if (ending) return ending
   }

@@ -15,7 +15,9 @@ export declare class RunToolsError extends Error {
 }
 export declare function portsOf(scriptum: object): AgentPorts;
 /** Repeats a worker command while Scriptum is briefly unavailable; every one of them is idempotent. */
-export declare function retried<T>(work: () => Promise<Result<T>>): Promise<Result<T>>;
+export declare function retried<T>(work: () => Promise<Result<T>>, signal?: AbortSignal): Promise<Result<T>>;
+/** A command that only matters while the attempt goes on: it is neither waited for nor called again after the signal. */
+export declare const whileActive: <T>(work: () => Promise<Result<T>>, signal: AbortSignal | undefined) => Promise<Result<T> | "aborted">;
 /**
  * Names shown to the provider: the ID itself when it is already safe, otherwise a readable prefix and a hash of the ID.
  * The same set of IDs always gives the same names, so a saved conversation stays valid in another process.
@@ -49,8 +51,6 @@ export interface ToolRequest {
 export type Mediation = Omit<CreateRunToolsInput, "stepIndex" | "snapshot"> & {
     ports: AgentPorts;
 };
-/** Waits for a host call, but stops as soon as the signal aborts; a late answer is ignored. */
-export declare function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T | "aborted">;
 /** Waits for a call to the host, with a grace period after the signal aborts. */
 export declare function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T | "aborted">;
 /**

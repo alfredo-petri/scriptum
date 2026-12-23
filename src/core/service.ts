@@ -1526,7 +1526,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
     },
   })
 
-  const worker = createWorkerCommands({
+  const { holdLease, ...worker } = createWorkerCommands({
     store, policy, tools: options.agents?.tools, enabled: agentsEnabled, maxTokensPerStep: agentLimits.maxTokensPerStep,
     requireApproval: { tools: options.agents?.requireApproval?.tools ?? [], effects: options.agents?.requireApproval?.effects ?? [] },
     input, now, command, parse, validContent, verifyMedia, verifyTerms, contentOf,
@@ -3138,7 +3138,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
   }
   return markAgentsRunner(service, {
     models: options.agents?.models, tools: options.agents?.tools, memory: options.agents?.memory, schedules: schedulesSupported,
-    now, maxTokensPerStep: agentLimits.maxTokensPerStep,
+    now, maxTokensPerStep: agentLimits.maxTokensPerStep, holdLease,
     toolSchema: tool => inputJsonSchema({
       read_task_variant: input.readTaskVariantArgs, propose_revision: input.proposeRevisionArgs, propose_translation: input.proposeTranslationArgs,
     }[tool]) as unknown as JsonObject,

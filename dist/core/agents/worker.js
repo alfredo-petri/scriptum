@@ -33,6 +33,12 @@ export function runTotals(steps) {
         costMicros: exact ? safeNumberOrNull(costs.reduce((total, cost) => total + BigInt(cost), 0n)) : null,
     };
 }
+/**
+ * A step whose worker had an answer to save. Only a worker gives a finish reason (`reapRuns` settles an abandoned step
+ * without one), and it gives `other` without any token to a step that the provider never answered.
+ */
+const isAnswered = (step) => step.settledAt !== null && step.finishReason !== null
+    && (step.finishReason !== "other" || (step.inputTokens ?? 0) + (step.outputTokens ?? 0) > 0);
 export function createWorkerCommands(deps) {
     const { store, policy, input, now, command, parse } = deps;
     function guardEnabled() {
@@ -264,8 +270,7 @@ export function createWorkerCommands(deps) {
                 skills, leaseToken, attempt, memoryEpoch, activeTimeRemainingMs: Math.max(0, timeoutMs - activeMs),
                 progress: {
                     nextStepIndex: steps.length,
-                    // Only a worker gives a finish reason; reapRuns settles an abandoned step without one.
-                    lastSettledStepIndex: steps.findLast(step => step.settledAt !== null && step.finishReason !== null)?.stepIndex ?? null,
+                    lastSettledStepIndex: steps.findLast(isAnswered)?.stepIndex ?? null,
                     ...runTotals(steps),
                     proposals: (await tx.listRunProposalRefs(org, run.id)).map(({ id, kind, state, toolCallId }) => ({ proposalId: id, kind, state, toolCallId })),
                     toolCalls: calls.map(call => ({
@@ -284,6 +289,24 @@ export function createWorkerCommands(deps) {
         guardEnabled();
         const data = parse(input.renewLease, raw);
         return withRun(ctx, meter, data, { checks: run => [execute(run)] }, async (scope) => await active(scope) ?? { value: { leaseExpiresAt: await renew(scope), activeTimeRemainingMs: remainingMs(scope.run, scope.at) } });
+    });
+    /**
+     * Internal to the executor, as a renewal with its own deadline. The active clock stops, because nobody works until
+     * then; the run cannot outlive its age limit, so neither can the wait.
+     */
+    const holdLease = (ctx, { until, ...raw }) => command("renewLease", ctx, async (meter) => {
+        guardEnabled();
+        const data = parse(input.renewLease, raw);
+        return withRun(ctx, meter, data, { checks: run => [execute(run)] }, async (scope) => {
+            const blocked = await active(scope);
+            if (blocked)
+                return blocked;
+            const { tx, org, run, at } = scope;
+            const leaseExpiresAt = new Date(Math.min(until.getTime(), run.createdAt.getTime() + runLimits(run).maxRunAgeMs));
+            await tx.updateRun(org, run.id, { leaseExpiresAt, activeMs: activeMsAt(run, at), activeSince: null });
+            await tx.renewRunAttempt(org, run.id, run.currentAttempt, leaseExpiresAt);
+            return { value: { leaseExpiresAt } };
+        });
     });
     /** Largest output grant whose whole step fits what is left, or null below the useful minimum. */
     function grant(run, estimatedInputTokens, remaining) {
@@ -824,5 +847,5 @@ export function createWorkerCommands(deps) {
             return { value: { memoryEpoch: memory.epoch } };
         });
     });
-    return { claimRun, renewLease, reserveStep, settleStep, callRunTool, recordToolResult, finishRun, registerMemoryWrite };
+    return { claimRun, renewLease, reserveStep, settleStep, callRunTool, recordToolResult, finishRun, registerMemoryWrite, holdLease };
 }

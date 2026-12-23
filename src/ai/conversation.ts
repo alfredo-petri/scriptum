@@ -19,15 +19,18 @@ export const briefing = (claim: ClaimedRun, note: string | null) => text([
 ])
 export const reminder = (note: string) => text([note])
 
+/** Conversation of the host's storage. `done` tells that the model had finished and only the end of the run was missing. */
+export interface SavedConversation { messages: ModelMessage[]; done: boolean }
+
 /** Saved conversation, or null when it is not one: the run then restarts from its task and progress. */
-export function restored(saved: unknown): ModelMessage[] | null {
-  const messages = (saved as { messages?: unknown } | null)?.messages
+export function restored(saved: unknown): SavedConversation | null {
+  const { messages, done } = (saved ?? {}) as { messages?: unknown; done?: unknown }
   if ((saved as { version?: unknown } | null)?.version !== 1 || !Array.isArray(messages) || messages.length === 0) return null
   const parsed = modelMessageSchema.array().safeParse(messages)
-  return parsed.success ? parsed.data : null
+  return parsed.success ? { messages: parsed.data, done: done === true } : null
 }
 /** Plain JSON, detached from the live conversation. */
-export const savable = (messages: ModelMessage[]): unknown => ({ version: 1, messages: JSON.parse(JSON.stringify(messages)) })
+export const savable = ({ messages, done }: SavedConversation): unknown => ({ version: 1, messages: JSON.parse(JSON.stringify(messages)), ...(done ? { done } : {}) })
 
 const parts = <T extends { type: string }>(messages: ModelMessage[], role: "assistant" | "tool", type: T["type"]) =>
   messages.flatMap(message => message.role === role && Array.isArray(message.content) ? message.content as { type: string }[] : [])

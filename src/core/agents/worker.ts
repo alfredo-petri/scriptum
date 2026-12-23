@@ -7,6 +7,7 @@ import type { AgentsRunner, AgentsStoreTransaction, Content, Context, Issue, Jso
 import { bytes, deeperThan, digest, isJson, isStorable, MAX_JSON_LEVELS, TOO_DEEP, UNSTORABLE, zodIssues, type schemas } from "../validation.ts"
 import { MAX_PERIOD_MICROS, MIN_GRANTED_OUTPUT_TOKENS, periodOf, safeNumberOrNull, stepCostMicros, type EndReason } from "./constants.ts"
 import type { AgentRecord, ApprovalRecord, BudgetPeriodRecord, RunAttemptRecord, RunRecord, RunStepRecord, RunToolCallRecord } from "./contracts.ts"
+import type { AgentPorts } from "./capability.ts"
 import { validateArguments } from "./json-schema.ts"
 import { activeMsAt, endRun, expiredReason, isFinalRun, runLimits, settleSteps, type RunEnd } from "./lifecycle.ts"
 import { isFixedTool, recheckTool, type FixedTool, type FrozenTool, type ToolCheck } from "./tools.ts"
@@ -88,7 +89,14 @@ export function runTotals(steps: RunStepRecord[]): { usage: TokenUsage | null; c
   }
 }
 
-export function createWorkerCommands(deps: WorkerDependencies): Commands {
+/**
+ * A step whose worker had an answer to save. Only a worker gives a finish reason (`reapRuns` settles an abandoned step
+ * without one), and it gives `other` without any token to a step that the provider never answered.
+ */
+const isAnswered = (step: RunStepRecord) => step.settledAt !== null && step.finishReason !== null
+  && (step.finishReason !== "other" || (step.inputTokens ?? 0) + (step.outputTokens ?? 0) > 0)
+
+export function createWorkerCommands(deps: WorkerDependencies): Commands & Pick<AgentPorts, "holdLease"> {
   const { store, policy, input, now, command, parse } = deps
 
   function guardEnabled() {
@@ -314,8 +322,7 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands {
         skills, leaseToken, attempt, memoryEpoch, activeTimeRemainingMs: Math.max(0, timeoutMs - activeMs),
         progress: {
           nextStepIndex: steps.length,
-          // Only a worker gives a finish reason; reapRuns settles an abandoned step without one.
-          lastSettledStepIndex: steps.findLast(step => step.settledAt !== null && step.finishReason !== null)?.stepIndex ?? null,
+          lastSettledStepIndex: steps.findLast(isAnswered)?.stepIndex ?? null,
           ...runTotals(steps),
           proposals: (await tx.listRunProposalRefs(org, run.id)).map(({ id, kind, state, toolCallId }) => ({ proposalId: id, kind, state, toolCallId })),
           toolCalls: calls.map(call => ({
@@ -336,6 +343,24 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands {
     const data = parse(input.renewLease, raw)
     return withRun(ctx, meter, data, { checks: run => [execute(run)] }, async scope =>
       await active(scope) ?? { value: { leaseExpiresAt: await renew(scope), activeTimeRemainingMs: remainingMs(scope.run, scope.at) } })
+  })
+
+  /**
+   * Internal to the executor, as a renewal with its own deadline. The active clock stops, because nobody works until
+   * then; the run cannot outlive its age limit, so neither can the wait.
+   */
+  const holdLease: AgentPorts["holdLease"] = (ctx, { until, ...raw }) => command("renewLease", ctx, async meter => {
+    guardEnabled()
+    const data = parse(input.renewLease, raw)
+    return withRun(ctx, meter, data, { checks: run => [execute(run)] }, async scope => {
+      const blocked = await active(scope)
+      if (blocked) return blocked
+      const { tx, org, run, at } = scope
+      const leaseExpiresAt = new Date(Math.min(until.getTime(), run.createdAt.getTime() + runLimits(run).maxRunAgeMs))
+      await tx.updateRun(org, run.id, { leaseExpiresAt, activeMs: activeMsAt(run, at), activeSince: null })
+      await tx.renewRunAttempt(org, run.id, run.currentAttempt, leaseExpiresAt)
+      return { value: { leaseExpiresAt } }
+    })
   })
 
   /** Largest output grant whose whole step fits what is left, or null below the useful minimum. */
@@ -854,5 +879,5 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands {
     })
   })
 
-  return { claimRun, renewLease, reserveStep, settleStep, callRunTool, recordToolResult, finishRun, registerMemoryWrite }
+  return { claimRun, renewLease, reserveStep, settleStep, callRunTool, recordToolResult, finishRun, registerMemoryWrite, holdLease }
 }

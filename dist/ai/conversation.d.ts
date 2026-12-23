@@ -7,10 +7,15 @@ type Progress = ClaimedRun["progress"];
 export declare const instructionsOf: ({ agentVersion, skills }: ClaimedRun) => string;
 export declare const briefing: (claim: ClaimedRun, note: string | null) => ModelMessage;
 export declare const reminder: (note: string) => ModelMessage;
+/** Conversation of the host's storage. `done` tells that the model had finished and only the end of the run was missing. */
+export interface SavedConversation {
+    messages: ModelMessage[];
+    done: boolean;
+}
 /** Saved conversation, or null when it is not one: the run then restarts from its task and progress. */
-export declare function restored(saved: unknown): ModelMessage[] | null;
+export declare function restored(saved: unknown): SavedConversation | null;
 /** Plain JSON, detached from the live conversation. */
-export declare const savable: (messages: ModelMessage[]) => unknown;
+export declare const savable: ({ messages, done }: SavedConversation) => unknown;
 /** Calls of the model in the conversation, and which of them already have a result; a call alone never counts as answered. */
 export declare function callIndex(messages: ModelMessage[]): {
     asked: Map<string, ToolCallPart>;

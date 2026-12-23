@@ -4,6 +4,7 @@ import type { Store, StoreTransaction } from "../store.ts";
 import type { AgentsRunner, Content, PolicyPort, ToolRegistryPort } from "../types.ts";
 import { type schemas } from "../validation.ts";
 import type { RunStepRecord } from "./contracts.ts";
+import type { AgentPorts } from "./capability.ts";
 import type { TokenUsage } from "./views.ts";
 type Commands = Pick<AgentsRunner, "claimRun" | "renewLease" | "reserveStep" | "settleStep" | "callRunTool" | "recordToolResult" | "finishRun" | "registerMemoryWrite">;
 export interface WorkerDependencies {
@@ -31,5 +32,5 @@ export declare function runTotals(steps: RunStepRecord[]): {
     usage: TokenUsage | null;
     costMicros: number | null;
 };
-export declare function createWorkerCommands(deps: WorkerDependencies): Commands;
+export declare function createWorkerCommands(deps: WorkerDependencies): Commands & Pick<AgentPorts, "holdLease">;
 export {};

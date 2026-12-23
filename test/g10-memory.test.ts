@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest"
+import { APICallError } from "ai"
 import type { ExternalToolCall } from "../src/ai/index.ts"
 import {
   budget, createAgentsWorld, delegation, events, expectEnded, fixture, holdBefore, inStore, revokeExecution, runRow, type AgentsWorld, type Fixture, type Service,
@@ -147,6 +148,39 @@ it("G10: stopping the worker while a tool works keeps the conversation and decid
   expect([...tool.calls, ...again.calls].map(call => call.idempotencyKey)).toEqual([`${runId}:look`, `${runId}:look`])
   expect(received(next.doGenerateCalls[0]!)).toMatchObject([["first", { type: "json" }], ["look", { type: "text", value: "found" }]])
   expect(await budget(w, f.org.id)).toEqual({ settled: 600, reserved: 0 })
+})
+
+it.each([["an ambiguous failure", 500], ["an uncharged refusal", 429]])("state: after %s the next attempt still gets the last saved conversation", async (_, statusCode) => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const stop = new AbortController()
+  const failing = () => { setTimeout(() => stop.abort(), 100); throw new APICallError({ message: "down", url: "https://provider.test", requestBodyValues: {}, statusCode, isRetryable: true, responseHeaders: { "retry-after": "30" } }) }
+  expect(await execute(w, f, runId, { model: scripted(ask(read("first")), failing), signal: stop.signal })).toMatchObject({ outcome: "cancelled", steps: 2 })
+  w.clock.advance(61_000)
+  const next = scripted(say())
+  expect(await execute(w, f, runId, { model: next })).toMatchObject({ outcome: "succeeded", steps: 1 })
+  expect(received(next.doGenerateCalls[0]!).map(([id]) => id)).toEqual(["first"])
+  expect(JSON.stringify(next.doGenerateCalls[0]!.prompt)).not.toContain("Already done")
+})
+
+it("state: a worker that dies between the final answer and the end leaves a run that concludes without the model", async () => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const dying = vi.spyOn(one, "finishRun").mockRejectedValueOnce(new Error("process killed"))
+  await expect(execute(w, f, runId, { model: scripted(ask(read()), say()) })).rejects.toThrow("process killed")
+  dying.mockRestore()
+  w.clock.advance(61_000)
+  expect(await execute(w, f, runId, { model: scripted() })).toEqual({ outcome: "succeeded", endReason: "completed", steps: 0 })
+  await expectEnded(w, f.org.id, runId, "succeeded", "completed")
+})
+
+it("state: a defect of the memory after the answer is thrown only after the real usage was settled", async () => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const broken = vi.spyOn(one, "registerMemoryWrite").mockRejectedValueOnce(new TypeError("defect"))
+  await expect(execute(w, f, runId, { model: scripted(ask(read())) })).rejects.toThrow("defect")
+  broken.mockRestore()
+  expect(await budget(w, f.org.id)).toEqual({ settled: 200, reserved: 0 })
 })
 
 it("G10: a crash after the effect and before its record delivers the same key again, without a new approval", async () => {

@@ -227,6 +227,67 @@ it("G02/item 1: a settlement never loses real usage, even when the period total 
   expect(refusal(await one.getBudget(f.editor, {}))).toBe("invalid_input")
 })
 
+// Four micros per token in and out: a step of 700 million tokens costs 2.8 billion, above a 32-bit integer.
+const costly = { ...unitModel, pricing: { inputMicrosPerMillion: 4_000_000, outputMicrosPerMillion: 4_000_000 } }
+const above = { usage: { inputTokens: 600_000_000, outputTokens: 100_000_000 }, ...done }
+const aboveCost = 2_800_000_000
+
+it.each([["the settlement", 0], ["the reservation of another run", 1]])("E6: usage above the ceiling and another reservation serialize on the organization when %s locks first", async (_, holder) => {
+  w.models.set("quality", costly)
+  const f = await fixture(w, { budget: 2_803_000_000 })
+  const [a, b] = [await claimed(f, 0), await claimed(f, 1)]
+  const { reservedMicros } = unwrap(await one.reserveStep(f.worker, { ...a, stepIndex: 0, estimatedInputTokens: 100 }))
+  const settle = () => one.settleStep(f.worker, { ...a, stepIndex: 0, ...above })
+  const reserve = () => two.reserveStep(f.worker, { ...b, stepIndex: 0, estimatedInputTokens: 1_000_000 })
+  const paused = holdBefore(w, "insertBudgetLedger", holder)
+  const first = holder === 0 ? settle() : reserve()
+  await paused.arrived
+  const second = holder === 0 ? reserve() : settle()
+  await untilBlocked(w)
+  paused.release()
+  const [settled, reserved] = await Promise.all(holder === 0 ? [first, second] : [second, first]) as [Awaited<ReturnType<typeof settle>>, Awaited<ReturnType<typeof reserve>>]
+  expect(unwrap(settled)).toEqual({ stepIndex: 0, costMicros: aboveCost, reservedMicros, run: { state: "failed", endReason: "budget_exhausted" } })
+  // The 4 million of its input do not fit in the 3 million that the settlement leaves; granted before, they stand.
+  if (holder === 0) expect(refusal(reserved)).toBe("conflict:budget_exhausted")
+  const open = holder === 0 ? 0 : unwrap(reserved).reservedMicros
+  expect(await budget(w, f.org.id)).toEqual({ settled: aboveCost, reserved: open })
+  expect(await budget(w, f.org.id, f.agentId)).toEqual({ settled: aboveCost, reserved: open })
+  await expectEnded(w, f.org.id, a.runId, "failed", "budget_exhausted")
+})
+
+it("E6: repeating a settlement above the ceiling returns the stored one, also after the run ended and the month turned", async () => {
+  w.models.set("quality", costly)
+  const f = await fixture(w)
+  w.clock.current = Date.parse("2026-05-31T23:59:50.000Z")
+  const run = await claimed(f)
+  unwrap(await one.reserveStep(f.worker, { ...run, stepIndex: 0, estimatedInputTokens: 100 }))
+  w.clock.advance(20_000)
+  const settle = (extra = {}) => two.settleStep(f.worker, { ...run, stepIndex: 0, ...above, ...extra })
+  const first = unwrap(await settle())
+  expect(first).toMatchObject({ costMicros: aboveCost, run: { state: "failed", endReason: "budget_exhausted" } })
+  const before = await footprint(w, f.org.id)
+  expect(unwrap(await settle())).toEqual(first)
+  expect(refusal(await settle({ usage: { inputTokens: 600_000_001, outputTokens: 100_000_000 } }))).toBe("conflict:settled")
+  expect(await footprint(w, f.org.id)).toEqual(before)
+  expect(await budget(w, f.org.id, null, "2026-05")).toEqual({ settled: aboveCost, reserved: 0 })
+  expect(await budget(w, f.org.id, null, "2026-06")).toEqual({ settled: 0, reserved: 0 })
+  await expectEnded(w, f.org.id, run.runId, "failed", "budget_exhausted")
+})
+
+it("E6: usage above the ceiling of a run that was already cancelled is recorded without another end", async () => {
+  w.models.set("quality", costly)
+  const f = await fixture(w)
+  const run = await claimed(f)
+  unwrap(await one.reserveStep(f.worker, { ...run, stepIndex: 0, estimatedInputTokens: 100 }))
+  unwrap(await two.cancelRun(f.editor, { runId: run.runId }))
+  const settle = () => one.settleStep(f.worker, { ...run, stepIndex: 0, ...above })
+  const first = unwrap(await settle())
+  expect(first).toMatchObject({ costMicros: aboveCost, run: { state: "cancelled", endReason: "cancelled" } })
+  expect(unwrap(await settle())).toEqual(first)
+  expect(await budget(w, f.org.id)).toEqual({ settled: aboveCost, reserved: 0 })
+  await expectEnded(w, f.org.id, run.runId, "cancelled", "cancelled")
+})
+
 it("G12/Q09: the 0.2 completion debits only the organization and can exhaust the next reservation of a run", async () => {
   const f = await fixture(w, { budget: 1_000 })
   const run = await claimed(f)

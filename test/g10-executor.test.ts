@@ -172,16 +172,6 @@ const overloaded = (retryable = true, headers: Record<string, string> = { "retry
 })
 const failing = (error: unknown) => () => { throw error }
 
-it("G10: a transient provider error is repeated inside the step, under one reservation, and the real usage is kept", async () => {
-  const f = await fixture(w)
-  const runId = await f.start()
-  const model = scripted(failing(overloaded()), failing(overloaded()), say())
-  expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "succeeded", steps: 1, usage: { inputTokens: 100, outputTokens: 50, costMicros: 200 } })
-  expect(model.doGenerateCalls).toHaveLength(3)
-  expect(await steps(f, runId)).toMatchObject([{ stepIndex: 0, costMicros: 200, inputTokens: 100, finishReason: "stop" }])
-  expect(await budget(w, f.org.id)).toEqual({ settled: 200, reserved: 0 })
-})
-
 const providerError = (statusCode: number | undefined, headers: Record<string, string> = { "retry-after-ms": "1" }) => new APICallError({
   message: "PROVIDER-SECRET", url: "https://provider.test/v1?key=PROVIDER-SECRET", requestBodyValues: {}, isRetryable: true, responseHeaders: headers,
   ...(statusCode === undefined ? {} : { statusCode }),
@@ -197,7 +187,7 @@ it.each([[429], [503], [529]])("G10: a %s error before an answer is repeated ins
 })
 
 it.each([[408, "request timeout"], [409, "conflict"], [500, "server error"], [502, "bad gateway"], [504, "gateway timeout"], [undefined, "transport or timeout"]])(
-  "G10: a retryable %s (%s) before an answer settles the reservation as unknown and opens a new step",
+  "G10: a retryable %s (%s) before an answer settles the reservation as unknown and opens a new step after a wait",
   async (status, _label) => {
     const f = await fixture(w)
     const runId = await f.start()
@@ -220,7 +210,7 @@ it("G10: another retryable failure spends one of maxSteps when the next step is 
   await expectEnded(w, f.org.id, runId, "failed", "step_limit")
 })
 
-it.each([[{ "retry-after-ms": "250" }, 250], [{ "retry-after": "2" }, 2_000], ["http-date", 5_000]] as const)(
+it.each([[{ "retry-after-ms": "1250" }, 1_250], [{ "retry-after": "2" }, 2_000], ["http-date", 5_000]] as const)(
   "G10: retry-after accepts %s as milliseconds, seconds or an HTTP date",
   async (header, expectedDelay) => {
     const f = await fixture(w)
@@ -236,49 +226,17 @@ it.each([[{ "retry-after-ms": "250" }, 250], [{ "retry-after": "2" }, 2_000], ["
   },
 )
 
-it.each([["seconds", "120"], ["date", "Sun, 10 May 2026 14:00:00 GMT"], ["milliseconds", "120000"]])(
-  "G10: retry-after above 60 s (%s) is not waited for; the reservation settles and a new step continues",
-  async (_, value) => {
+it.each([["seconds", { "retry-after": "120" }], ["date", { "retry-after": "Sun, 10 May 2099 14:00:00 GMT" }], ["milliseconds", { "retry-after-ms": "120000" }]])(
+  "G10: retry-after above 60 s as %s stops the attempt instead of being ignored",
+  async (_, headers) => {
     const f = await fixture(w)
-    const runId = await f.start()
-    const header = _ === "seconds" ? { "retry-after": value } : _ === "milliseconds" ? { "retry-after-ms": value } : { "retry-after": value }
-    const model = scripted(failing(providerError(429, header)), say())
-    expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "succeeded", endReason: "completed", steps: 2 })
-    expect(model.doGenerateCalls).toHaveLength(2)
-    const [failedStep, answered] = await steps(f, runId)
-    expect(failedStep).toMatchObject({ inputTokens: null, finishReason: "other", costMicros: failedStep!.reservedMicros })
-    expect(answered).toMatchObject({ inputTokens: 100, finishReason: "stop" })
+    const model = scripted(failing(providerError(429, headers)), say())
+    expect(await execute(w, f, await f.start(), { model })).toMatchObject({ outcome: "failed", code: "retry_later", retryAt: expect.any(Date), steps: 1, usage: { costMicros: 0 } })
+    expect(model.doGenerateCalls).toHaveLength(1)
   },
 )
 
-it("G10: stopping a worker during retry-after releases the timer and never calls the provider again", async () => {
-  const f = await fixture(w)
-  const runId = await f.start()
-  const shutdown = new AbortController()
-  const waiting = Promise.withResolvers<void>()
-  const model = scripted(() => {
-    setImmediate(waiting.resolve)
-    throw overloaded(true, { "retry-after": "60" })
-  }, say())
-  const timers = vi.spyOn(globalThis, "setTimeout")
-  const cleared = vi.spyOn(globalThis, "clearTimeout")
-  try {
-    const running = execute(w, f, runId, { model, signal: shutdown.signal })
-    await waiting.promise
-    const retry = timers.mock.results[timers.mock.calls.findLastIndex(([, ms]) => ms === 60_000)]
-    expect(retry?.type).toBe("return")
-    shutdown.abort()
-    expect(await running).toEqual({ outcome: "cancelled", steps: 0 })
-    expect(cleared.mock.calls.some(([timer]) => timer === retry!.value)).toBe(true)
-    expect(model.doGenerateCalls).toHaveLength(1)
-  } finally {
-    shutdown.abort()
-    timers.mockRestore()
-    cleared.mockRestore()
-  }
-})
-
-it.each([["a transient error that never goes away", true, 3], ["a permanent error", false, 1]])("G10: %s gives up once, charges the reservation and leaks nothing", async (_, retryable, expected) => {
+it.each([["a refusal that never goes away", true, 3], ["a permanent error", false, 1]])("G10: %s gives up once and leaks nothing", async (_, retryable, expected) => {
   const f = await fixture(w)
   const runId = await f.start()
   w.world.telemetry.length = 0
@@ -287,7 +245,7 @@ it.each([["a transient error that never goes away", true, 3], ["a permanent erro
   expect(result).toMatchObject({ outcome: "failed", code: "model_error", endReason: "worker_failed", steps: 1 })
   expect(model.doGenerateCalls).toHaveLength(expected)
   const [step] = await steps(f, runId)
-  expect(step).toMatchObject({ inputTokens: null, costMicros: step!.reservedMicros })
+  expect(step).toMatchObject(retryable ? { inputTokens: 0, costMicros: 0 } : { inputTokens: null, costMicros: step!.reservedMicros })
   await expectEnded(w, f.org.id, runId, "failed", "worker_failed")
   expect(JSON.stringify([result, w.world.telemetry, await events(w, f.org.id)])).not.toContain("PROVIDER-SECRET")
 })

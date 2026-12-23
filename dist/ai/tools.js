@@ -28,14 +28,18 @@ export function portsOf(scriptum) {
     return agentPorts(scriptum) ?? (() => { throw new AgentsCapabilityError("agents_capability_missing"); })();
 }
 /** Repeats a worker command while Scriptum is briefly unavailable; every one of them is idempotent. */
-export async function retried(work) {
+export async function retried(work, signal) {
     for (let attempt = 0;; attempt++) {
         const result = await work();
-        if (result.ok || result.error.code !== "unavailable" || attempt === 2)
+        if (result.ok || result.error.code !== "unavailable" || attempt === 2 || signal?.aborted)
             return result;
         await new Promise(done => setTimeout(done, 100 * 4 ** attempt));
+        if (signal?.aborted)
+            return result;
     }
 }
+/** A command that only matters while the attempt goes on: it is neither waited for nor called again after the signal. */
+export const whileActive = async (work, signal) => signal?.aborted ? "aborted" : abortable(retried(work, signal), signal);
 const isSafeName = (id) => /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(id);
 /**
  * Names shown to the provider: the ID itself when it is already safe, otherwise a readable prefix and a hash of the ID.
@@ -75,7 +79,7 @@ function checkedResult(raw) {
     return exact ? { status, bytes, output } : { status: "error", bytes: 0 };
 }
 /** Waits for a host call, but stops as soon as the signal aborts; a late answer is ignored. */
-export async function abortable(work, signal) {
+async function abortable(work, signal) {
     if (!signal)
         return work;
     if (signal.aborted)
@@ -118,9 +122,7 @@ export async function mediate(host, call) {
     const { toolCallId, tool: id, stepIndex, signal } = call;
     const request = { runId, leaseToken, stepIndex, toolCallId, tool: id, ...(call.notJson ? { inputError: true } : { args: call.args }) };
     for (;;) {
-        if (signal?.aborted)
-            return { aborted: true };
-        const asked = await abortable(retried(() => scriptum.callRunTool(context, request)), signal);
+        const asked = await whileActive(() => scriptum.callRunTool(context, request), signal);
         if (asked === "aborted")
             return { aborted: true };
         if (!asked.ok)
@@ -214,6 +216,7 @@ export async function buildStepTools(input, onStop) {
             outcome = await mediate(host, call);
         }
         catch (crash) {
+            unanswered.add(call.toolCallId);
             onStop({ crash });
             throw stopped();
         }

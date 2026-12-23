@@ -66,6 +66,8 @@ export interface ScriptumAgentRunResult {
     code?: string;
     /** Present only when the run is over. */
     endReason?: string;
+    /** With `code: "retry_later"`: nobody can claim the run before this instant, asked by the provider. */
+    retryAt?: Date;
     /** Steps that this execution settled. */
     steps: number;
     /** Usage of those steps, with the cost computed by Scriptum. */

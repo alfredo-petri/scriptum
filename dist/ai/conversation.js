@@ -10,14 +10,14 @@ export const briefing = (claim, note) => text([
 export const reminder = (note) => text([note]);
 /** Saved conversation, or null when it is not one: the run then restarts from its task and progress. */
 export function restored(saved) {
-    const messages = saved?.messages;
+    const { messages, done } = (saved ?? {});
     if (saved?.version !== 1 || !Array.isArray(messages) || messages.length === 0)
         return null;
     const parsed = modelMessageSchema.array().safeParse(messages);
-    return parsed.success ? parsed.data : null;
+    return parsed.success ? { messages: parsed.data, done: done === true } : null;
 }
 /** Plain JSON, detached from the live conversation. */
-export const savable = (messages) => ({ version: 1, messages: JSON.parse(JSON.stringify(messages)) });
+export const savable = ({ messages, done }) => ({ version: 1, messages: JSON.parse(JSON.stringify(messages)), ...(done ? { done } : {}) });
 const parts = (messages, role, type) => messages.flatMap(message => message.role === role && Array.isArray(message.content) ? message.content : [])
     .filter((part) => part.type === type);
 /** Calls of the model in the conversation, and which of them already have a result; a call alone never counts as answered. */
