@@ -1,9 +1,9 @@
-import { afterAll, beforeAll, expect, it, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
 import { APICallError } from "ai"
 import {
-  budget, createAgentsWorld, events, expectEnded, fixture, holdBefore, inStore, refusal, runRow, terminalEvents, untilBlocked, type AgentsWorld, type Fixture, type Service,
+  budget, createAgentsWorld, events, expectEnded, fixture, holdBefore, inStore, refusal, runRow, terminalEvents, unitModel, untilBlocked, type AgentsWorld, type Fixture, type Service,
 } from "./support/agents.ts"
-import { ask, cancellations, execute, externalTool, hanging, ok, received, say, scripted, type CallOptions } from "./support/executor.ts"
+import { ask, cancellations, controlledTimers, execute, externalTool, hanging, ok, received, say, scripted, type CallOptions } from "./support/executor.ts"
 import { unwrap } from "./support/world.ts"
 
 // One test per relevant cell of the state table of the executor loop (spec 004, "Estados do laço do executor").
@@ -33,23 +33,27 @@ const refusals = {
 }
 const ambiguous = { "a server error (500)": failure({ statusCode: 500 }), "a dropped connection": failure({ cause: coded("UND_ERR_SOCKET") }) }
 
-/** Turn that always fails, with the instants of its calls. */
-function failing(error: unknown, onCall: () => void = () => {}) {
-  const at: number[] = []
-  return { at, turn: () => { at.push(performance.now()); onCall(); throw error } }
+/** Turn that always fails, counting its calls. */
+function failing(error: unknown) {
+  const calls: true[] = []
+  return { calls, turn: () => { calls.push(true); throw error } }
 }
-const gaps = (at: number[]) => at.slice(1).map((time, index) => time - at[index]!)
+
+/** No test waits for real time, and none may leave a timer of the executor behind. */
+let time: ReturnType<typeof controlledTimers>
+let onWait: ((ms: number) => unknown) | undefined
+beforeEach(() => { onWait = undefined; time = controlledTimers(ms => onWait ? onWait(ms) : time.advance(ms)) })
+afterEach(() => { expect(time.restore()).toEqual([]) })
 const retryAfter = (seconds: number, statusCode = 429) => failure({ statusCode, responseHeaders: { "retry-after": String(seconds) } })
 
 it.each(Object.entries(ambiguous))("state: %s that never goes away is called three times with growing waits, charged once per call and ended once", async (_, error) => {
   const f = await fixture(w)
   const runId = await f.start()
-  const { at, turn } = failing(error)
+  const { calls, turn } = failing(error)
   const result = await execute(w, f, runId, { model: scripted(...Array(20).fill(turn)) })
   expect(result).toMatchObject({ outcome: "failed", code: "model_error", endReason: "worker_failed", steps: 3 })
-  expect(at).toHaveLength(3)
-  expect(gaps(at)[0]).toBeGreaterThanOrEqual(995)
-  expect(gaps(at)[1]).toBeGreaterThanOrEqual(1_995)
+  expect(calls).toHaveLength(3)
+  expect(time.waits).toEqual([1_000, 2_000])
   const charged = await steps(f, runId)
   expect(charged.map(step => [step.finishReason, step.inputTokens, step.costMicros === step.reservedMicros])).toEqual([["other", null, true], ["other", null, true], ["error", null, true]])
   expect(await budget(w, f.org.id)).toEqual({ settled: charged.reduce((sum, step) => sum + step.reservedMicros, 0), reserved: 0 })
@@ -59,11 +63,10 @@ it.each(Object.entries(ambiguous))("state: %s that never goes away is called thr
 it.each(Object.entries(refusals))("state: %s that never goes away is called three times with growing waits and charges nothing", async (_, error) => {
   const f = await fixture(w)
   const runId = await f.start()
-  const { at, turn } = failing(error)
+  const { calls, turn } = failing(error)
   expect(await execute(w, f, runId, { model: scripted(...Array(20).fill(turn)) })).toEqual({ outcome: "failed", code: "model_error", endReason: "worker_failed", steps: 1, usage: nothing })
-  expect(at).toHaveLength(3)
-  expect(gaps(at)[0]).toBeGreaterThanOrEqual(995)
-  expect(gaps(at)[1]).toBeGreaterThanOrEqual(1_995)
+  expect(calls).toHaveLength(3)
+  expect(time.waits).toEqual([1_000, 2_000])
   expect(await steps(f, runId)).toMatchObject([{ inputTokens: 0, outputTokens: 0, costMicros: 0, finishReason: "error" }])
   expect(await budget(w, f.org.id)).toEqual(free)
   await expectEnded(w, f.org.id, runId, "failed", "worker_failed")
@@ -91,12 +94,10 @@ it("state: a valid answer starts the count of failures again", async () => {
 
 it("state: a wait asked by the provider is a minimum, and never shortens the growing wait", async () => {
   const f = await fixture(w)
-  const at: number[] = []
-  const fail = (headers: Record<string, string>) => () => { at.push(performance.now()); throw failure({ statusCode: 429, responseHeaders: headers }) }
-  const model = scripted(fail({ "retry-after": "0" }), fail({ "retry-after-ms": "2500" }), () => { at.push(performance.now()); return say() })
+  const fail = (headers: Record<string, string>) => failing(failure({ statusCode: 429, responseHeaders: headers })).turn
+  const model = scripted(fail({ "retry-after": "0" }), fail({ "retry-after-ms": "2500" }), say())
   expect(await execute(w, f, await f.start(), { model })).toMatchObject({ outcome: "succeeded", steps: 1 })
-  expect(gaps(at)[0]).toBeGreaterThanOrEqual(995)
-  expect(gaps(at)[1]).toBeGreaterThanOrEqual(2_495)
+  expect(time.waits).toEqual([1_000, 2_500])
 })
 
 it.each([["429", 429, false], ["500", 500, true]] as const)("state: %s with a retry-after of 120 s stops the attempt; nobody resumes before it, and no attempt or active time is lost", async (_, status, charges) => {
@@ -169,13 +170,14 @@ it.each([["an uncharged refusal", 429, false], ["an ambiguous failure", 500, tru
   const f = await fixture(w)
   const runId = await f.start()
   const shutdown = new AbortController()
-  let stopped = 0
-  const { at, turn } = failing(retryAfter(30, status), () => { setTimeout(() => { stopped = performance.now(); shutdown.abort() }, 300) })
+  const { calls, turn } = failing(retryAfter(30, status))
+  // The clock never moves: only the signal can end this wait.
+  onWait = () => shutdown.abort()
   const result = await execute(w, f, runId, { model: scripted(turn), signal: shutdown.signal })
-  expect(performance.now() - stopped).toBeLessThan(1_000)
+  expect(time.waits).toEqual([30_000])
   expect(result).toMatchObject({ outcome: "cancelled", steps: 1 })
   expect(result.endReason).toBeUndefined()
-  expect(at).toHaveLength(1)
+  expect(calls).toHaveLength(1)
   const [step] = await steps(f, runId)
   expect(await budget(w, f.org.id)).toEqual({ settled: charges ? step!.reservedMicros : 0, reserved: 0 })
   expect(await runRow(w, f.org.id, runId)).toMatchObject({ state: "running", endReason: null })
@@ -185,7 +187,8 @@ it("state: a cancellation during the wait ends as cancelled and releases an unch
   const f = await fixture(w)
   const runId = await f.start()
   const host = cancellations()
-  const { turn } = failing(retryAfter(30), () => { setTimeout(async () => { unwrap(await two.cancelRun(f.editor, { runId })); host.deliver(runId) }, 100) })
+  const { turn } = failing(retryAfter(30))
+  onWait = async () => { unwrap(await two.cancelRun(f.editor, { runId })); host.deliver(runId) }
   expect(await execute(w, f, runId, { model: scripted(turn), cancellation: host.port })).toEqual({ outcome: "cancelled", endReason: "cancelled", steps: 1, usage: nothing })
   expect(await budget(w, f.org.id)).toEqual(free)
   await expectEnded(w, f.org.id, runId, "cancelled", "cancelled")
@@ -194,9 +197,10 @@ it("state: a cancellation during the wait ends as cancelled and releases an unch
 it.each([["an uncharged refusal", 429, false], ["an ambiguous failure", 500, true]] as const)("state: the deadline during the wait after %s ends the run as deadline, once", async (_, status, charges) => {
   const f = await fixture(w, { limits: { timeoutMs: 1_000 } })
   const runId = await f.start()
-  const { at, turn } = failing(retryAfter(30, status), () => { setTimeout(() => w.clock.advance(1_000), 300) })
+  const { calls, turn } = failing(retryAfter(30, status))
+  onWait = () => { w.clock.advance(1_000); time.advance(1_000) }
   expect(await execute(w, f, runId, { model: scripted(turn) })).toMatchObject({ outcome: "failed", endReason: "deadline", steps: 1 })
-  expect(at).toHaveLength(1)
+  expect(calls).toHaveLength(1)
   const [step] = await steps(f, runId)
   expect(await budget(w, f.org.id)).toEqual({ settled: charges ? step!.reservedMicros : 0, reserved: 0 })
   await expectEnded(w, f.org.id, runId, "failed", "deadline")
@@ -205,9 +209,10 @@ it.each([["an uncharged refusal", 429, false], ["an ambiguous failure", 500, tru
 it("state: a lease lost during the wait stops this worker without a call or a write", async () => {
   const f = await fixture(w)
   const runId = await f.start()
-  const { at, turn } = failing(retryAfter(30, 500), () => { setTimeout(async () => { w.clock.advance(61_000); await f.claim(runId, { instance: 1 }) }, 300) })
+  const { calls, turn } = failing(retryAfter(30, 500))
+  onWait = async () => { w.clock.advance(61_000); await f.claim(runId, { instance: 1 }); time.advance(29_000) }
   expect(await execute(w, f, runId, { model: scripted(turn) })).toMatchObject({ outcome: "failed", code: "lease", steps: 1 })
-  expect(at).toHaveLength(1)
+  expect(calls).toHaveLength(1)
   expect(await runRow(w, f.org.id, runId)).toMatchObject({ state: "running", currentAttempt: 2 })
   expect(await steps(f, runId)).toHaveLength(1)
 })
@@ -237,7 +242,7 @@ it.each(["the signal", "a cancellation", "the deadline"] as const)("state: %s wh
   // The cancellation waits for the row that the reservation holds, so it is delivered first and confirmed after it.
   const cancelling = cause === "a cancellation" ? two.cancelRun(f.editor, { runId }) : null
   if (cancelling) { await untilBlocked(w); host.deliver(runId) }
-  if (cause === "the deadline") { w.clock.advance(1_000); await new Promise(done => setTimeout(done, 1_100)) }
+  if (cause === "the deadline") { w.clock.advance(1_000); time.advance(1_000) }
   paused.release()
   const result = await running
   if (cancelling) unwrap(await cancelling)
@@ -261,6 +266,7 @@ it("state: a reservation that takes longer than the grace of a stopping worker i
   const running = execute(w, f, runId, { model: scripted(), signal: shutdown.signal })
   await paused.arrived
   shutdown.abort()
+  time.advance(5_000)
   expect(await running).toEqual({ outcome: "cancelled", steps: 0 })
   paused.release()
   await vi.waitFor(async () => expect(await steps(f, runId)).toMatchObject([{ costMicros: 0, finishReason: "other" }]))
@@ -318,8 +324,9 @@ it("state: the deadline while an approved call is resumed ends the run as deadli
   const [approval] = unwrap(await one.getRun(f.editor, { runId })).approvals
   unwrap(await one.decideApproval(f.editor, { approvalId: approval!.approvalId, decision: "approved" }))
   const tool = externalTool(({ signal }) => new Promise((_, reject) => {
-    w.clock.advance(1_000)
     signal!.addEventListener("abort", () => reject(new Error("stopped")), { once: true })
+    w.clock.advance(1_000)
+    time.advance(1_000)
   }))
   const model = scripted()
   expect(await execute(w, f, runId, { model, executeExternalTool: tool.handler })).toEqual({ outcome: "failed", endReason: "deadline", steps: 0 })
@@ -339,7 +346,7 @@ it("state: a defect after the answer is thrown only after the real usage was set
 it("state: a defect while the model works is thrown, and the reservation waits for the reaper", async () => {
   const f = await fixture(w)
   const runId = await f.start()
-  const model = scripted(hanging(() => { w.before.set("renewRunAttempt", () => { throw new TypeError("defect") }) }))
+  const model = scripted(hanging(() => { w.before.set("renewRunAttempt", () => { throw new TypeError("defect") }); time.advance(2_000) }))
   try { await expect(execute(w, f, runId, { model })).rejects.toThrow("defect") } finally { w.before.delete("renewRunAttempt") }
   expect(await steps(f, runId)).toMatchObject([{ settledAt: null }])
   w.clock.advance(61_000)
@@ -353,10 +360,10 @@ it.each(["claimRun", "reserveStep", "callRunTool", "renewLease"] as const)("stat
   const runId = await f.start()
   const shutdown = new AbortController()
   const spy = vi.spyOn(one, command).mockImplementation(async () => { shutdown.abort(); return { ok: false as const, error: { code: "unavailable" as const, message: "down", retryable: true } } })
-  const model = command === "renewLease" ? scripted(hanging(() => {})) : scripted(ask(read()))
+  const model = command === "renewLease" ? scripted(hanging(() => { time.advance(2_000) })) : scripted(ask(read()))
   try {
     expect(await execute(w, f, runId, { model, signal: shutdown.signal })).toMatchObject({ outcome: "cancelled" })
-    await new Promise(done => setTimeout(done, 700))
+    time.advance(60_000)
     expect(spy).toHaveBeenCalledTimes(1)
   } finally { spy.mockRestore() }
 })
@@ -443,4 +450,66 @@ it.each([["refusal", 429, false], ["ambiguous failure", 500, true]] as const)("s
   const [step] = await steps(f, runId)
   expect(await budget(w, f.org.id)).toEqual({ settled: charges ? step!.reservedMicros : 0, reserved: 0 })
   await expectEnded(w, f.org.id, runId, "failed", "step_limit")
+})
+
+it("item 7: a pause leaves neither its timer nor its listener behind, whether it ends by itself or is aborted", async () => {
+  const f = await fixture(w)
+  const quiet = refusals["an overload (529)"]
+  expect(await execute(w, f, await f.start(), { model: scripted(failing(quiet).turn, failing(quiet).turn, say()) })).toMatchObject({ outcome: "succeeded" })
+  expect(time.restore()).toEqual([])
+  time = controlledTimers(() => shutdown.abort())
+  const shutdown = new AbortController()
+  expect(await execute(w, f, await f.start(), { model: scripted(failing(quiet).turn), signal: shutdown.signal })).toMatchObject({ outcome: "cancelled" })
+  // `afterEach` checks the second part.
+  expect(time.waits).toEqual([1_000])
+})
+
+it.each([["cancelRun", "the wait"], ["cancelRun", "the other"], ["archiveAgent", "the wait"], ["archiveAgent", "the other"]] as const)(
+  "item 7: %s against the start of a long wait ends the run once when %s commits first", async (command, first) => {
+    const f = await fixture(w)
+    const runId = await f.start()
+    const other = () => command === "cancelRun" ? two.cancelRun(f.editor, { runId })
+      : two.archiveAgent(f.editor, { agentId: f.agentId, expectedCurrentVersionId: f.agentVersionId })
+    // Both stop with the row locked: the wait after it read the run, the other command before it writes.
+    const until = w.clock.current + 120_000
+    const paused = first === "the wait" ? holdBefore(w, "renewRunAttempt", 0, (args: unknown[]) => (args[3] as Date).getTime() === until)
+      : holdBefore(w, command === "cancelRun" ? "updateRun" : "archiveAgent", 1)
+    let crossing: ReturnType<typeof other> | undefined
+    const settle = one.settleStep
+    const spy = vi.spyOn(one, "settleStep").mockImplementation(async (ctx, input) => {
+      const result = await settle(ctx, input)
+      if (first === "the other") { crossing = other(); await paused.arrived }
+      return result
+    })
+    try {
+      const running = execute(w, f, runId, { model: scripted(failing(retryAfter(120)).turn) })
+      await paused.arrived
+      if (first === "the wait") crossing = other()
+      await untilBlocked(w)
+      paused.release()
+      unwrap(await crossing! as Awaited<ReturnType<Service["cancelRun"]>>)
+      const result = await running
+      if (first === "the wait") expect(result).toMatchObject({ code: "retry_later" })
+      else expect(result).toMatchObject({ endReason: command === "cancelRun" ? "cancelled" : "agent_archived" })
+    } finally { spy.mockRestore() }
+    if (command === "archiveAgent" && first === "the wait") unwrap(await one.reapRuns({}))
+    await expectEnded(w, f.org.id, runId, command === "cancelRun" ? "cancelled" : "failed", command === "cancelRun" ? "cancelled" : "agent_archived")
+    expect(await budget(w, f.org.id)).toEqual(free)
+  },
+)
+
+it("item 7: a reservation that only fits after a refused one is given back waits for it and gets the whole grant", async () => {
+  // Room for one full reservation, not for two.
+  const f = await fixture(w, { budget: 30_000 })
+  const [refused, next] = [await f.start(), await f.start()]
+  const returning = holdBefore(w, "settleRunStep", 0)
+  const first = execute(w, f, refused, { model: scripted(failing(retryAfter(120)).turn) })
+  await returning.arrived // it holds the budget rows, with its reservation still on them
+  const second = execute(w, f, next, { instance: 1, model: scripted(say()) })
+  await untilBlocked(w)
+  returning.release()
+  expect(await first).toMatchObject({ code: "retry_later", usage: { costMicros: 0 } })
+  expect(await second).toMatchObject({ outcome: "succeeded", steps: 1 })
+  expect((await steps(f, next))[0]!.grantedMaxOutputTokens).toBe(unitModel.maxOutputTokens)
+  expect(await budget(w, f.org.id)).toEqual({ settled: 200, reserved: 0 })
 })

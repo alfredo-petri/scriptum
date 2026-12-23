@@ -207,13 +207,13 @@ export async function footprint(w: AgentsWorld, org: string) {
   return row
 }
 
-/** Stops an instance inside a store primitive until released; `about` picks the call when a host batch covers many rows. */
+/** Stops an instance inside a store primitive until released; `about` picks the call by one of its arguments, or by a test on them. */
 export function holdBefore(w: AgentsWorld, method: string, instance: number, about?: unknown) {
   const arrived = Promise.withResolvers<void>()
   const gate = Promise.withResolvers<void>()
   let used = false
   w.before.set(method, async (current, args) => {
-    if (current !== instance || used || (about !== undefined && !args.includes(about))) return
+    if (current !== instance || used || (typeof about === "function" ? !about(args) : about !== undefined && !args.includes(about))) return
     used = true
     arrived.resolve()
     await gate.promise
