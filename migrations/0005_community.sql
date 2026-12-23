@@ -50,13 +50,25 @@ CREATE TABLE scriptum_revision_credits (
   contributor_id uuid NOT NULL,
   role text NOT NULL,
   ordinal smallint NOT NULL,
+  -- Copied from the revision, where they never change, so the public reads of a contributor cost only its own credits.
+  post_id uuid NOT NULL,
+  language text NOT NULL,
   PRIMARY KEY (organization_id, revision_id, contributor_id, role),
   CONSTRAINT scriptum_revision_credits_ordinal_check CHECK (ordinal >= 0),
   CONSTRAINT scriptum_revision_credits_revision_fkey FOREIGN KEY (organization_id, revision_id) REFERENCES scriptum_revisions (organization_id, id),
   CONSTRAINT scriptum_revision_credits_contributor_fkey FOREIGN KEY (organization_id, contributor_id) REFERENCES scriptum_contributors (organization_id, id)
 );
-CREATE INDEX scriptum_revision_credits_by_contributor ON scriptum_revision_credits (organization_id, contributor_id, revision_id);
+CREATE INDEX scriptum_revision_credits_by_contributor ON scriptum_revision_credits (organization_id, contributor_id, language, post_id, revision_id);
 CREATE INDEX scriptum_revision_credits_order ON scriptum_revision_credits (organization_id, revision_id, ordinal);
+CREATE FUNCTION scriptum_check_revision_credit() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM scriptum_revisions r WHERE r.organization_id = NEW.organization_id AND r.id = NEW.revision_id AND r.post_id = NEW.post_id AND r.language = NEW.language) THEN
+    RAISE EXCEPTION 'scriptum credit must name the post and the language of its revision';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER scriptum_revision_credits_source BEFORE INSERT ON scriptum_revision_credits
+  FOR EACH ROW EXECUTE FUNCTION scriptum_check_revision_credit();
 CREATE TRIGGER scriptum_revision_credits_immutable BEFORE UPDATE OR DELETE ON scriptum_revision_credits
   FOR EACH ROW EXECUTE FUNCTION scriptum_freeze_immutable_row();
 

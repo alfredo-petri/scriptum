@@ -23,8 +23,8 @@ async function posts(c: Community, contributorId: string, amount: number, group:
       SELECT '${c.org.id}', gen_random_uuid(), id, 'en', 'published', 'a', 'T', 't', '', '{}', '{}' FROM scriptum_posts WHERE organization_id = '${c.org.id}' AND id::text LIKE '${group}0000000-%';
     INSERT INTO scriptum_publications (organization_id, post_id, language, revision_id, slug)
       SELECT organization_id, post_id, language, id, id::text FROM scriptum_revisions WHERE organization_id = '${c.org.id}' AND post_id::text LIKE '${group}0000000-%';
-    INSERT INTO scriptum_revision_credits (organization_id, revision_id, contributor_id, role, ordinal)
-      SELECT organization_id, id, '${contributorId}', 'author', 0 FROM scriptum_revisions WHERE organization_id = '${c.org.id}' AND post_id::text LIKE '${group}0000000-%';
+    INSERT INTO scriptum_revision_credits (organization_id, revision_id, post_id, language, contributor_id, role, ordinal)
+      SELECT organization_id, id, post_id, language, '${contributorId}', 'author', 0 FROM scriptum_revisions WHERE organization_id = '${c.org.id}' AND post_id::text LIKE '${group}0000000-%';
     ANALYZE scriptum_posts, scriptum_revisions, scriptum_publications, scriptum_revision_credits`)
   return id
 }

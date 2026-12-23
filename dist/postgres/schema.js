@@ -631,11 +631,13 @@ export const revisionCredits = pgTable("scriptum_revision_credits", {
     contributorId: uuid("contributor_id").notNull(),
     role: text("role").notNull(),
     ordinal: smallint("ordinal").notNull(),
+    postId: uuid("post_id").notNull(),
+    language: text("language").notNull(),
 }, table => [primaryKey({ columns: [table.organizationId, table.revisionId, table.contributorId, table.role] }),
     check("scriptum_revision_credits_ordinal_check", sql `ordinal >= 0`),
     foreignKey({ name: "scriptum_revision_credits_revision_fkey", columns: [table.organizationId, table.revisionId], foreignColumns: [revisions.organizationId, revisions.id] }),
     foreignKey({ name: "scriptum_revision_credits_contributor_fkey", columns: [table.organizationId, table.contributorId], foreignColumns: [contributors.organizationId, contributors.id] }),
-    index("scriptum_revision_credits_by_contributor").on(table.organizationId, table.contributorId, table.revisionId),
+    index("scriptum_revision_credits_by_contributor").on(table.organizationId, table.contributorId, table.language, table.postId, table.revisionId),
     index("scriptum_revision_credits_order").on(table.organizationId, table.revisionId, table.ordinal)]);
 export const commentThreads = pgTable("scriptum_comment_threads", {
     organizationId: organizationId(),

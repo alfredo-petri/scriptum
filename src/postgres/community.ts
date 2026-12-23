@@ -42,18 +42,18 @@ export function communityPrimitives(tx: Transaction): Community {
     return row ? toContributor(row) : null
   }
   /**
-   * Posts whose current publication in a language credits the contributor of the outer row. The route is fixed: from the
-   * credits of that contributor to each publication by its key. OFFSET 0 keeps the planner from starting at publications.
+   * Current publications that credit a contributor: from its own credits, which name the post, to each publication by its key.
+   * OFFSET 0 keeps the planner on that route, so the cost follows the credits and not what the language has. Order by
+   * `credited`, which comes sorted from the index, and a LIMIT stops early.
    */
-  const candidatePosts = (organizationId: string, language: string, condition: SQL) => sql`
-    SELECT DISTINCT credited.post_id FROM (
-      SELECT r.post_id, r.id FROM scriptum_revision_credits rc
-      JOIN scriptum_revisions r ON r.organization_id = rc.organization_id AND r.id = rc.revision_id
-      WHERE rc.organization_id = ${organizationId} AND rc.contributor_id = c.id AND r.language = ${language} AND ${condition} OFFSET 0
-    ) credited
-    WHERE EXISTS (SELECT 1 FROM scriptum_publications p WHERE p.organization_id = ${organizationId} AND p.post_id = credited.post_id
-      AND p.language = ${language} AND p.revision_id = credited.id OFFSET 0)
-    ORDER BY credited.post_id LIMIT ${CANDIDATE_POSTS + 1}`
+  const publishedBy = (organizationId: string, contributor: SQL, condition: SQL, columns: SQL) => sql`
+    SELECT ${columns} FROM (
+      SELECT rc.post_id, rc.language, array_agg(rc.revision_id) AS revision_ids FROM scriptum_revision_credits rc
+      WHERE rc.organization_id = ${organizationId} AND rc.contributor_id = ${contributor} AND ${condition} GROUP BY rc.language, rc.post_id ORDER BY rc.language, rc.post_id OFFSET 0
+    ) credited CROSS JOIN LATERAL (
+      SELECT * FROM scriptum_publications p WHERE p.organization_id = ${organizationId} AND p.post_id = credited.post_id
+        AND p.language = credited.language AND p.revision_id = ANY(credited.revision_ids) OFFSET 0
+    ) p`
 
   return {
     async insertContributor(organizationId, { contributorId, ...contributor }) {
@@ -104,7 +104,8 @@ export function communityPrimitives(tx: Transaction): Community {
           ${isPublic ? sql`k.post_ids` : sql`NULL::text[]`} AS post_ids
         FROM scriptum_contributors c
         ${isPublic ? sql`CROSS JOIN LATERAL (SELECT array_agg(post_id::text ORDER BY post_id) AS post_ids FROM (
-          ${candidatePosts(organizationId, language, resumed ? sql`(c.id <> ${after!.contributorId}::uuid OR r.post_id > ${after!.postId}::uuid)` : sql`true`)}) posts) k` : sql``}
+          ${publishedBy(organizationId, sql`c.id`, sql`rc.language = ${language} AND ${resumed ? sql`(c.id <> ${after!.contributorId}::uuid OR rc.post_id > ${after!.postId}::uuid)` : sql`true`}`, sql`credited.post_id`)}
+          ORDER BY credited.post_id LIMIT ${CANDIDATE_POSTS + 1}) posts) k` : sql``}
         LEFT JOIN scriptum_contributor_bios b ON b.organization_id = c.organization_id AND b.contributor_id = c.id AND b.language = ${language}
         WHERE c.organization_id = ${organizationId} AND c.state <> 'erased'
           ${position ? (resumed ? sql`AND (c.created_at, c.id) >= ${position}` : sql`AND (c.created_at, c.id) > ${position}`) : sql``}
@@ -118,37 +119,36 @@ export function communityPrimitives(tx: Transaction): Community {
     },
     async listContributorPublishedPostIds(organizationId, contributorId, language, limit) {
       const { rows } = await tx.execute<{ post_id: string; language: string }>(sql`
-        SELECT credited.post_id, credited.language FROM (
-          SELECT DISTINCT r.post_id, r.language, r.id FROM scriptum_revision_credits rc
-          JOIN scriptum_revisions r ON r.organization_id = rc.organization_id AND r.id = rc.revision_id
-          WHERE rc.organization_id = ${organizationId} AND rc.contributor_id = ${contributorId}
-            ${language === null ? sql`` : sql`AND r.language = ${language}`} OFFSET 0
-        ) credited
-        WHERE EXISTS (SELECT 1 FROM scriptum_publications p WHERE p.organization_id = ${organizationId} AND p.post_id = credited.post_id
-          AND p.language = credited.language AND p.revision_id = credited.id OFFSET 0)
+        ${publishedBy(organizationId, sql`${contributorId}`, language === null ? sql`true` : sql`rc.language = ${language}`, sql`credited.post_id, credited.language`)}
         ORDER BY credited.post_id, credited.language ${limit === undefined ? sql`` : sql`LIMIT ${limit}`}`)
       return rows.map(row => ({ postId: row.post_id, language: row.language }))
     },
 
     async insertRevisionCredits(organizationId, revisionId, credits) {
-      if (credits.length > 0) await tx.insert(revisionCredits).values(credits.map(credit => ({ organizationId, revisionId, ...credit })))
+      if (credits.length === 0) return
+      const { rows } = await tx.execute(sql`
+        INSERT INTO scriptum_revision_credits (organization_id, revision_id, post_id, language, contributor_id, role, ordinal)
+        SELECT r.organization_id, r.id, r.post_id, r.language, (item ->> 'contributorId')::uuid, item ->> 'role', (item ->> 'ordinal')::smallint
+        FROM scriptum_revisions r, jsonb_array_elements(${JSON.stringify(credits)}::jsonb) item
+        WHERE r.organization_id = ${organizationId} AND r.id = ${revisionId} RETURNING role`)
+      if (rows.length !== credits.length) throw new Error("The revision of these credits does not exist")
     },
     getRevisionCredits: (organizationId, revisionId) => tx.select({
       revisionId: revisionCredits.revisionId, contributorId: revisionCredits.contributorId, role: revisionCredits.role, ordinal: revisionCredits.ordinal,
     }).from(revisionCredits).where(and(eq(revisionCredits.organizationId, organizationId), eq(revisionCredits.revisionId, revisionId))).orderBy(asc(revisionCredits.ordinal)),
     async listPublicationsByContributor(organizationId, { language, contributorId, category, tag, after, limit }) {
-      const withTerm = (kind: "category" | "tag", termId: string | undefined) => termId === undefined ? undefined : sql`EXISTS (SELECT 1 FROM scriptum_revision_terms rt
-        WHERE rt.organization_id = ${publications.organizationId} AND rt.revision_id = ${publications.revisionId} AND rt.kind = ${kind} AND rt.term_id = ${termId})`
-      const rows = await tx.select({ row: publications, listingKey: exact(publications.firstPublishedAt) }).from(publications).where(and(
-        eq(publications.organizationId, organizationId), eq(publications.language, language),
-        sql`EXISTS (SELECT 1 FROM scriptum_revision_credits rc WHERE rc.organization_id = ${publications.organizationId}
-          AND rc.revision_id = ${publications.revisionId} AND rc.contributor_id = ${contributorId})`,
-        sql`EXISTS (SELECT 1 FROM scriptum_contributors c WHERE c.organization_id = ${organizationId} AND c.id = ${contributorId} AND c.state <> 'erased')`,
-        withTerm("category", category), withTerm("tag", tag),
-        after ? sql`(${publications.firstPublishedAt}, ${publications.postId}) < (${after.listingKey}::timestamptz, ${after.postId}::uuid)` : undefined,
-      )).orderBy(sql`${publications.firstPublishedAt} DESC`, sql`${publications.postId} DESC`).limit(limit)
-      return rows.map(({ row, listingKey }) => ({
-        postId: row.postId, language: row.language, revisionId: row.revisionId, slug: row.slug, publishedAt: row.publishedAt, firstPublishedAt: row.firstPublishedAt, listingKey,
+      const withTerm = (kind: "category" | "tag", termId: string | undefined) => termId === undefined ? sql`` : sql`AND EXISTS (SELECT 1 FROM scriptum_revision_terms rt
+        WHERE rt.organization_id = ${organizationId} AND rt.revision_id = p.revision_id AND rt.kind = ${kind} AND rt.term_id = ${termId})`
+      const { rows } = await tx.execute<{ post_id: string; language: string; revision_id: string; slug: string; published_key: string; listing_key: string }>(sql`
+        ${publishedBy(organizationId, sql`${contributorId}`, sql`rc.language = ${language}`,
+          sql`p.post_id, p.language, p.revision_id, p.slug, ${exact(sql`p.published_at`)} AS published_key, ${exact(sql`p.first_published_at`)} AS listing_key`)}
+        WHERE EXISTS (SELECT 1 FROM scriptum_contributors c WHERE c.organization_id = ${organizationId} AND c.id = ${contributorId} AND c.state <> 'erased')
+          ${withTerm("category", category)} ${withTerm("tag", tag)}
+          ${after ? sql`AND (p.first_published_at, p.post_id) < (${after.listingKey}::timestamptz, ${after.postId}::uuid)` : sql``}
+        ORDER BY p.first_published_at DESC, p.post_id DESC LIMIT ${limit}`)
+      return rows.map(row => ({
+        postId: row.post_id, language: row.language, revisionId: row.revision_id, slug: row.slug,
+        publishedAt: new Date(row.published_key), firstPublishedAt: new Date(row.listing_key), listingKey: row.listing_key,
       }))
     },
 

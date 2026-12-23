@@ -43,8 +43,12 @@ beforeAll(async () => {
       SELECT 'o', ('c0000000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid, 'n', 'c' || i, 'active', now() + i * interval '1 microsecond' FROM generate_series(1, ${SCALE.contributors}) i;
     INSERT INTO scriptum_contributor_bios SELECT 'o', id, 'en', 'Bio' FROM scriptum_contributors;
     -- Contributor 1 is in 2,000 publications and their drafts; the others share the rest.
-    INSERT INTO scriptum_revision_credits SELECT 'o', id, '${uuid("c", 1)}', 'author', 0 FROM scriptum_revisions WHERE post_id <= '${uuid("a", 2_000)}';
-    INSERT INTO scriptum_revision_credits SELECT 'o', r.id, ('c0000000-0000-4000-8000-' || lpad((2 + right(r.post_id::text, 6)::int % (${SCALE.contributors} - 1))::text, 12, '0'))::uuid, 'editor', 1 FROM scriptum_revisions r;
+    INSERT INTO scriptum_revision_credits (organization_id, revision_id, post_id, language, contributor_id, role, ordinal) SELECT 'o', id, post_id, language, '${uuid("c", 1)}', 'author', 0 FROM scriptum_revisions WHERE post_id <= '${uuid("a", 2_000)}';
+    INSERT INTO scriptum_revision_credits (organization_id, revision_id, post_id, language, contributor_id, role, ordinal) SELECT 'o', r.id, r.post_id, r.language, ('c0000000-0000-4000-8000-' || lpad((2 + right(r.post_id::text, 6)::int % (${SCALE.contributors} - 1))::text, 12, '0'))::uuid, 'editor', 1 FROM scriptum_revisions r;
+    -- One more contributor, in three publications spread over the ${SCALE.posts} of the language.
+    INSERT INTO scriptum_contributors (organization_id, id, name, slug, state, created_at) VALUES ('o', '${uuid("c", 9_999)}', 'n', 'rare', 'active', now() + interval '1 day');
+    INSERT INTO scriptum_revision_credits (organization_id, revision_id, post_id, language, contributor_id, role, ordinal)
+      SELECT 'o', id, post_id, language, '${uuid("c", 9_999)}', 'author', 2 FROM scriptum_revisions WHERE state = 'published' AND post_id IN ('${uuid("a", 3_000)}', '${uuid("a", 7_000)}', '${uuid("a", 11_000)}');
     -- One crowded post; one comment in ten was removed, and only some of the removed ones keep a reply.
     INSERT INTO scriptum_comments (organization_id, id, post_id, language, author_id, request_id, request_hash, display_name, body, state, on_revision_id, created_at, first_approved_at, removal, removed_at)
       SELECT 'o', ('d0000000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid, '${uuid("a", 1)}', 'en', 'u' || i % 500, i::text, CASE WHEN i % 10 > 0 THEN 'h' END, CASE WHEN i % 10 > 0 THEN 'n' END,
@@ -105,13 +109,33 @@ it("M12: the public listing of contributors reaches publications only by their k
     expect(page.sequential).toEqual([])
     const publications = page.nodes.filter(node => node["Relation Name"] === "scriptum_publications")
     expect(publications.map(node => node["Index Name"])).toEqual(["scriptum_publications_pkey"])
-    expect(page.indexes).toEqual(expect.arrayContaining(["scriptum_contributors_listing", "scriptum_revision_credits_by_contributor", "scriptum_revisions_pkey"]))
-    // One probe per credited revision of the contributors of the page, never one per publication of the language.
-    expect(publications[0]!["Actual Loops"]).toBeLessThanOrEqual(8_000 + 20 * 4 * 8)
+    expect(page.indexes).toEqual(expect.arrayContaining(["scriptum_contributors_listing", "scriptum_revision_credits_by_contributor"]))
+    // The credits already name the post: a contributor stops at its eleventh publication, however many it has.
+    expect(page.nodes.filter(node => node["Relation Name"] === "scriptum_revisions")).toEqual([])
+    expect(publications[0]!["Actual Loops"]).toBeLessThanOrEqual(20 * 11 * 4)
+    expect(page.buffers).toBeLessThan(1_000)
   }
   expect((heavy.rows[0] as { postIds: string[]; hasMorePosts: boolean })).toMatchObject({ hasMorePosts: true, postIds: { length: 10 } })
   expect((resumed.rows[0] as { postIds: string[] }).postIds[0]).toBe(uuid("a", 1_001))
-  expect(deep.buffers).toBeLessThan(heavy.buffers)
+  expect(heavy.buffers).toBeLessThan(deep.buffers * 1.5)
+})
+
+it("M12: the publications of a contributor cost what its credits cost, not what the language has", async () => {
+  const read = (contributorId: string, after: { listingKey: string; postId: string } | null = null) => (tx: CommunityStoreTransaction) => tx.listPublicationsByContributor("o", { language: "en", contributorId, after, limit: 21 })
+  const rare = await plan("published by a contributor in 3 of 12,000", read(uuid("c", 9_999)))
+  const usual = await plan("published by a contributor in 6 of 12,000", read(uuid("c", 9)))
+  const heavy = await plan("published by a contributor in 2,000 of 12,000", read(uuid("c", 1)))
+  expect(rare.rows).toHaveLength(3)
+  expect(heavy.rows).toHaveLength(21)
+  for (const page of [rare, usual, heavy]) {
+    expect(page.sequential).toEqual([])
+    expect(page.indexes).toEqual(expect.arrayContaining(["scriptum_revision_credits_by_contributor", "scriptum_publications_pkey"]))
+    expect(page.indexes).not.toContain("scriptum_publications_listing")
+  }
+  // One probe per credited post, whatever its drafts and whatever the language holds.
+  expect(rare.buffers).toBeLessThan(30)
+  expect(usual.buffers).toBeLessThan(60)
+  expect(heavy.buffers).toBeLessThan(2_000 * 5)
 })
 
 it("M12: the public comments of a crowded discussion read one index, markers included, and a deep page costs as the first", async () => {

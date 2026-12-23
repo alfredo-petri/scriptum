@@ -340,8 +340,19 @@ it("M12: contributor, bio and credits keep their rules in the database", async (
   await contributor({ slug: "ana", organization_id: "p" })
   await client.query("INSERT INTO scriptum_contributor_bios (organization_id, contributor_id, language, bio) VALUES ('o', $1, 'en', 'Hi')", [id])
   for (const bio of ["", "x".repeat(20_001)]) await expect(client.query("UPDATE scriptum_contributor_bios SET bio = $1", [bio])).rejects.toThrow(/violates/)
-  await client.query("INSERT INTO scriptum_revision_credits VALUES ('o', $1, $2, 'author', 0)", [ids.e1, id])
-  await expect(client.query("INSERT INTO scriptum_revision_credits VALUES ('o', $1, $2, 'author', 1)", [ids.e1, id])).rejects.toThrow(/duplicate/)
+  const credit = (values: Record<string, unknown> = {}) => {
+    const row = { organization_id: "o", revision_id: ids.e1, contributor_id: id, role: "author", ordinal: 0, post_id: ids.postId, language: "en", ...values }
+    const names = Object.keys(row)
+    return client.query(`INSERT INTO scriptum_revision_credits (${names.join(", ")}) VALUES (${names.map((_, index) => `$${index + 1}`).join(", ")})`, Object.values(row))
+  }
+  await credit()
+  await expect(credit({ ordinal: 1 })).rejects.toThrow(/duplicate/)
+  // The copy of the post and the language is the one of the revision, whoever writes it.
+  const second = await v060.seed(client, "o")
+  for (const values of [{ post_id: second.postId }, { language: "pt-BR" }, { post_id: randomUUID() }, { revision_id: second.e1 }, { revision_id: randomUUID() }]) {
+    await expect(credit({ role: "editor", ...values }), JSON.stringify(values)).rejects.toThrow(/post and the language of its revision/)
+  }
+  for (const values of [{ post_id: null }, { language: null }]) await expect(credit({ role: "editor", ...values })).rejects.toThrow(/post and the language of its revision|null value/)
   await expect(client.query("UPDATE scriptum_revision_credits SET role = 'editor'")).rejects.toThrow(/immutable/)
   await expect(client.query("DELETE FROM scriptum_revision_credits")).rejects.toThrow(/immutable/)
   await client.query("DELETE FROM scriptum_contributor_bios")
