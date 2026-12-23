@@ -148,6 +148,24 @@ it("G10: finishReason error ends the run in the settlement, once, and finishRun 
   expect(await steps(f, runId)).toMatchObject([{ costMicros: 80, finishReason: "error" }])
 })
 
+it("G10: losing the lease at settlement stops the loop before the next model call", async () => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const model = scripted(ask(read()), say())
+  const settle = one.settleStep
+  const expired = vi.spyOn(one, "settleStep").mockImplementationOnce((ctx, input) => {
+    w.clock.advance(61_000)
+    return settle(ctx, input)
+  })
+  try {
+    expect(await execute(w, f, runId, { model })).toEqual({ outcome: "failed", code: "lease", steps: 0 })
+    expect(model.doGenerateCalls).toHaveLength(1)
+    expect(await steps(f, runId)).toMatchObject([{ settledAt: null }])
+  } finally {
+    expired.mockRestore()
+  }
+})
+
 const overloaded = (retryable = true, headers: Record<string, string> = { "retry-after-ms": "1" }) => new APICallError({
   message: "PROVIDER-SECRET", url: "https://provider.test/v1?key=PROVIDER-SECRET", requestBodyValues: {}, statusCode: retryable ? 529 : 401, responseHeaders: headers, isRetryable: retryable,
 })
@@ -156,11 +174,38 @@ const failing = (error: unknown) => () => { throw error }
 it("G10: a transient provider error is repeated inside the step, under one reservation, and the real usage is kept", async () => {
   const f = await fixture(w)
   const runId = await f.start()
-  const model = scripted(failing(overloaded()), failing(overloaded()), say(), ...[])
+  const model = scripted(failing(overloaded()), failing(overloaded()), say())
   expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "succeeded", steps: 1, usage: { inputTokens: 100, outputTokens: 50, costMicros: 200 } })
   expect(model.doGenerateCalls).toHaveLength(3)
   expect(await steps(f, runId)).toMatchObject([{ stepIndex: 0, costMicros: 200, inputTokens: 100, finishReason: "stop" }])
   expect(await budget(w, f.org.id)).toEqual({ settled: 200, reserved: 0 })
+})
+
+it("G10: stopping a worker during retry-after releases the timer and never calls the provider again", async () => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const shutdown = new AbortController()
+  const waiting = Promise.withResolvers<void>()
+  const model = scripted(() => {
+    setImmediate(waiting.resolve)
+    throw overloaded(true, { "retry-after": "60" })
+  }, say())
+  const timers = vi.spyOn(globalThis, "setTimeout")
+  const cleared = vi.spyOn(globalThis, "clearTimeout")
+  try {
+    const running = execute(w, f, runId, { model, signal: shutdown.signal })
+    await waiting.promise
+    const retry = timers.mock.results[timers.mock.calls.findLastIndex(([, ms]) => ms === 60_000)]
+    expect(retry?.type).toBe("return")
+    shutdown.abort()
+    expect(await running).toEqual({ outcome: "cancelled", steps: 0 })
+    expect(cleared.mock.calls.some(([timer]) => timer === retry!.value)).toBe(true)
+    expect(model.doGenerateCalls).toHaveLength(1)
+  } finally {
+    shutdown.abort()
+    timers.mockRestore()
+    cleared.mockRestore()
+  }
 })
 
 it.each([["a transient error that never goes away", true, 3], ["a permanent error", false, 1]])("G10: %s gives up once, charges the reservation and leaks nothing", async (_, retryable, expected) => {
@@ -343,6 +388,29 @@ it("G10: an effect in flight when the delegator is revoked is recorded, and the 
   expect((await calls(f, runId)).find(call => call.toolCallId === "look")).toMatchObject({ situation: "executed", status: "ok", bytes: 6 })
   await expectEnded(w, f.org.id, runId, "failed", "revoked")
   expect(await budget(w, f.org.id)).toEqual({ settled: 200, reserved: 0 })
+})
+
+it("G10: a terminal recordToolResult during resumption stops before reserving or finishing again", async () => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const first = scripted(() => ask(["send", alias(first, "mcp_crm"), { note: "one" }]))
+  expect(await execute(w, f, runId, { model: first })).toMatchObject({ outcome: "awaiting_approval" })
+  await decide(f, runId, "approved")
+  const tool = externalTool(async () => { await revokeExecution(w, f.org, delegator(f.org)); return ok("sent") })
+  const next = scripted(say())
+  const reserve = vi.spyOn(one, "reserveStep")
+  const finish = vi.spyOn(one, "finishRun")
+  try {
+    expect(await execute(w, f, runId, { model: next, executeExternalTool: tool.handler })).toEqual({ outcome: "failed", endReason: "revoked", steps: 0 })
+    expect(await calls(f, runId)).toMatchObject([{ situation: "executed", status: "ok", bytes: 4 }])
+    expect(reserve.mock.calls.length).toBe(0)
+    expect(finish.mock.calls.length).toBe(0)
+    expect(next.doGenerateCalls).toHaveLength(0)
+    await expectEnded(w, f.org.id, runId, "failed", "revoked")
+  } finally {
+    reserve.mockRestore()
+    finish.mockRestore()
+  }
 })
 
 it("G10: a refused executor or claim is told apart from a run that is over", async () => {

@@ -156,6 +156,8 @@ async function external(host, call, idempotencyKey) {
     const recorded = await retried(() => scriptum.recordToolResult(context, { runId, leaseToken, toolCallId, status, bytes }));
     if (!recorded.ok)
         return refused(recorded.error);
+    if (recorded.value.run.endReason)
+        return { endReason: recorded.value.run.endReason };
     if (status === "ok")
         return { reply: output ?? { status, bytes } };
     return { reply: failure(status === "timeout" ? "tool_timeout" : "tool_error", output === undefined ? {} : { output }) };
@@ -202,6 +204,8 @@ export async function buildStepTools(input, onStop) {
         unanswered.add(call.toolCallId);
         if ("pending" in outcome)
             return { status: "approval_required" };
+        if ("endReason" in outcome)
+            onStop(outcome);
         if ("stop" in outcome)
             onStop({ error: outcome.stop });
         throw stopped();

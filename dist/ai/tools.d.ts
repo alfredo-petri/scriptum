@@ -1,5 +1,6 @@
 import { type ToolSet } from "ai";
 import { type AgentPorts } from "../core/agents/capability.ts";
+import type { EndReason } from "../core/agents/constants.ts";
 import type { JsonValue, Result, ScriptumError } from "../core/types.ts";
 import type { CreateRunToolsInput } from "./types.ts";
 /** A tool of the host is not the one frozen in the agent version any more. */
@@ -27,6 +28,8 @@ export type Mediated = {
     reply: ToolReply;
 } | {
     pending: true;
+} | {
+    endReason: EndReason;
 } | {
     stop: ScriptumError;
 }
@@ -68,6 +71,8 @@ export declare function buildStepTools(input: CreateRunToolsInput, onStop: (stop
     error: ScriptumError;
 } | {
     crash: unknown;
+} | {
+    endReason: EndReason;
 }) => void): Promise<StepTools>;
 /**
  * Tools of one step for the AI SDK: only the ones frozen in the agent version, each behind `callRunTool`. Rejects with

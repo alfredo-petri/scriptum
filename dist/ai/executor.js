@@ -55,7 +55,8 @@ class Attempt {
     get signal() { return this.controller.signal; }
     get lease() { return { runId: this.options.runId, leaseToken: this.claim.leaseToken }; }
     halt(ending) {
-        this.halted ??= ending;
+        if (!this.halted || (ending.endReason && !this.halted.endReason))
+            this.halted = ending;
         this.controller.abort();
     }
     /** Waits for a host port, but not past the end of the attempt. */
@@ -72,7 +73,16 @@ class Attempt {
             this.signal.removeEventListener("abort", stop);
         }
     }
-    pause(ms) { return this.orAbort(new Promise(done => { setTimeout(done, ms); })); }
+    async pause(ms) {
+        const { promise, resolve } = Promise.withResolvers();
+        const timer = setTimeout(resolve, ms);
+        try {
+            await this.orAbort(promise);
+        }
+        finally {
+            clearTimeout(timer);
+        }
+    }
     /** Keeps the lease while a model or a tool works, and learns there of a cancellation or a revocation. */
     startClock() {
         this.leaseUntil = this.ports.now().getTime() + SHORTEST_LEASE_MS;
@@ -248,6 +258,8 @@ async function resume(attempt, memory) {
             continue;
         }
         const outcome = await mediate({ ...options, ...attempt.lease, ports }, { toolCallId, tool, stepIndex, args: argsCanonical ?? shown?.input, signal: attempt.signal });
+        if ("endReason" in outcome)
+            return over(outcome.endReason);
         if ("stop" in outcome)
             return refusal(outcome.stop);
         if ("aborted" in outcome)
@@ -275,6 +287,8 @@ async function runStep(attempt, model, memory, messages, stepIndex) {
     let step;
     try {
         step = await buildStepTools({ ...options, ...attempt.lease, stepIndex, snapshot: claim.snapshot }, stop => {
+            if ("endReason" in stop)
+                return attempt.halt(over(stop.endReason));
             if ("crash" in stop)
                 attempt.crash ??= { error: stop.crash };
             attempt.halt("error" in stop ? refusal(stop.error) : { outcome: "failed" });
@@ -331,7 +345,7 @@ async function runStep(attempt, model, memory, messages, stepIndex) {
     const finishReason = generated ? finishReasonOf(generated.finishReason) : "other";
     if (generated)
         messages.push(...withoutUnanswered(generated.response.messages, step.unanswered));
-    if (finishReason !== "error")
+    if (!attempt.halted?.endReason && finishReason !== "error")
         await memory?.save(stepIndex, messages);
     // The usage of an answer is real even if the run was cancelled, revoked or stopped while its tools worked.
     const run = await attempt.settle(stepIndex, call, finishReason);

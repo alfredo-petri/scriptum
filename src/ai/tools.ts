@@ -1,5 +1,6 @@
 import { jsonSchema, tool, type ToolSet } from "ai"
 import { agentPorts, type AgentPorts } from "../core/agents/capability.ts"
+import type { EndReason } from "../core/agents/constants.ts"
 import { AgentsCapabilityError } from "../core/agents/errors.ts"
 import { descriptorHash, isFixedTool, recheckTool } from "../core/agents/tools.ts"
 import type { Issue, JsonObject, JsonValue, Result, ScriptumError } from "../core/types.ts"
@@ -79,6 +80,7 @@ const isFailure = (reply: unknown): reply is JsonObject => typeof reply === "obj
 export type Mediated =
   | { reply: ToolReply }
   | { pending: true }
+  | { endReason: EndReason }
   | { stop: ScriptumError }
   /** The attempt was aborted before the call reached a result; the next attempt decides it again. */
   | { aborted: true }
@@ -172,6 +174,7 @@ async function external(host: Mediation, call: ToolRequest, idempotencyKey: stri
   const { status, bytes, output } = result
   const recorded = await retried(() => scriptum.recordToolResult(context, { runId, leaseToken, toolCallId, status, bytes }))
   if (!recorded.ok) return refused(recorded.error)
+  if (recorded.value.run.endReason) return { endReason: recorded.value.run.endReason }
   if (status === "ok") return { reply: output ?? { status, bytes } }
   return { reply: failure(status === "timeout" ? "tool_timeout" : "tool_error", output === undefined ? {} : { output }) }
 }
@@ -200,7 +203,7 @@ async function recheck(ports: AgentPorts, organizationId: string, snapshot: RunC
   if (!intact || checks.includes("tool_changed")) throw new ToolChangedError()
 }
 
-export async function buildStepTools(input: CreateRunToolsInput, onStop: (stop: { error: ScriptumError } | { crash: unknown }) => void): Promise<StepTools> {
+export async function buildStepTools(input: CreateRunToolsInput, onStop: (stop: { error: ScriptumError } | { crash: unknown } | { endReason: EndReason }) => void): Promise<StepTools> {
   const { snapshot, stepIndex } = input
   const ports = portsOf(input.scriptum)
   await recheck(ports, input.context.organizationId, snapshot)
@@ -226,6 +229,7 @@ export async function buildStepTools(input: CreateRunToolsInput, onStop: (stop: 
     if ("reply" in outcome) return outcome.reply
     unanswered.add(call.toolCallId)
     if ("pending" in outcome) return { status: "approval_required" }
+    if ("endReason" in outcome) onStop(outcome)
     if ("stop" in outcome) onStop({ error: outcome.stop })
     throw stopped()
   }
