@@ -743,6 +743,8 @@ Escolhas onde o texto era omisso. Nenhuma amplia permissão; cada uma tem teste.
 | Leituras com a política | `listComments`, `listContributors` e a fila travam a versão da política na transação da leitura e refazem a decisão se ela mudou; `listMyComments` usa a versão corrente sem trava | R5 e M09. `m13-locks-and-races` |
 | Avatar do contribuidor apagado | A chave só volta em `removedMediaKey` e em `contributor.media_removed`; o Scriptum nunca apaga o arquivo | R1. `m03-contributors` |
 
+**Medição M15 (2026-12-23, PostgreSQL 18, VPS compartilhada e carregada).** Dez rajadas de 200 `createComment` de 50 autores, com quatro editores salvando sem pausa e pools separados, em duas passagens. `saveDraft` foi de p95 33–49 ms e p99 42–72 ms, sem comentários, para p95 376–594 ms e p99 610–1.202 ms. **Passa do limiar da Q20** (2× no p95, 250 ms no p99); a adoção de (b) é decisão pendente do mantenedor, sem troca de contrato aqui. Um comentário pendente grava um evento; um aprovado direto, dois. Números completos no PR.
+
 **Limites conhecidos da eliminação.** Linhas apagadas na mesma chamada têm o mesmo `author_erased_at` e eventos vizinhos: quem lê o banco sabe que foram apagadas juntas, não por quem. O `contributor.updated` vem logo depois desses eventos no log, em outra transação. Backups, WAL, logs do host e cursores de `listMyComments` guardados pelo host antes da eliminação estão fora do alcance do Scriptum.
 
 ## Questões abertas
