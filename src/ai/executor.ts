@@ -103,6 +103,10 @@ class Attempt {
   failures = 0
   steps = 0
   usage: TranslationUsage | null = null
+  /** Last answered step: its entry is the one that the next attempt loads. */
+  answeredStep: number | null = null
+  /** The conversation holds the output of a tool that no entry has; Scriptum never keeps outputs. */
+  unsavedOutput = false
   private beat: NodeJS.Timeout | undefined
   private deadline: NodeJS.Timeout | undefined
   private leaseUntil = 0
@@ -341,7 +345,7 @@ async function resume(attempt: Attempt, memory: Memory): Promise<ModelMessage[] 
   const aliases = toolAliases([...snapshot.fixedTools, ...snapshot.toolDescriptors.map(({ toolId }) => toolId)])
   const names = new Map([...aliases].map(([alias, id]) => [id, alias]))
   const name = (id: string) => names.get(id) ?? id
-  const last = progress.lastSettledStepIndex ?? null
+  const last = attempt.answeredStep = progress.lastSettledStepIndex ?? null
   const saved = last === null ? null : await memory?.load(last) ?? null
   // An earlier worker stopped between the final answer and the end of the run.
   if (saved?.done) return attempt.finish()
@@ -362,6 +366,7 @@ async function resume(attempt: Attempt, memory: Memory): Promise<ModelMessage[] 
     }
     const outcome = await mediate({ ...options, ...attempt.lease, ports }, { toolCallId, tool, stepIndex, args: argsCanonical ?? shown?.input, signal: attempt.signal })
     if (!("reply" in outcome)) return endingOf(attempt, outcome)
+    attempt.unsavedOutput = true
     if (shown) open.push({ toolCallId, toolName: name(tool), reply: outcome.reply })
     else if (argsCanonical) lost.push(restoredCall(toolCallId, name(tool), argsCanonical), results([{ toolCallId, toolName: name(tool), reply: outcome.reply }]))
   }
@@ -406,7 +411,8 @@ async function runStep(attempt: Attempt, model: Model, memory: Memory, messages:
     return attempt.stopped()
   }
   if (!reserved.ok) return attempt.signal.aborted && reserved.error.code === "unavailable" ? attempt.stopped() : refusal(reserved.error)
-  if (attempt.signal.aborted) return unanswered(attempt, stepIndex, call)
+  const keep = () => keepOutput(attempt, memory, messages)
+  if (attempt.signal.aborted) return unanswered(attempt, stepIndex, call, keep)
 
   let unknownTool = false
   const generated = await generateText({
@@ -427,7 +433,7 @@ async function runStep(attempt: Attempt, model: Model, memory: Memory, messages:
     telemetry: { isEnabled: false }, onWarning: () => {},
   }).catch(() => null)
 
-  if (!call.answered) return unanswered(attempt, stepIndex, call)
+  if (!call.answered) return unanswered(attempt, stepIndex, call, keep)
 
   const finishReason = call.unusableUsage ? "error" : call.final ? "stop" : generated ? finishReasonOf(generated.finishReason) : "other"
   if (generated) messages.push(...withoutUnanswered(generated.response.messages, step.unanswered))
@@ -440,6 +446,8 @@ async function runStep(attempt: Attempt, model: Model, memory: Memory, messages:
   const run = await attempt.settle(stepIndex, call, finishReason).catch(error => { throw attempt.crash ? attempt.crash.error : error })
   if (attempt.crash) throw attempt.crash.error
   if ("code" in run) return attempt.halted ?? refusal(run)
+  attempt.answeredStep = stepIndex
+  attempt.unsavedOutput = false
   if (run.state === "awaiting_approval") return { outcome: "awaiting_approval" }
   if (run.endReason) return over(run.endReason, run.endReason === "worker_failed" ? "model_error" : undefined)
   // The work is done: a worker that is being stopped still says so, instead of leaving one write to the next attempt.
@@ -458,8 +466,16 @@ async function runStep(attempt: Attempt, model: Model, memory: Memory, messages:
     if (!("reply" in outcome)) return endingOf(attempt, outcome)
     open.push({ toolCallId, toolName, reply: outcome.reply })
   }
-  if (open.length > 0) messages.push(results(open))
+  if (open.length > 0) {
+    messages.push(results(open))
+    attempt.unsavedOutput = true
+  }
   return null
+}
+
+/** Adds to the entry of the last answered step what tools returned after it, before this attempt leaves the run to the next one. */
+async function keepOutput(attempt: Attempt, memory: Memory, messages: ModelMessage[]) {
+  if (memory && attempt.unsavedOutput && attempt.answeredStep !== null) await memory.save(attempt.answeredStep, { messages, done: false })
 }
 
 /**
@@ -467,7 +483,7 @@ async function runStep(attempt: Attempt, model: Model, memory: Memory, messages:
  * settled with zero tokens, its real usage, which gives the reservation back; what may have been charged costs the
  * reserved value once.
  */
-async function unanswered(attempt: Attempt, stepIndex: number, call: ModelCall): Promise<Ending | null> {
+async function unanswered(attempt: Attempt, stepIndex: number, call: ModelCall, keep: () => Promise<void> = async () => {}): Promise<Ending | null> {
   const { failure } = call
   const { limits } = attempt.claim.snapshot
   const failedAt = attempt.ports.now()
@@ -480,7 +496,9 @@ async function unanswered(attempt: Attempt, stepIndex: number, call: ModelCall):
     }
     const run = await attempt.settle(stepIndex, call, "other").catch(error => { throw attempt.crash ? attempt.crash.error : error })
     if (attempt.crash) throw attempt.crash.error
-    return "endReason" in run && run.endReason ? over(run.endReason) : attempt.halted
+    if ("endReason" in run && run.endReason) return over(run.endReason)
+    if (!attempt.halted.endReason && !("code" in run)) await keep()
+    return attempt.halted
   }
   const long = failure !== null && failure.retryAfterMs > MAX_WAIT_MS
   const gaveUp = !failure || failure.kind === "permanent" || attempt.failures >= MAX_FAILURES || (long && attempt.claim.attempt >= limits.maxAttempts)
@@ -490,9 +508,15 @@ async function unanswered(attempt: Attempt, stepIndex: number, call: ModelCall):
   if (attempt.halted || !failure) return attempt.stopped()
   // Without a step left there is nothing to wait for: the next reservation ends the run.
   if (stepIndex + 1 >= limits.maxSteps) return null
-  if (long) return attempt.holdUntil(new Date(failedAt.getTime() + failure.retryAfterMs))
+  if (long) {
+    await keep()
+    return attempt.holdUntil(new Date(failedAt.getTime() + failure.retryAfterMs))
+  }
   await attempt.pause(attempt.waitMs(failure)).catch(() => {})
-  return attempt.halted ? attempt.stopped() : null
+  if (!attempt.signal.aborted) return null
+  const ending = await attempt.stopped()
+  if (!ending.endReason) await keep()
+  return ending
 }
 
 async function execute(attempt: Attempt): Promise<Ending> {

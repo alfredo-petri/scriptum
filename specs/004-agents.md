@@ -66,7 +66,7 @@ Decididas na [revisão da S3a](https://github.com/alfredo-petri/scriptum/pull/12
 
 ### Estados do laço do executor
 
-Fonte única do que o executor faz quando uma chamada de modelo termina ou é interrompida (E3, E6). Mudar o laço exige mudar a linha e o seu teste. "Reservado" é o valor da reserva da etapa; "memória" é o que a próxima tentativa carrega.
+Fonte única do que o executor faz quando uma chamada de modelo termina ou é interrompida (E3, E6). Mudar o laço exige mudar a linha e o seu teste. "Reservado" é o valor da reserva da etapa; "memória" é o que a próxima tentativa carrega; "última conversa respondida" inclui o que as ferramentas retomadas nesta tentativa devolveram depois dela, gravado na mesma entrada antes de a tentativa parar por `retry_later` ou durante a espera.
 
 | Estado | Reserva | Cobrança | Memória | Próxima ação | Fim |
 | --- | --- | --- | --- | --- | --- |

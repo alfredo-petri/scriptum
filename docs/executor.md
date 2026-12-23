@@ -90,7 +90,7 @@ If the process dies while it waits after a refusal, nobody can say that the open
 
 ## Memory
 
-With [`agents.memory`](agents.md#conversation-memory) the executor resumes the exact conversation in any process: it fences the storage after the claim, saves the whole conversation after each answer and before the settlement, and loads the entry of the last answered step that its own worker settled. If that was the final answer, the run ends without another model call. Keep at least the last two entries of a run. It never calls `remove`; retention does.
+With [`agents.memory`](agents.md#conversation-memory) the executor resumes the exact conversation in any process: it fences the storage after the claim, saves the whole conversation after each answer and before the settlement, and loads the entry of the last answered step that its own worker settled. An attempt that stops before the next answer, for example with `retry_later`, writes that entry again with the outputs of the tools it ran. If that was the final answer, the run ends without another model call. Keep at least the last two entries of a run. It never calls `remove`; retention does.
 
 `save` and `remove` may cross. What decides is the epoch comparison **in your storage**: do it in the same atomic operation as the write, and refuse any epoch below the fence. Then a late `save` either lands before `remove`, which erases it, or is refused.
 
