@@ -20,8 +20,8 @@ Adds [agent schedules](agents.md#schedules) and an optional [run executor](execu
 - Tool arguments nested beyond 1,000 levels are `invalid_input`, and other input too deep to validate is too. Before, they were thrown as an error.
 - `regenerateTranslation` refuses an operation created by a run with `conflict`. Before, it created an operation without instructions. Repeating an `intentId` that already worked still returns its operation.
 - Authoring tool schemas list the enabled languages in `enum`.
-- `cancel_agent_schedule` now declares `destructiveHint`; ask a person to confirm it like the other destructive tools.
-- The executor keeps real usage above `maxTokensPerStep` up to 1,000,000,000 tokens and ends with `budget_exhausted`; above the absolute ceiling it charges unknown usage and ends with `model_error`. It repeats in the same step only provider errors 429/503/529 before an answer with `retry-after` up to 60 s; other retryable failures settle the reservation and open a new step, counted in `maxSteps`.
+- The new tool `cancel_agent_schedule` declares `destructiveHint`: add it to the ones that a person must confirm.
+- `settleStep` records usage above `maxTokensPerStep`, up to 1,000,000,000 tokens, and ends the run with `budget_exhausted`. Before, it refused the settlement and the usage was lost.
 - Custom stores written for 0.5.0 keep working. Without the three new primitives, schedule commands answer `unavailable`.
 - `migrate` keeps its signature and result. Remember that since 0.5.0 it waits **at most 5 seconds** for each lock by default, instead of indefinitely: retry it, or raise `lockTimeoutMs`.
 

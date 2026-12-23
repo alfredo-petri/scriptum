@@ -30,7 +30,9 @@ Escolhas onde a spec era omissa: [registro da implementação](../specs/004-agen
 - **Agendas** em `src/core/agents/scheduler.ts`, com as portas e o congelamento de run de `startRun`. Trava da agenda entre agente e run. As primitivas novas do store são opcionais, para o store da 0.5 seguir válido.
 - **Executor** em `src/ai`, único lugar que importa `ai`, um peer opcional. Acessa as portas da instância só pela marca de `capability.ts`. `tools.ts` é o único caminho de uma chamada de ferramenta até um efeito; `executor.ts` conduz etapa, uso, lease e abortos; `conversation.ts` recompõe a conversa.
 - **Estado final** vem sempre do Scriptum: o executor traduz `endReason` e nunca chama `finishRun` depois dele.
-- **Uso real e falhas:** o uso real nunca é truncado; acima de `maxTokensPerStep` até 1e9 tokens `settleStep` registra tudo e encerra em `budget_exhausted` (emenda E6). Só 429/503/529 antes de resposta repetem na etapa; demais repetíveis ou `retry-after` >60 s abrem nova etapa (E3). O peer é `~7.1.16` (E7), com CI na 7.1.16 e na última 7.1.x. Esperas de portas do host no executor são abortáveis pelo `signal`/prazo; `cancel_agent_schedule` é destrutivo e as corridas de retomada são serializadas. Travas e decisões em [emendas](../specs/004-agents.md#emendas-da-s3b) e [registro](../specs/004-agents.md#registro-da-implementação-s3b).
+- **Uso real:** nunca é truncado; acima de `maxTokensPerStep`, até 1e9 tokens, `settleStep` registra tudo e encerra em `budget_exhausted` (E6).
+- **Falhas do provedor (E3):** a [tabela de estados do laço](../specs/004-agents.md#estados-do-laço-do-executor) é a fonte; `test/g10-executor-states.test.ts` tem um teste por célula. Mudou o laço, mude os dois. `holdLease`, porta interna de `capability.ts`, guarda o lease até o instante pedido pelo provedor.
+- **Peer `ai`** em `~7.1.16` (E7): 7.1.16 em todo PR; a última 7.1.x em execução agendada, que não é critério de merge.
 
 [Emendas](../specs/004-agents.md#emendas-da-s3b) e [registro da implementação](../specs/004-agents.md#registro-da-implementação-s3b).
 

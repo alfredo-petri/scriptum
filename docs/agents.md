@@ -111,7 +111,7 @@ A run that nobody can execute any more also holds its schedule, but never beyond
 
 This is what the [executor](executor.md) does for you. The worker is an `agent` context with a `delegationId`. The first claim binds that delegation to the run. Keep model and tool calls outside Scriptum calls.
 
-1. **`claimRun({ runId, leaseMs? })`** starts an attempt and returns `leaseToken`, the frozen `snapshot` (task, model, tools, limits), instructions, skills and `progress`. Consume the approved calls in `progress.toolCalls` before calling the model: each has its `stepIndex` and `argsCanonical`. `progress.lastSettledStepIndex` names the only step whose saved conversation you may load.
+1. **`claimRun({ runId, leaseMs? })`** starts an attempt and returns `leaseToken`, the frozen `snapshot` (task, model, tools, limits), instructions, skills and `progress`. Consume the approved calls in `progress.toolCalls` before calling the model: each has its `stepIndex` and `argsCanonical`. `progress.lastSettledStepIndex` names the only step whose saved conversation you may load: the last one that a worker settled with an answer.
 2. **`reserveStep({ runId, leaseToken, stepIndex, estimatedInputTokens })`** before every model call. Start at `progress.nextStepIndex` and pass `grantedMaxOutputTokens` to the model.
 3. **`callRunTool({ …, stepIndex, toolCallId, tool, args })`** for every tool call of the answer, while the step is open. If the arguments are not JSON, omit `args` and send `inputError` (any value; the text is not stored).
 4. **`settleStep({ …, stepIndex, usage, durationMs, finishReason })`** after the model call. Use `usage: null` when the provider reported nothing: the reserved value is charged. Real usage above the configured `maxTokensPerStep` is accepted up to 1,000,000,000 tokens and charges its real cost; above that absolute ceiling treat it as unknown usage and end the run. Go on only while `run.state` is `running`. `finishReason: "error"` ends the run; see [model errors](#model-errors).
@@ -132,10 +132,10 @@ External effects happen **at least once**: if the worker dies between the effect
 
 `settleStep` with `finishReason: "error"` ends the run as `failed` with `endReason: "worker_failed"`. A `finishRun` after it answers `conflict` with reason `worker_failed`. Use it only when you give up. For a provider failure before any answer:
 
-- a rate limit or overload whose status is **429**, **503** or **529** did not charge the request: repeat the model call inside the same step, before `settleStep`, only while `retry-after` is at most 60 seconds. `retry-after` may be milliseconds, seconds or an HTTP date;
-- any other retryable failure (408, 409, 500, 502, 504, transport or timeout), or a `retry-after` above 60 seconds, may have been charged: do not repeat it in the same step. Settle with `usage: null` (the reserved value is charged) and `finishReason: "other"`, then reserve the next `stepIndex`. This spends one of `maxSteps`.
+- **It was certainly refused** (429, 503, 529 or no connection): repeat the call inside the same step after a wait. To give up, settle with `usage: { inputTokens: 0, outputTokens: 0 }`, its real usage: that releases the reservation.
+- **It may have been charged** (500, a dropped connection, a timeout): settle with `usage: null`, which charges the reserved value, and `finishReason: "other"`. Then wait and reserve the next `stepIndex`. This spends one of `maxSteps`.
 
-The executor follows exactly these rules.
+Let the waits grow and limit the failures in a row, or a short outage spends the run and the month. The [executor](executor.md#failures-of-the-provider) does all of this, and also keeps the run from being claimed during a long `retry-after`. In your own worker, delay the job yourself: `run.queued` arrives as soon as the lease expires.
 
 ### Approvals
 

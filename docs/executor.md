@@ -38,24 +38,25 @@ const result = await runScriptumAgent({
 
 ## Results
 
-`{ outcome, code?, endReason?, steps, usage? }`. `endReason` is present only when the run is over; `steps` and `usage` cover what this call settled.
+`{ outcome, code?, endReason?, retryAt?, steps, usage? }`. `endReason` is present only when the run is over; `steps` and `usage` cover what this call settled.
 
 | `outcome` | Meaning | What to do |
 | --- | --- | --- |
 | `succeeded` | The model finished. Its proposals wait for a person. | — |
 | `awaiting_approval` | A tool call needs a decision. | Enqueue the run again on `run.queued`. |
 | `cancelled` with `endReason` | Somebody cancelled the run. | — |
-| `cancelled` without `endReason` | Your `signal` stopped this worker; the run goes on. | Enqueue it again after the lease expires. |
+| `cancelled` without `endReason` | Your `signal` stopped this worker; the run goes on. After the final answer of the model it ends as `succeeded` instead. | Enqueue it again after the lease expires. |
 | `failed` with `endReason` | The run is over. `code` tells `worker_failed` apart: `model_error`, `tool_error`, `invalid_output`, `invalid_input` or `worker_error`. | Start another run if it is worth it. |
+| `failed` with `retryAt` | `code` is `retry_later`: the provider asked for a longer wait. The run goes on. | Enqueue it for [`retryAt`](#failures-of-the-provider). |
 | `failed` without `endReason` | This attempt stopped and the run did not: `code` is `lease`, `budget_unconfigured`, `access_denied`, `unavailable` or another error code. | Fix the cause; [`reapRuns`](agents.md#host-jobs) requeues the run. |
 
-A programming error, such as a broken store, is thrown. Errors, events and telemetry never carry prompts, answers, arguments or outputs, and the telemetry and warning loggers of the AI SDK stay off for these calls.
+A programming error, such as a broken store, is thrown, after trying to record the usage of an answer that had arrived. Errors, events and telemetry never carry prompts, answers, arguments or outputs, and the telemetry and warning loggers of the AI SDK stay off for these calls.
 
 ## What happens in a step
 
 1. The descriptions of the host and MCP tools are compared with the frozen ones. A change ends the run as `tool_changed` before the model is called.
 2. The step is reserved. The input is estimated at one token per two bytes, and the granted output is the ceiling given to the model.
-3. The model is called once, with `maxRetries: 0`. A provider error before any answer is repeated up to twice inside the same step only when the AI SDK marks it retryable and its status is **429**, **503** or **529**; `retry-after-ms`, `retry-after` in seconds and HTTP dates are honored, up to 60 seconds. Those failures report no usage; the usage of the answer is what the step is charged. Other retryable failures (408, 409, 500, 502, 504, transport or timeout), or a `retry-after` above 60 seconds, settle the step with `usage: null` at the reserved value and `finishReason: "other"`, then open a new step, counting in `maxSteps`. The input estimate must fit `maxTokensPerStep`: above it the run ends with `failed`/`worker_failed`, `code: "model_error"`, before any reservation or model call.
+3. The model is called once, with `maxRetries: 0`. If the provider does not answer, see [failures of the provider](#failures-of-the-provider). An input estimate above `maxTokensPerStep` ends the run with `model_error`, before any reservation or call.
 4. Each tool call goes through `callRunTool`. The model sees each tool under a safe name (`mcp:search/web` becomes `mcp_search_web_` plus a hash); approvals, records and your handler always use the real ID.
 5. The conversation is saved, if there is [memory](#memory), and the step is settled with its real usage, even if the run was cancelled or revoked while the tools worked. Real usage above the configured `maxTokensPerStep` is recorded in full up to 1,000,000,000 tokens per input or output and ends an active run with `budget_exhausted`; above that absolute ceiling it is unknown usage (the reserved value is charged) and the run ends with `model_error`, before any tool of that answer runs. A `finishReason: "error"` also settles the real usage and ends the run.
 
@@ -66,14 +67,30 @@ The run ends well when the model stops without asking for a tool. Only proposals
 | Arguments that are not JSON or do not fit the schema | The model reads `invalid_input` and may try again. It counts as a tool call. |
 | A tool that the run does not have | The run ends with `tool_error`, before any call of that answer runs. |
 | An answer cut by length or a content filter | The run ends with `invalid_output`. |
-| A retryable error before an answer other than 429/503/529, or a `retry-after` above 60 s | The step settles at the reserved value with `usage: null` and `finishReason: "other"`; a new step continues and counts in `maxSteps`. |
-| `finishReason: "error"`, a permanent error, or 429/503/529 that did not go away | The run ends with `model_error`. Unknown usage is charged at the reserved value. A reported token count above 1,000,000,000 follows the same unknown-usage rule and ends the run before any tool of the answer; no truncated value is stored. |
+| `finishReason: "error"` | The run ends with `model_error`, charged with its real usage. |
+| A token count above 1,000,000,000 | Unknown usage: the reserved value is charged, and the run ends with `model_error` before any tool of the answer. |
 
 While the model or a tool works, the executor renews the lease. A lost lease, a revocation or the end of the active time aborts the call in flight.
 
+## Failures of the provider
+
+| No answer because | Charged | Then |
+| --- | --- | --- |
+| The provider refused: status 429, 503 or 529, or no connection (refused, unknown host, connect timeout) | nothing | the same step calls again after a wait |
+| Unclear: any other error that the AI SDK marks as retryable, such as 500 or a dropped connection | the reserved value, once per call | a new step calls after a wait; it counts in `maxSteps` |
+| Permanent, such as 401 | the reserved value | the run ends with `model_error` |
+
+- **Waits** start at 1 second and double, and are never shorter than `retry-after` (milliseconds, seconds or an HTTP date). Your `signal`, a cancellation, the deadline or a lost lease stops them at once.
+- **Three calls in a row without an answer** end the run with `model_error`. An answer starts the count again.
+- **A `retry-after` above 60 seconds** stops the attempt without another call: `{ outcome: "failed", code: "retry_later", retryAt }`, without `endReason`. The run stays `running` and keeps its lease until `retryAt`, so an early `runScriptumAgent` only gets `code: "lease"`: no model call, no cost and no attempt spent. Active time does not run meanwhile.
+
+**What your host does with `retry_later`:** enqueue the run for `retryAt`, or do nothing and let [`reapRuns`](agents.md#host-jobs) emit `run.queued` after it. Resuming spends one of `maxAttempts`; on the last attempt the run ends with `model_error` instead of waiting. `retryAt` never passes the age limit of the run (`maxRunAgeMs`), and `cancelRun` works at any time.
+
+If the process dies while it waits after a refusal, nobody can say that the open reservation cost nothing: `reapRuns` charges it.
+
 ## Memory
 
-With [`agents.memory`](agents.md#conversation-memory) the executor resumes the exact conversation in any process: it fences the storage after the claim, saves the whole conversation after each answer and before the settlement, and loads the entry of the last step that its own worker settled. Keep at least the last two entries of a run. It never calls `remove`; retention does.
+With [`agents.memory`](agents.md#conversation-memory) the executor resumes the exact conversation in any process: it fences the storage after the claim, saves the whole conversation after each answer and before the settlement, and loads the entry of the last answered step that its own worker settled. If that was the final answer, the run ends without another model call. Keep at least the last two entries of a run. It never calls `remove`; retention does.
 
 `save` and `remove` may cross. What decides is the epoch comparison **in your storage**: do it in the same atomic operation as the write, and refuse any epoch below the fence. Then a late `save` either lands before `remove`, which erases it, or is refused.
 
