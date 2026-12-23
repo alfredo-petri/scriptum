@@ -1,15 +1,15 @@
 # Agent integration
 
-Two ways to put a model to work in v0.5.0. Both end in a proposal that a person accepts or rejects; neither can publish.
+Two ways to put a model to work in v0.6.0. Both end in a proposal that a person accepts or rejects; neither can publish.
 
-- **Runs** (since 0.5.0): Scriptum keeps the agent catalog, the budget, approvals and the progress of a run. Your worker calls the model and drives the [worker protocol](#worker-protocol).
+- **Runs** (since 0.5.0): Scriptum keeps the agent catalog, the budget, approvals and the progress of a run. The ready-made [executor](executor.md) calls the model with the AI SDK, or your own worker drives the [worker protocol](#worker-protocol). [Schedules](#schedules) start runs at an interval.
 - **[Translation operations](#translation-operations)** (since 0.2.0): one request, one result. Your host keeps the agent configuration and pays the model on its own.
 
-Scriptum never calls a model, connects to an MCP server or stores prompts, model answers and credentials.
+The core never calls a model, and Scriptum never connects to an MCP server nor stores prompts, model answers and credentials.
 
 ## Enable agents
 
-Automation is off by default. Deploy 0.5.0 to **every** instance first, because 0.4.x cannot read or decide `revision` proposals; then turn it on:
+Automation is off by default. Deploy 0.5.0 or later to **every** instance first, because 0.4.x cannot read or decide `revision` proposals; then turn it on:
 
 ```ts
 const scriptum = createScriptum({
@@ -81,11 +81,37 @@ Months are UTC and new ones inherit the ceiling. Every model call reserves its w
 
 A run is `queued`, `running` or `awaiting_approval`, and ends as `succeeded`, `failed` or `cancelled` with an `endReason`: `completed`, `cancelled`, `worker_failed`, `revoked`, `agent_archived`, `budget_exhausted`, `step_limit`, `tool_call_limit`, `deadline`, `max_age`, `attempts_exhausted` or `tool_changed`.
 
+## Schedules
+
+A schedule starts a run of a **fixed** agent version at an interval, in the name of the person who created it (since 0.6.0):
+
+```ts
+await scriptum.createAgentSchedule(editor, {
+  agentId, agentVersionId, intervalMinutes: 1_440, startAt: "2027-01-04T06:00:00-03:00",
+  task: { kind: "revision", postId, targetLanguage: "pt-BR", input: { brief: "Weekly refresh" } },
+  limits: { maxRunAgeMs: 604_800_000 },
+})
+```
+
+The task has the fields of a run without the revision IDs: each run freezes the revisions that are current when it starts. `intervalMinutes` goes from 15 to 10,080, and `startAt` anchors the windows; a start in the past only sets the anchor. Activating another agent version does not change the schedule: create a new one.
+
+Call [`runDueAgentSchedules`](#host-jobs) from your scheduler. For each schedule whose window is due:
+
+- **At most one run per window**, however many instances call it.
+- **No overlap.** If the previous run has not ended, this window is skipped.
+- **Only the last missed window** is recovered after a pause.
+- **The owner is authorized again.** If the person lost access, no run starts and the schedule is `suspended`.
+- **A failure keeps the window due**, for example without a budget or with an unknown model. It is retried on every cycle, with one `agent_schedule.failed` event per window. `listAgentSchedules` shows it as a `nextRunAt` in the past.
+
+`resumeAgentSchedule` reactivates a suspended schedule once its owner is allowed again. Another person may call it, but the owner, and so the authority of the runs, never changes. `cancelAgentSchedule` is final and erases the task; runs already started go on. `reapRuns` cancels the schedules of an archived agent.
+
+A run that nobody can execute any more also holds its schedule, but never beyond its own `maxRunAgeMs` (14 days by default): lower it in `limits` for frequent schedules, and [cancel the run](#stop-a-worker-or-revoke-access) to free the next window at once.
+
 ## Worker protocol
 
-The worker is an `agent` context with a `delegationId`. The first claim binds that delegation to the run. Keep model and tool calls outside Scriptum calls.
+This is what the [executor](executor.md) does for you. The worker is an `agent` context with a `delegationId`. The first claim binds that delegation to the run. Keep model and tool calls outside Scriptum calls.
 
-1. **`claimRun({ runId, leaseMs? })`** starts an attempt and returns `leaseToken`, the frozen `snapshot` (task, model, tools, limits), instructions, skills and `progress`. Consume the approved calls in `progress.toolCalls` before calling the model: each has its `stepIndex` and `argsCanonical`.
+1. **`claimRun({ runId, leaseMs? })`** starts an attempt and returns `leaseToken`, the frozen `snapshot` (task, model, tools, limits), instructions, skills and `progress`. Consume the approved calls in `progress.toolCalls` before calling the model: each has its `stepIndex` and `argsCanonical`. `progress.lastSettledStepIndex` names the only step whose saved conversation you may load.
 2. **`reserveStep({ runId, leaseToken, stepIndex, estimatedInputTokens })`** before every model call. Start at `progress.nextStepIndex` and pass `grantedMaxOutputTokens` to the model.
 3. **`callRunTool({ …, stepIndex, toolCallId, tool, args })`** for every tool call of the answer, while the step is open. If the arguments are not JSON, omit `args` and send `inputError` (any value; the text is not stored).
 4. **`settleStep({ …, stepIndex, usage, durationMs, finishReason })`** after the model call. Use `usage: null` when the provider reported nothing: the reserved value is charged. Go on only while `run.state` is `running`. `finishReason: "error"` ends the run; see [model errors](#model-errors).
@@ -117,7 +143,7 @@ A person with `run.approve` and the reads of the task calls `decideApproval({ ap
 
 Every accepted write extends the lease by the duration granted at the claim; use `renewLease` during long external calls. After the lease expires, the worker gets `conflict` with reason `lease` and must drop what it has not confirmed. Another claim then starts a new attempt with a new token.
 
-Repeat any call whose answer you lost: reservations, settlements, tool calls and results return what was stored. Different values for the same step or `toolCallId` are `conflict`. Invalid arguments (including NUL characters and lone Unicode surrogates) count once as a tool call, and repeating them returns the same `invalid_input`.
+Repeat any call whose answer you lost: reservations, settlements, tool calls and results return what was stored. Different values for the same step or `toolCallId` are `conflict`. Invalid arguments (including NUL characters, lone Unicode surrogates and JSON nested beyond 1,000 levels) and Scriptum tools made for the other kind of task count once as a tool call, and repeating them returns the same `invalid_input`.
 
 | Limit | Default | On reaching it |
 | --- | --- | --- |
@@ -143,17 +169,35 @@ Scriptum asks the policy for the delegating person, the executor and the delegat
 
 The reads of a `revision` task are `revision.read` in each of its languages; those of a `translation` task are `source.read` on the source and `revision.read` on the target. `read_task_variant` adds the published revision only with `publication.read`.
 
-Revoking the person or the delegation ends the run as `revoked` on the next write, which answers `access_denied` with reason `revoked`. A settlement or an external result that was already in flight is still recorded. An executor that your policy refuses, alone or as the `executorId` of the delegation, gets a plain `access_denied` and the run goes on.
+### Stop a worker or revoke access
 
-A denied delegation counts as revoked only when the executor of the current attempt asks. If that worker is gone, other claims are refused without a reason and the run waits until `maxRunAgeMs`; use `cancelRun` to end it sooner. See [revocation](reference.md#revocation).
+These are three different decisions. Change your authority first, then call `advancePolicyVersion`; see [revocation](reference.md#revocation).
+
+| You want to | Deny | What happens to an open run |
+| --- | --- | --- |
+| Stop one worker | the **executor** (`principal.type: "executor"`) | That worker gets a plain `access_denied` and the run goes on: once the lease expires, another worker covered by the delegation claims it. |
+| Move the work to another worker | the old executor, and cover the new one in the **same** delegation | Same as above. A run is bound to the delegation of its first claim, so a new delegation cannot continue it. Take the old worker out of the delegation only after the new one has claimed the run. |
+| Withdraw the authority | the **person**, or the **delegation** | It ends as `revoked` on the next write of its current worker, which answers `access_denied` with reason `revoked`. A settlement or an external result already in flight is still recorded. |
+
+Refusing the delegation for the `executorId` that holds the current attempt is a revocation, not a way to stop that worker: its next write ends the run.
+
+**When you revoke a delegation, also call `cancelRun` on its open runs.** A denied delegation ends the run only when the executor of the current attempt asks. Without that worker nobody can end it that way:
+
+- **The worker is gone.** Other claims get a plain `access_denied`, no attempt starts, and the run waits in the queue until `maxRunAgeMs`.
+- **The run was never claimed.** It is not bound to any delegation yet. The revoked one is refused, the run stays `queued`, and any other valid delegation of that person may still claim it. Cancel it if it should not run at all.
+
+Revoking the **person** needs no cancellation: the next claim or write of any covered worker ends the run as `revoked`, also while it is queued.
 
 ## Host jobs
 
 Run these from a trusted scheduler. They have no user context and are not MCP tools.
 
-- `reapRuns({ limit?, cursor? })`, every minute or so: requeues runs whose lease expired, ends those past a deadline or of an archived agent, expires approvals and charges orphan reservations. Pass the returned `cursor` until it is `null`.
+- `runDueAgentSchedules({ limit?, cursor? })`, every minute or so, if you use [schedules](#schedules): starts the due runs and returns `{ created, skipped, failed, unavailable, internal_error, cursor }`. Watch `run.queued` to enqueue them.
+- `reapRuns({ limit?, cursor? })`, every minute or so: requeues runs whose lease expired, ends those past a deadline or of an archived agent, expires approvals, charges orphan reservations and cancels the schedules of archived agents. It returns `{ runs, schedules, cursor }`.
 - `runDataRetention({ organizationId, limit?, cursor? })`, daily: erases the content of runs that ended more than `retentionDays` (30) ago.
 - `recoverRetention({ organizationId, runId })`: retries one purge that was already decided.
+
+Pass the returned `cursor` back until it is `null`. One item that always fails never holds the others.
 
 ## Retention
 
@@ -161,7 +205,7 @@ Retention erases the task input, the approval arguments and your conversation me
 
 ### Conversation memory
 
-To resume with the full conversation, configure `agents.memory` with `fence`, `load`, `save` and `remove`, stored in your database. Call `registerMemoryWrite({ runId, leaseToken, attempt })` before the first `save`, so that retention knows there is something to remove. After every claim call `fence` with the new `memoryEpoch`; your storage must refuse any `load` or `save` with a lower epoch, atomically. Save after the model answers and before `settleStep`, by `stepIndex`, and load only settled steps. Without memory, restart the conversation from the task and `progress`: effects are not repeated.
+To resume with the full conversation, configure `agents.memory` with `fence`, `load`, `save` and `remove`, stored in your database. Call `registerMemoryWrite({ runId, leaseToken, attempt })` before the first `save`, so that retention knows there is something to remove. After every claim call `fence` with the new `memoryEpoch`; your storage must refuse any `load` or `save` with a lower epoch, atomically. Save after the model answers and before `settleStep`, by `stepIndex`, and load only `progress.lastSettledStepIndex`: a step that `reapRuns` had to close was never confirmed by its worker. Without memory, restart the conversation from the task and `progress`: effects are not repeated.
 
 ## Example run
 
@@ -278,6 +322,8 @@ Transient persistence failures return `unavailable` with `retryable: true`; retr
 
 ## Regeneration
 
+An operation created by a run (`propose_translation`) cannot be regenerated: `regenerateTranslation` answers `conflict`, because its instructions stay in the agent version. Start another run instead.
+
 A retry is not a regeneration. To ask for a different translation on purpose, call `regenerateTranslation` with the previous `operationId`, a new `intentId` and the current source and target revisions. Each `intentId` creates one new operation (reusing the previous agent, options and limits); repeating the same `intentId` returns that operation. Earlier proposals are preserved. If only the target revision moved, a new initial request conflicts: regenerate explicitly. Never turn a timeout or conflict into an automatic regeneration.
 
 ## Permissions of operations
@@ -288,6 +334,6 @@ A retry is not a regeneration. To ask for a different translation on purpose, ca
 
 Each request freezes `maxOutputTokens`, `maxCostMicros` and `timeoutMs` (defaults 8,000, 1,000,000 and 120,000). Enforce them in the worker; Scriptum rejects a completion whose reported usage exceeds them with `invalid_input` and no proposal. Reported usage is stored with the proposal and emitted to your [telemetry port](reference.md#telemetry), without prompts or content.
 
-## Not in this release
+## Not included
 
-Agent schedules and a ready-made executor are planned for 0.6.0. The playground, the HTTP server and the MCP server that mounts the [authoring tools](reference.md#authoring-mcp-tools) stay in your host.
+The queue, the playground, the HTTP server and the MCP server that mounts the [authoring tools](reference.md#authoring-mcp-tools) stay in your host.

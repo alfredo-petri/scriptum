@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import ts from "typescript"
 import { expect, it } from "vitest"
+import type { AgentsRunner, AgentsStoreTransaction } from "../src/index.ts"
 
 const root = resolve(import.meta.dirname, "..")
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
@@ -83,4 +84,15 @@ it("G10: the AI SDK is an optional peer that only ./ai imports", () => {
     .filter(file => /\.(js|d\.ts)$/.test(file) && /from "(ai|@ai-sdk)[/"]|import\("(ai|@ai-sdk)/.test(readFileSync(join(root, "dist", file), "utf8")))
   expect(importers.length).toBeGreaterThan(0)
   expect(importers.filter(file => !file.startsWith("ai/"))).toEqual([])
+})
+
+it("doubles written for 0.5 still compile", () => {
+  const reapRuns: AgentsRunner["reapRuns"] = async () => ({ ok: true, value: { runs: { examined: 0, processed: 0, skipped: 0, unavailable: 0, internal_error: 0 }, cursor: null } })
+  type Progress = Extract<Awaited<ReturnType<AgentsRunner["claimRun"]>>, { ok: true }>["value"]["progress"]
+  const progress: Progress = {
+    nextStepIndex: 0, usage: null, costMicros: 0, proposals: [], denied: [], expired: [],
+    toolCalls: [{ toolCallId: "a", tool: "host:a", situation: "executed", status: "ok", bytes: 1 }],
+  }
+  const store = (tx: Omit<AgentsStoreTransaction, "listDueAgentSchedules" | "getLatestAgentScheduleTrigger" | "listReapItems">): AgentsStoreTransaction => tx
+  expect([reapRuns, progress, store]).toHaveLength(3)
 })

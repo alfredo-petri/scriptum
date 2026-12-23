@@ -68,6 +68,37 @@ it("item 3: a delegator revoked while the run is queued ends it as revoked on th
   expect(await attempts(f, runId)).toBe(0)
 })
 
+it("item 2: stopping a worker, moving its work and withdrawing the delegation are three outcomes, as the manual says", async () => {
+  const f = await fixture(w)
+  const id = "next-worker"
+  const covered = new Set([f.worker.actor.id])
+  w.world.policy.covers.set(f.worker.delegationId!, covered)
+  w.world.policy.grant(f.org.id, `executor:${id}`, execution, languages)
+  const next = { ...f.worker, actor: { id, kind: "agent" as const } }
+  const stopped = await f.open()
+  await revokeExecution(w, f.org, `executor:${f.worker.actor.id}`)
+  expect(refusal(await service.renewLease(f.worker, { runId: stopped.runId, leaseToken: stopped.leaseToken }))).toBe("access_denied")
+  covered.add(id)
+  w.clock.advance(61_000)
+  // Another delegation cannot continue the run; the same one with the new worker can.
+  expect(refusal(await service.claimRun({ ...next, delegationId: "new-delegation" }, { runId: stopped.runId }))).toBe("access_denied")
+  const { leaseToken } = await f.claim(stopped.runId, { worker: next })
+  covered.delete(f.worker.actor.id)
+  await service.advancePolicyVersion(f.org.id)
+  unwrap(await service.renewLease(next, { runId: stopped.runId, leaseToken }))
+  // Taking the holder itself out of the delegation withdraws the authority it was working with.
+  covered.delete(id)
+  await service.advancePolicyVersion(f.org.id)
+  expect(refusal(await service.renewLease(next, { runId: stopped.runId, leaseToken }))).toBe("access_denied:revoked")
+  await expectEnded(w, f.org.id, stopped.runId, "failed", "revoked")
+
+  // Before the first claim the run belongs to no delegation: the revoked one is refused, another one may take it.
+  const queued = await f.start()
+  expect(refusal(await service.claimRun(next, { runId: queued }))).toBe("access_denied")
+  w.world.policy.grant(f.org.id, "delegation:other", execution, languages)
+  await f.claim(queued, { worker: { ...next, delegationId: "other" } })
+})
+
 it.each([
   ["revision", "propose_translation", { result: content("T", "t") }, "translation.complete"],
   ["translation", "propose_revision", { content: content("R", "r") }, "revision.propose"],
