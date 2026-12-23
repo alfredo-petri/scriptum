@@ -4,13 +4,16 @@
 
 ## Install
 
-The AI SDK is an optional peer. Only this entry imports it: without it, everything else works and nothing asks you to install it.
+The AI SDK is an optional peer with the range `~7.1.16`: any 7.1.x from 7.1.16 is accepted. Only this entry imports it: without it, everything else works and nothing asks you to install it.
 
 ```sh
-pnpm add ai@7.1.16
+pnpm add ai@~7.1.16
+# or: npm install ai@~7.1.16
 pnpm add @ai-sdk/your-provider # the provider of your choice
 pnpm add -D @types/json-schema # only if your tsconfig.json does not set skipLibCheck
 ```
+
+With npm, a project that already has a compatible 7.1.x (for example 7.1.18) satisfies the range and npm keeps it. A project with an exact version outside the range (for example 7.1.15) gets a peer conflict unless the same command installs a compatible one: `npm install github:alfredo-petri/scriptum#v0.6.0 ai@~7.1.16`. Avoid `--legacy-peer-deps`: it accepts an untested SDK version.
 
 ## Execute a run
 
@@ -52,9 +55,9 @@ A programming error, such as a broken store, is thrown. Errors, events and telem
 
 1. The descriptions of the host and MCP tools are compared with the frozen ones. A change ends the run as `tool_changed` before the model is called.
 2. The step is reserved. The input is estimated at one token per two bytes, and the granted output is the ceiling given to the model.
-3. The model is called once, with `maxRetries: 0`. If the provider fails before answering with an error that the AI SDK marks as retryable, such as a rate limit or an overload, the executor repeats the call up to twice inside the same step, honoring `retry-after`. Those failures report no usage; the usage of the answer is what the step is charged.
+3. The model is called once, with `maxRetries: 0`. A provider error before any answer is repeated up to twice inside the same step only when the AI SDK marks it retryable and its status is **429**, **503** or **529**; `retry-after-ms`, `retry-after` in seconds and HTTP dates are honored, up to 60 seconds. Those failures report no usage; the usage of the answer is what the step is charged. Other retryable failures (408, 409, 500, 502, 504, transport or timeout), or a `retry-after` above 60 seconds, settle the step with `usage: null` at the reserved value and `finishReason: "other"`, then open a new step, counting in `maxSteps`. The input estimate must fit `maxTokensPerStep`: above it the run ends with `failed`/`worker_failed`, `code: "model_error"`, before any reservation or model call.
 4. Each tool call goes through `callRunTool`. The model sees each tool under a safe name (`mcp:search/web` becomes `mcp_search_web_` plus a hash); approvals, records and your handler always use the real ID.
-5. The conversation is saved, if there is [memory](#memory), and the step is settled with its real usage, even if the run was cancelled or revoked while the tools worked.
+5. The conversation is saved, if there is [memory](#memory), and the step is settled with its real usage, even if the run was cancelled or revoked while the tools worked. Real usage above the configured `maxTokensPerStep` is recorded in full up to 1,000,000,000 tokens per input or output and ends an active run with `budget_exhausted`; above that absolute ceiling it is unknown usage (the reserved value is charged) and the run ends with `model_error`. A `finishReason: "error"` also settles the real usage and ends the run.
 
 The run ends well when the model stops without asking for a tool. Only proposals count: any other text is discarded.
 
@@ -63,7 +66,8 @@ The run ends well when the model stops without asking for a tool. Only proposals
 | Arguments that are not JSON or do not fit the schema | The model reads `invalid_input` and may try again. It counts as a tool call. |
 | A tool that the run does not have | The run ends with `tool_error`, before any call of that answer runs. |
 | An answer cut by length or a content filter | The run ends with `invalid_output`. |
-| `finishReason: "error"`, a permanent error, or a transient one that did not go away | The run ends with `model_error`. An unknown usage is charged at the reserved value. |
+| A retryable error before an answer other than 429/503/529, or a `retry-after` above 60 s | The step settles at the reserved value with `usage: null` and `finishReason: "other"`; a new step continues and counts in `maxSteps`. |
+| `finishReason: "error"`, a permanent error, or 429/503/529 that did not go away | The run ends with `model_error`. Unknown usage is charged at the reserved value. A reported token count above 1,000,000,000 follows the same unknown-usage rule and ends the run; no truncated value is stored. |
 
 While the model or a tool works, the executor renews the lease. A lost lease, a revocation or the end of the active time aborts the call in flight.
 

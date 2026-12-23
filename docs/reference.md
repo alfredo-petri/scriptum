@@ -1,6 +1,6 @@
 # API reference
 
-Public contract of `@alfredo-petri/scriptum` v0.5.0. Everything not listed here is internal.
+Public contract of `@alfredo-petri/scriptum` v0.6.0. Everything not listed here is internal.
 
 ## Imports
 
@@ -216,7 +216,7 @@ Keep `record` fast and non-blocking. If it throws, or returns a promise that rej
 | `mediaPerRevision` | 200 keys |
 | `pageSize` | 100 items per `listPublished` or `listEvents` page |
 
-Execution limits per request are described in the [agent guide](agents.md#limits-and-usage-of-operations).
+Execution limits per request are described in the [agent guide](agents.md#limits-and-usage-of-operations). `settleStep` accepts real usage above `maxTokensPerStep` up to 1,000,000,000 tokens per input or output; `reserveStep` and the configuration still reject values above the configured ceiling.
 
 Automation limits are the ceiling and default of the instance. Values outside the range throw at start-up.
 
@@ -260,7 +260,7 @@ const tools = createAuthoringTools(scriptum, { languages: ["en", "pt-BR"] })
 server.registerTools(tools.map(tool => ({ ...tool, handler: (args, session) => tool.call(contextFrom(session), args) })))
 ```
 
-With `agents: true` the service must come from `createScriptum`; a double or a copy throws `AgentsCapabilityError` (`agents_capability_missing`). It adds `create_skill`, `create_skill_version`, `create_agent`, `create_agent_version`, `activate_agent_version`, `archive_agent`, `get_agent`, `list_agents`, `get_agent_version`, `list_skills`, `get_skill_version`, `set_budget`, `get_budget`, `start_run`, `get_run`, `list_runs`, `cancel_run`, `decide_approval`, `purge_run` and, for delegated workers, `claim_run`, `renew_lease`, `reserve_step`, `settle_step`, `call_run_tool`, `record_tool_result`, `finish_run` and `register_memory_write`. With `schedules: true` it also adds `create_agent_schedule`, `cancel_agent_schedule`, `resume_agent_schedule` and `list_agent_schedules`; a store without schedules throws `agent_scheduler_capability_missing`. Ask a person to confirm the tools with `destructiveHint`: `unpublish`, `archive_agent`, `set_budget`, `cancel_run` and `purge_run`.
+With `agents: true` the service must come from `createScriptum`; a double or a copy throws `AgentsCapabilityError` (`agents_capability_missing`). It adds `create_skill`, `create_skill_version`, `create_agent`, `create_agent_version`, `activate_agent_version`, `archive_agent`, `get_agent`, `list_agents`, `get_agent_version`, `list_skills`, `get_skill_version`, `set_budget`, `get_budget`, `start_run`, `get_run`, `list_runs`, `cancel_run`, `decide_approval`, `purge_run` and, for delegated workers, `claim_run`, `renew_lease`, `reserve_step`, `settle_step`, `call_run_tool`, `record_tool_result`, `finish_run` and `register_memory_write`. With `schedules: true` it also adds `create_agent_schedule`, `cancel_agent_schedule`, `resume_agent_schedule` and `list_agent_schedules`; a store without schedules throws `agent_scheduler_capability_missing`. Ask a person to confirm the tools with `destructiveHint`: `unpublish`, `archive_agent`, `set_budget`, `cancel_run`, `purge_run` and `cancel_agent_schedule`.
 
 Every definition carries `authoring: true`. Keep it when you wrap a tool, and never offer these tools to the model [inside a run](agents.md#tools-and-approval).
 

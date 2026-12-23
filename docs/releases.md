@@ -8,7 +8,7 @@ Adds [agent schedules](agents.md#schedules) and an optional [run executor](execu
 
 1. Replace the instances. 0.5.0 and 0.6.0 may run side by side ([operations](operations.md#upgrading-to-060)).
 2. Review your policy for the new action `agent.schedule`. A policy that allows everything grants it; one with an exhaustive `switch` must handle it.
-3. To use schedules, call `runDueAgentSchedules` from your scheduler. To use the executor, install the optional peer `ai@7.1.16` and import `@alfredo-petri/scriptum/ai`. Without that import nothing needs the AI SDK.
+3. To use schedules, call `runDueAgentSchedules` from your scheduler. To use the executor, install the optional peer `ai@~7.1.16` and import `@alfredo-petri/scriptum/ai`. Without that import nothing needs the AI SDK. With npm, an existing compatible 7.1.x satisfies the range; an exact older version outside it needs a compatible install in the same command (see [install](executor.md#install)).
 
 **New calls:** `createAgentSchedule`, `cancelAgentSchedule`, `resumeAgentSchedule`, `listAgentSchedules` and the host call `runDueAgentSchedules`; `createAuthoringTools(scriptum, { languages, agents: true, schedules: true })`; `runScriptumAgent` and `createRunTools`; the instance limit `scheduleMinIntervalMinutes`.
 
@@ -20,6 +20,8 @@ Adds [agent schedules](agents.md#schedules) and an optional [run executor](execu
 - Tool arguments nested beyond 1,000 levels are `invalid_input`, and other input too deep to validate is too. Before, they were thrown as an error.
 - `regenerateTranslation` refuses an operation created by a run with `conflict`. Before, it created an operation without instructions. Repeating an `intentId` that already worked still returns its operation.
 - Authoring tool schemas list the enabled languages in `enum`.
+- `cancel_agent_schedule` now declares `destructiveHint`; ask a person to confirm it like the other destructive tools.
+- The executor keeps real usage above `maxTokensPerStep` up to 1,000,000,000 tokens and ends with `budget_exhausted`; above the absolute ceiling it charges unknown usage and ends with `model_error`. It repeats in the same step only provider errors 429/503/529 before an answer with `retry-after` up to 60 s; other retryable failures settle the reservation and open a new step, counted in `maxSteps`.
 - Custom stores written for 0.5.0 keep working. Without the three new primitives, schedule commands answer `unavailable`.
 - `migrate` keeps its signature and result. Remember that since 0.5.0 it waits **at most 5 seconds** for each lock by default, instead of indefinitely: retry it, or raise `lockTimeoutMs`.
 

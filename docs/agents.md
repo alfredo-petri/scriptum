@@ -66,7 +66,7 @@ await scriptum.setBudget(editor, { limitMicros: 5_000_000, expectedLimitMicros: 
 await scriptum.setBudget(editor, { agentId, limitMicros: 1_000_000, expectedLimitMicros: null }) // optional
 ```
 
-Months are UTC and new ones inherit the ceiling. Every model call reserves its worst case and settles its real cost, computed by Scriptum from the reported tokens and the price frozen in the run, rounded up once per step. A lower ceiling applies to the next reservation. Real usage above the reservation is always recorded and ends the run with `budget_exhausted`. The usage of `completeTranslation` is added to the organization month without ever being refused.
+Months are UTC and new ones inherit the ceiling. Every model call reserves its worst case and settles its real cost, computed by Scriptum from the reported tokens and the price frozen in the run, rounded up once per step. A lower ceiling applies to the next reservation. Real usage is never truncated: usage above the reservation, and usage above the instance `maxTokensPerStep` up to the absolute ceiling of 1,000,000,000 tokens per input or output, is recorded in full and ends an active run with `budget_exhausted`. `reserveStep` and the configuration still refuse a value above the configured per-step ceiling with `invalid_input`; a token count above the absolute ceiling is treated as unknown usage. The usage of `completeTranslation` is added to the organization month without ever being refused.
 
 ## Start and follow a run
 
@@ -103,7 +103,7 @@ Call [`runDueAgentSchedules`](#host-jobs) from your scheduler. For each schedule
 - **The owner is authorized again.** If the person lost access, no run starts and the schedule is `suspended`.
 - **A failure keeps the window due**, for example without a budget or with an unknown model. It is retried on every cycle. Repeated failures emit another `agent_schedule.failed` only when the window or the error code changes. `listAgentSchedules` shows it as a `nextRunAt` in the past.
 
-`resumeAgentSchedule` reactivates a suspended schedule once its owner is allowed again. Another person may call it, but the owner, and so the authority of the runs, never changes. `cancelAgentSchedule` is final and erases the task; runs already started go on. `reapRuns` cancels the schedules of an archived agent.
+`resumeAgentSchedule` reactivates a suspended schedule once its owner is allowed again. Another person may call it, but the owner, and so the authority of the runs, never changes. `cancelAgentSchedule` is final and erases the task; runs already started go on. Its MCP tool, `cancel_agent_schedule`, carries `destructiveHint`: ask a person to confirm it first. `reapRuns` cancels the schedules of an archived agent.
 
 A run that nobody can execute any more also holds its schedule, but never beyond its own `maxRunAgeMs` (14 days by default): lower it in `limits` for frequent schedules, and [cancel the run](#stop-a-worker-or-revoke-access) to free the next window at once.
 
@@ -114,7 +114,7 @@ This is what the [executor](executor.md) does for you. The worker is an `agent` 
 1. **`claimRun({ runId, leaseMs? })`** starts an attempt and returns `leaseToken`, the frozen `snapshot` (task, model, tools, limits), instructions, skills and `progress`. Consume the approved calls in `progress.toolCalls` before calling the model: each has its `stepIndex` and `argsCanonical`. `progress.lastSettledStepIndex` names the only step whose saved conversation you may load.
 2. **`reserveStep({ runId, leaseToken, stepIndex, estimatedInputTokens })`** before every model call. Start at `progress.nextStepIndex` and pass `grantedMaxOutputTokens` to the model.
 3. **`callRunTool({ …, stepIndex, toolCallId, tool, args })`** for every tool call of the answer, while the step is open. If the arguments are not JSON, omit `args` and send `inputError` (any value; the text is not stored).
-4. **`settleStep({ …, stepIndex, usage, durationMs, finishReason })`** after the model call. Use `usage: null` when the provider reported nothing: the reserved value is charged. Go on only while `run.state` is `running`. `finishReason: "error"` ends the run; see [model errors](#model-errors).
+4. **`settleStep({ …, stepIndex, usage, durationMs, finishReason })`** after the model call. Use `usage: null` when the provider reported nothing: the reserved value is charged. Real usage above the configured `maxTokensPerStep` is accepted up to 1,000,000,000 tokens and charges its real cost; above that absolute ceiling treat it as unknown usage and end the run. Go on only while `run.state` is `running`. `finishReason: "error"` ends the run; see [model errors](#model-errors).
 5. **`finishRun({ …, outcome, code? })`** at the end.
 
 `callRunTool` answers one of four kinds:
@@ -130,10 +130,12 @@ External effects happen **at least once**: if the worker dies between the effect
 
 ### Model errors
 
-`settleStep` with `finishReason: "error"` ends the run as `failed` with `endReason: "worker_failed"`. A `finishRun` after it answers `conflict` with reason `worker_failed`. Use it only when you give up. For a transient error, such as a timeout or a rate limit, either:
+`settleStep` with `finishReason: "error"` ends the run as `failed` with `endReason: "worker_failed"`. A `finishRun` after it answers `conflict` with reason `worker_failed`. Use it only when you give up. For a provider failure before any answer:
 
-- repeat the model call inside the same step, before `settleStep`, and settle the usage of all tries together; or
-- settle the step with `finishReason: "other"` (and `usage: null` if the provider reported nothing), then reserve the next `stepIndex`. This spends one of `maxSteps`.
+- a rate limit or overload whose status is **429**, **503** or **529** did not charge the request: repeat the model call inside the same step, before `settleStep`, only while `retry-after` is at most 60 seconds. `retry-after` may be milliseconds, seconds or an HTTP date;
+- any other retryable failure (408, 409, 500, 502, 504, transport or timeout), or a `retry-after` above 60 seconds, may have been charged: do not repeat it in the same step. Settle with `usage: null` (the reserved value is charged) and `finishReason: "other"`, then reserve the next `stepIndex`. This spends one of `maxSteps`.
+
+The executor follows exactly these rules.
 
 ### Approvals
 
@@ -154,6 +156,8 @@ Repeat any call whose answer you lost: reservations, settlements, tool calls and
 | `timeoutMs` | 600,000 of active time (waiting does not count) | `deadline` |
 | `maxRunAgeMs` | 14 days since `startRun` | `max_age` |
 | `leaseMs`, `allowedSeconds`, `approvalMs` | 60,000, 60, 7 days | lease, external window, approval expiry |
+
+`settleStep` accepts real usage above `maxTokensPerStep` up to the absolute ceiling of 1,000,000,000 tokens per input or output; `reserveStep` and the configuration still reject values above the configured ceiling.
 
 Limits only narrow: instance → version → run. `retentionDays`, `maxTokensPerStep` and `maxPriceMicrosPerMillion` belong to the instance. See all ranges in the [reference](reference.md#limits).
 
