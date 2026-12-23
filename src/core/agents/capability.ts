@@ -5,6 +5,8 @@ export interface AgentPorts {
   models: ModelRegistryPort | undefined
   tools: ToolRegistryPort | undefined
   memory: RunMemoryPort | undefined
+  /** The store of this instance keeps agent schedules. */
+  schedules: boolean
 }
 
 const AGENTS_RUNNER = Symbol("scriptum.agents-runner")

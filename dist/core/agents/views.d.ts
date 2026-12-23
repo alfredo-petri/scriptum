@@ -1,6 +1,6 @@
 import type { Content, JsonObject, ProposalState, RevisionState } from "../types.ts";
 import type { EndReason } from "./constants.ts";
-import type { AgentRecord, ApprovalRecord, RunRecord, RunToolCallRecord } from "./contracts.ts";
+import type { AgentRecord, AgentScheduleRecord, ApprovalRecord, RunRecord, RunToolCallRecord } from "./contracts.ts";
 import type { RunLimits } from "./lifecycle.ts";
 import type { FixedTool, FrozenTool } from "./tools.ts";
 /**
@@ -24,6 +24,40 @@ export type RunTaskShape = {
     targetBaseRevisionId: string | null;
     input?: JsonObject;
 };
+/** Task of a schedule: the current revisions are resolved and frozen at every occurrence. */
+export type RunTaskTemplate = {
+    kind: "revision";
+    postId: string;
+    targetLanguage: string;
+    readLanguages?: string[];
+    input?: JsonObject;
+} | {
+    kind: "translation";
+    postId: string;
+    sourceLanguage: string;
+    targetLanguage: string;
+    input?: JsonObject;
+};
+export interface CreateAgentScheduleInput {
+    agentId: string;
+    agentVersionId: string;
+    task: RunTaskTemplate;
+    intervalMinutes: number;
+    /** ISO instant with a time zone; every window is a whole number of intervals away from it. */
+    startAt: string;
+    limits?: Partial<RunLimits>;
+}
+export interface AgentScheduleSummary {
+    scheduleId: string;
+    agentId: string;
+    agentVersionId: string;
+    ownerId: string;
+    intervalMinutes: number;
+    startAt: Date;
+    state: AgentScheduleRecord["state"];
+    /** Next window; in the past while the last occurrence keeps failing, `null` unless active. */
+    nextRunAt: Date | null;
+}
 export interface Page<T> {
     items: T[];
     cursor: string | null;
@@ -354,6 +388,14 @@ export interface ReapReport {
     runs: {
         examined: number;
         processed: number;
+        skipped: number;
+        unavailable: number;
+        internal_error: number;
+    };
+    /** Schedules of archived agents. Always present since 0.6.0; optional so that doubles written for 0.5 still compile. */
+    schedules?: {
+        examined: number;
+        cancelled: number;
         skipped: number;
         unavailable: number;
         internal_error: number;

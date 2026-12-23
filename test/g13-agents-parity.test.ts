@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto"
 import { afterAll, beforeAll, expect, it } from "vitest"
-import { AgentsCapabilityError, type AgentsRunner, type Context, type Result, type Scriptum, type TelemetryEvent } from "../src/index.ts"
+import { AGENTS_STORE, AgentsCapabilityError, createScriptum, type AgentsRunner, type Context, type Result, type Scriptum, type Store, type TelemetryEvent } from "../src/index.ts"
+import { createPostgresStore } from "../src/postgres/index.ts"
 import {
-  createAuthoringTools, type AgentAuthoringToolsOptions, type AuthoringTool, type AuthoringToolDescriptor, type AuthoringToolsOptions,
+  createAuthoringTools, type AgentAuthoringToolsOptions, type AgentSchedulerAuthoringToolsOptions, type AuthoringTool, type AuthoringToolDescriptor, type AuthoringToolsOptions,
 } from "../src/mcp/index.ts"
 import {
   createAgentsWorld, delegation, fixture, footprint, refusal, revokeExecution, settled, unitModel,
   type AgentsWorld, type Fixture, type Service,
 } from "./support/agents.ts"
-import { content, unwrap } from "./support/world.ts"
+import { blocks, content, unwrap } from "./support/world.ts"
 
 const languages = ["en", "pt-BR", "es"]
 let w: AgentsWorld
@@ -309,7 +310,19 @@ it("G14: the opt-in is explicit, needs the capability of a real service and shar
   expect(code(() => createAuthoringTools({ ...service }, optIn))).toBe("agents_capability_missing")
   expect(code(() => createAuthoringTools({ startRun: service.startRun } as never, optIn))).toBe("agents_capability_missing")
   expect(code(() => createAuthoringTools(service, { ...options, schedules: true } as never))).toBe("schedules_requires_agents")
-  expect(code(() => createAuthoringTools(service, { ...options, agents: true, schedules: true } as never))).toBe("agent_scheduler_capability_missing")
+  // A store written for 0.5 gives the agent commands without the schedules.
+  const current = createPostgresStore({ pool: w.world.db.pool() })
+  const older = { ...current, [AGENTS_STORE]: { version: 1, primitives: current[AGENTS_STORE].primitives.slice(0, -3) } }
+  const withoutSchedules = createScriptum({ store: older as unknown as Store, policy: w.world.policy, blocks, languages })
+  expect(createAuthoringTools(withoutSchedules, optIn)).toHaveLength(56)
+  expect(code(() => createAuthoringTools(withoutSchedules, { ...options, agents: true, schedules: true }))).toBe("agent_scheduler_capability_missing")
+  const scheduling: AgentSchedulerAuthoringToolsOptions = { ...options, agents: true, schedules: true }
+  expect(createAuthoringTools(service, scheduling).slice(all.length).map(tool => tool.name)).toEqual([
+    "create_agent_schedule", "cancel_agent_schedule", "resume_agent_schedule", "list_agent_schedules"])
+  // @ts-expect-error schedules need the AgentScheduler capability
+  void (() => createAuthoringTools(service as Scriptum & AgentsRunner, scheduling))
+  // @ts-expect-error schedules without agents
+  void (() => createAuthoringTools(service, { ...options, schedules: true }))
   expect(createAuthoringTools({ ...service }, options)).toHaveLength(29)
   expect(Object.keys(service).some(key => key.includes("agents"))).toBe(false)
 })

@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto"
 import { expect } from "vitest"
 import type {
-  AgentsRunner, AgentsStore, AgentsStoreTransaction, Context, DueRunner, ModelRegistryPort, PolicyAction, Result, RunMemoryPort, Scriptum, ToolRegistryPort,
+  AgentScheduler, AgentsRunner, AgentsStore, AgentsStoreTransaction, Context, DueRunner, ModelRegistryPort, PolicyAction, Result, RunMemoryPort, Scriptum, ToolRegistryPort,
 } from "../../src/index.ts"
 import { createPostgresStore } from "../../src/postgres/index.ts"
 import { createWorld, organization, publishedPair, unwrap, type Organization, type World, type WorldOptions } from "./world.ts"
 
-export type Service = Scriptum & DueRunner & AgentsRunner
+export type Service = Scriptum & DueRunner & AgentsRunner & AgentScheduler
 type Model = NonNullable<Awaited<ReturnType<ModelRegistryPort["describe"]>>>
 type Tool = NonNullable<Awaited<ReturnType<ToolRegistryPort["describe"]>>>
 type Value<K extends keyof AgentsRunner> = Extract<Awaited<ReturnType<AgentsRunner[K]>>, { ok: true }> extends { value: infer V } ? V : never

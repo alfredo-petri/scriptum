@@ -4,12 +4,13 @@ import { checkDefinition, checkDocument, DOCUMENT_FORMAT } from "./blocks.js";
 import { conflict, fail, Failure } from "./failure.js";
 import { AGENTS_STORE, ANY_LANGUAGE } from "./types.js";
 import { markAgentsRunner } from "./agents/capability.js";
-import { AGENTS_STORE_PRIMITIVES, } from "./agents/contracts.js";
-import { AGENT_DEFAULTS, INHERIT_LIMIT_KEYS, MAX_PERIOD_MICROS, MAX_SAFE_BIGINT, periodOf, safeNumberOrNull } from "./agents/constants.js";
+import { AGENT_SCHEDULER_PRIMITIVES, AGENTS_STORE_PRIMITIVES, } from "./agents/contracts.js";
+import { AGENT_DEFAULTS, INHERIT_LIMIT_KEYS, MAX_PERIOD_MICROS, MAX_SAFE_BIGINT, MAX_SCHEDULE_INTERVAL_MINUTES, periodOf, safeNumberOrNull } from "./agents/constants.js";
 import { AgentsRetentionRequiredError, AgentsStoreRequiredError } from "./agents/errors.js";
 import { validateToolInputSchema } from "./agents/json-schema.js";
 import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, queuedEvent, runLimits, settleSteps } from "./agents/lifecycle.js";
 import { descriptorHash, isFixedTool } from "./agents/tools.js";
+import { createScheduler, endAgentSchedule } from "./agents/scheduler.js";
 import { createWorkerCommands, runTotals } from "./agents/worker.js";
 import { bytes as jsonBytes, digest, effectiveLimits, id, isStorable, parseInput, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.js";
 import { packageVersion } from "./version.js";
@@ -26,6 +27,7 @@ const AUTHORING_TOOL_NAMES = new Set([
     "set_budget", "get_budget", "start_run", "get_run", "list_runs", "cancel_run", "decide_approval",
     "purge_run", "claim_run", "renew_lease", "reserve_step", "settle_step", "call_run_tool",
     "record_tool_result", "finish_run", "register_memory_write",
+    "create_agent_schedule", "cancel_agent_schedule", "resume_agent_schedule", "list_agent_schedules",
 ]);
 const isAuthoringToolName = (toolId) => {
     if (AUTHORING_TOOL_NAMES.has(toolId))
@@ -41,7 +43,9 @@ function validAgentsStore(store) {
         return null;
     if (!AGENTS_STORE_PRIMITIVES.every(name => marker.primitives.includes(name)))
         return null;
-    if (marker.primitives.length !== AGENTS_STORE_PRIMITIVES.length)
+    // Stores written for 0.5 list only the base primitives; anything outside both lists is an unknown capability.
+    const known = [...AGENTS_STORE_PRIMITIVES, ...AGENT_SCHEDULER_PRIMITIVES];
+    if (new Set(marker.primitives).size !== marker.primitives.length || !marker.primitives.every(name => known.includes(name)))
         return null;
     return typeof store.transaction === "function" ? store : null;
 }
@@ -113,6 +117,7 @@ function validateAgentsOptions(options, hasStore) {
     int(limits.leaseMs, 10_000, 600_000, "leaseMs");
     int(limits.retentionDays, 1, 3_650, "retentionDays");
     int(limits.maxRunAgeMs, 1, Number.MAX_SAFE_INTEGER, "maxRunAgeMs");
+    int(limits.scheduleMinIntervalMinutes, AGENT_DEFAULTS.scheduleMinIntervalMinutes, MAX_SCHEDULE_INTERVAL_MINUTES, "scheduleMinIntervalMinutes");
     validateOption(limits.maxRunAgeMs >= limits.timeoutMs && limits.maxRunAgeMs >= limits.approvalMs, "limits.maxRunAgeMs must be at least timeoutMs and approvalMs");
 }
 const POLICY_ATTEMPTS = 3;
@@ -252,36 +257,47 @@ function decodeRetentionCursor(organizationId, cursor) {
     }
     return { endedAt: body.t, id: body.id };
 }
-function encodeReapCursor(organizationId, runId) {
-    return encodeCursor({ v: 1, k: "reapRuns", organizationId, runId });
+function encodeSchedulesCursor(organizationId, idValue) {
+    return encodeCursor({ v: 1, k: "agentSchedules", o: tenant(organizationId), id: idValue });
 }
+function decodeSchedulesCursor(organizationId, cursor) {
+    const body = decodeCursor(cursor);
+    if (body.v !== 1 || body.k !== "agentSchedules" || body.o !== tenant(organizationId) || !id.safeParse(body.id).success) {
+        return fail("invalid_input", "The cursor does not belong to this listing", [{ path: "cursor", message: "Invalid cursor" }]);
+    }
+    return { id: body.id };
+}
+/** Body of a cursor that rotates over every organization; the shape must match exactly. */
+function decodeHostCursor(cursor, runner, keys) {
+    const body = decodeCursor(cursor);
+    const { organizationId } = body;
+    if (body.k !== runner || Object.keys(body).sort().join(",") !== keys || typeof organizationId !== "string" || organizationId.length < 1 || organizationId.length > 200) {
+        return fail("invalid_input", `Unknown or malformed ${runner} cursor`, [{ path: "cursor", message: "Pass back a cursor returned by Scriptum" }]);
+    }
+    return { ...body, organizationId };
+}
+function decodeDueSchedulesCursor(cursor) {
+    const body = decodeHostCursor(cursor, "runDueAgentSchedules", "id,k,organizationId,v");
+    if (body.v !== 1 || !id.safeParse(body.id).success)
+        return fail("invalid_input", "Unknown or malformed runDueAgentSchedules cursor");
+    return { organizationId: body.organizationId, id: body.id };
+}
+/** Version 1, written by 0.5, only named runs; it is the same position in the rotation that also covers schedules. */
 function decodeReapCursor(cursor) {
-    const invalid = () => fail("invalid_input", "Unknown or malformed reapRuns cursor", [{ path: "cursor", message: "Pass back a cursor returned by Scriptum" }]);
-    if (!cursor.startsWith("c1."))
-        return invalid();
-    let body;
-    try {
-        const parsed = JSON.parse(Buffer.from(cursor.slice(3), "base64url").toString("utf8"));
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-            return invalid();
-        body = parsed;
+    const legacy = decodeCursor(cursor).v === 1;
+    const body = decodeHostCursor(cursor, "reapRuns", legacy ? "k,organizationId,runId,v" : "id,k,kind,organizationId,v");
+    const [kind, position] = legacy ? ["run", body.runId] : [body.kind, body.id];
+    if ((!legacy && body.v !== 2) || (kind !== "run" && kind !== "schedule") || !id.safeParse(position).success) {
+        return fail("invalid_input", "Unknown or malformed reapRuns cursor");
     }
-    catch {
-        return invalid();
-    }
-    if (Object.keys(body).sort().join(",") !== "k,organizationId,runId,v")
-        return invalid();
-    if (body.v !== 1 || body.k !== "reapRuns" || typeof body.organizationId !== "string"
-        || body.organizationId.length < 1 || body.organizationId.length > 200
-        || typeof body.runId !== "string" || !id.safeParse(body.runId).success)
-        return invalid();
-    return { organizationId: body.organizationId, runId: body.runId };
+    return { organizationId: body.organizationId, kind, id: position };
 }
 export function createScriptum(options) {
     const { store, policy, blocks, telemetry } = options;
     const agentsStore = validAgentsStore(store);
     validateAgentsOptions(options, agentsStore !== null);
     const agentsEnabled = options.agents?.enabled === true;
+    const schedulesSupported = agentsStore !== null && AGENT_SCHEDULER_PRIMITIVES.every(name => agentsStore[AGENTS_STORE].primitives.includes(name));
     const registry = options.content;
     if (!registry && !blocks)
         throw new Error("createScriptum needs a block registry (`content`) or a `blocks` schema");
@@ -336,6 +352,40 @@ export function createScriptum(options) {
             }
             finish(failure.error.code);
             return { ok: false, error: failure.error };
+        }
+    }
+    /** Frame of a host batch: one invocation event, input errors as results, a transient listing failure as retryable. */
+    async function hostBatch(name, work) {
+        const started = performance.now();
+        const finish = (outcome) => emitTelemetry({ command: name, outcome, durationMs: Math.round(performance.now() - started), policyAttempts: 0, packageVersion });
+        try {
+            const value = await work();
+            finish("ok");
+            return { ok: true, value };
+        }
+        catch (error) {
+            const failure = error instanceof Failure ? error : isTransient(error) ? new Failure("unavailable", `${name} could not be completed; retry`) : null;
+            finish(failure?.error.code ?? "internal_error");
+            if (!failure)
+                throw error;
+            return { ok: false, error: failure.error };
+        }
+    }
+    /** One item of a host batch: its defects are contained and reported, so the rotation goes on. */
+    async function hostItem(name, work) {
+        const started = performance.now();
+        let policyAttempts = 0;
+        const finish = (result, outcome) => {
+            emitTelemetry({ command: name, outcome, durationMs: Math.round(performance.now() - started), policyAttempts, packageVersion });
+            return result;
+        };
+        try {
+            const { result, outcome = "ok" } = await work(() => { policyAttempts += 1; });
+            return finish(result, outcome);
+        }
+        catch (error) {
+            const outcome = isTransientError(error) ? "unavailable" : "internal_error";
+            return finish(outcome, outcome);
         }
     }
     function parse(schema, value) {
@@ -954,6 +1004,34 @@ export function createScriptum(options) {
         }
         return narrowed;
     }
+    /** Freezes version, model, tools and limits in a new run; null when the delegator already used the intent. */
+    async function insertQueuedRun(atx, org, { version, scope, ...run }) {
+        const skills = [];
+        for (const skillVersionId of version.skillVersionIds) {
+            const skill = (await atx.getSkillVersion(org, skillVersionId)) ?? fail("unavailable", "A frozen skill version is missing");
+            // Runs keep shared references only; instructions stay only in the version catalog (R10).
+            skills.push({ skillVersionId: skill.id, skillId: skill.skillId, number: skill.number });
+        }
+        const fixedTools = [];
+        const toolDescriptors = [];
+        for (const tool of version.tools) {
+            if (typeof tool.toolId !== "string")
+                continue;
+            if (tool.source === "scriptum")
+                fixedTools.push(tool.toolId);
+            else
+                toolDescriptors.push(tool);
+        }
+        const record = {
+            ...run, limits: { ...run.limits }, id: randomUUID(), delegationId: null, agentId: version.agentId, agentVersionId: version.id, agentVersion: String(version.number),
+            skills, fixedTools, toolDescriptors, state: "queued", endReason: null, currentAttempt: 0, ...scope,
+            createdAt: now(), startedAt: null, endedAt: null, purgedAt: null, activeMs: 0, activeSince: null, leaseHash: null, leaseExpiresAt: null,
+        };
+        if (!(await atx.insertRun(org, record)))
+            return null;
+        await atx.insertRunMemory(org, record.id);
+        return record;
+    }
     async function described(ask) {
         try {
             return { value: await ask() ?? null };
@@ -1289,6 +1367,26 @@ export function createScriptum(options) {
             return expiring.length > 0 || orphans.length > 0 || leaseLost || requeued ? "processed" : "skipped";
         });
     }
+    /** Cancels an open schedule of an archived agent, in the lock order of every schedule write. */
+    const reapScheduleItem = (org, item) => store.transaction(async (tx) => {
+        const atx = tx;
+        await atx.lockPolicyVersion(org); // shared lock only for global ordering (exception vii)
+        const agent = await atx.lockAgent(org, item.agentId, "share");
+        const schedule = await atx.getAgentSchedule(org, item.id, "update");
+        if (agent?.state !== "archived" || !schedule || schedule.state === "cancelled")
+            return "skipped";
+        await tx.insertEvent(org, await endAgentSchedule(atx, org, item.id, now()));
+        return "cancelled";
+    });
+    const scheduler = createScheduler({
+        store, policy, enabled: agentsEnabled, supported: schedulesSupported, scheduleDays: limits.scheduleDays, input, now, command, parse, human, actor,
+        authorized, decide, startRunChecks, taskReadChecks, normalizeTask: normalizeTaskInfo, describeModel, frozenModel, insertQueuedRun, reapRun: reapRunItem,
+        narrowLimits: (ceiling, overrides) => narrowLimits(ceiling, overrides, "agent version"), hostBatch, hostItem,
+        cursor: {
+            encodeList: encodeSchedulesCursor, decodeList: decodeSchedulesCursor, decodeDue: decodeDueSchedulesCursor,
+            encodeDue: ({ organizationId, id }) => encodeCursor({ v: 1, k: "runDueAgentSchedules", organizationId, id }),
+        },
+    });
     const worker = createWorkerCommands({
         store, policy, tools: options.agents?.tools, enabled: agentsEnabled, maxTokensPerStep: agentLimits.maxTokensPerStep,
         requireApproval: { tools: options.agents?.requireApproval?.tools ?? [], effects: options.agents?.requireApproval?.effects ?? [] },
@@ -2563,50 +2661,22 @@ export function createScriptum(options) {
                 if (prepared?.versionId !== version.id)
                     return RETRY;
                 const capability = frozenModel(prepared.capability, prepared.model);
-                const skills = [];
-                for (const skillVersionId of version.skillVersionIds) {
-                    const skill = (await atx.getSkillVersion(org, skillVersionId)) ?? fail("unavailable", "A frozen skill version is missing");
-                    // Runs keep shared references only; instructions stay only in the version catalog (R10).
-                    skills.push({ skillVersionId: skill.id, skillId: skill.skillId, number: skill.number });
-                }
-                const fixedTools = [];
-                const toolDescriptors = [];
-                for (const tool of version.tools) {
-                    const record = tool;
-                    if (typeof record.toolId !== "string")
-                        continue;
-                    if (record.source === "scriptum")
-                        fixedTools.push(record.toolId);
-                    else
-                        toolDescriptors.push(tool);
-                }
-                const limitsOfRun = narrowLimits(runLimits(version), data.limits === undefined ? undefined : parsePrefixed(input.runLimits, data.limits, "limits"), "agent version");
+                const limits = narrowLimits(runLimits(version), data.limits === undefined ? undefined : parsePrefixed(input.runLimits, data.limits, "limits"), "agent version");
                 const budgetScope = await atx.getBudgetScope(org, null, false);
                 if (!budgetScope || budgetScope.limitMicros === null) {
                     return conflict("budget_unconfigured", "The organization budget is not configured");
                 }
-                const runId = randomUUID();
-                const createdAt = now();
-                const run = {
-                    id: runId, intentId: data.intentId, intentPayloadHash: payloadHash, delegatorId: ctx.actor.id,
-                    delegationId: null, agentId: data.agentId, agentVersionId: versionId, agentVersion: String(version.number),
-                    capability, limits: limitsOfRun, skills, fixedTools, toolDescriptors,
-                    state: "queued", endReason: null, currentAttempt: 0, taskKind: scope.taskKind, postId: scope.postId,
-                    sourceLanguage: scope.sourceLanguage, targetLanguage: scope.targetLanguage, readLanguages: scope.readLanguages,
-                    taskInput, createdAt, startedAt: null, endedAt: null, purgedAt: null, activeMs: 0, activeSince: null,
-                    leaseHash: null, leaseExpiresAt: null,
-                };
-                if (!(await atx.insertRun(org, run))) {
+                const run = await insertQueuedRun(atx, org, {
+                    delegatorId: ctx.actor.id, intentId: data.intentId, intentPayloadHash: payloadHash, version, scope, taskInput, capability, limits,
+                });
+                if (!run) {
                     const raced = await atx.findRunByIntent(org, ctx.actor.id, data.intentId);
                     if (!raced || raced.intentPayloadHash !== payloadHash)
                         return fail("key_conflict", "The same intent was used with a different payload");
                     return { runId: raced.id, state: raced.state, agentId: raced.agentId, agentVersionId: raced.agentVersionId };
                 }
-                await atx.insertRunMemory(org, runId);
-                await tx.insertEvent(org, {
-                    type: "run.queued", postId: null, data: { runId, agentId: data.agentId, agentVersionId: versionId },
-                });
-                return { runId, state: "queued", agentId: data.agentId, agentVersionId: versionId };
+                await tx.insertEvent(org, queuedEvent(run));
+                return { runId: run.id, state: "queued", agentId: run.agentId, agentVersionId: run.agentVersionId };
             }, async () => {
                 // A repeated intent returns its run even while the model registry is down.
                 const target = await read(async (tx) => {
@@ -2848,6 +2918,7 @@ export function createScriptum(options) {
             });
         }),
         ...worker,
+        ...scheduler,
         purgeRun: (ctx, raw) => command("purgeRun", ctx, async (meter) => {
             const { runId } = parse(input.runRef, raw);
             human(ctx);
@@ -3013,85 +3084,39 @@ export function createScriptum(options) {
             }
         },
         reapRuns: async (raw) => {
-            const started = performance.now();
-            const finishInvocation = (outcome) => {
-                emitTelemetry({
-                    command: "reapRuns", outcome,
-                    durationMs: Math.round(performance.now() - started), policyAttempts: 0, packageVersion,
-                });
-            };
             if (!agentsStore)
                 return { ok: false, error: new Failure("unavailable", "This store does not support AgentsStore").error };
-            try {
-                let data;
-                try {
-                    data = parse(input.reapRuns, raw);
-                }
-                catch (error) {
-                    if (error instanceof Failure) {
-                        finishInvocation(error.error.code);
-                        return { ok: false, error: error.error };
+            return hostBatch("reapRuns", async () => {
+                const { limit, cursor } = parse(input.hostBatch, raw);
+                const after = cursor ? decodeReapCursor(cursor) : null;
+                const rows = await read(async (tx) => {
+                    const atx = tx;
+                    if (schedulesSupported)
+                        return atx.listReapItems(after, limit + 1);
+                    const listed = await atx.listRunsForReap(after && { organizationId: after.organizationId, runId: after.id }, limit + 1);
+                    return listed.map(({ organizationId, id, agentId }) => ({ organizationId, kind: "run", id, agentId }));
+                });
+                const examined = rows.slice(0, limit);
+                const runs = { examined: 0, processed: 0, skipped: 0, unavailable: 0, internal_error: 0 };
+                const schedules = { examined: 0, cancelled: 0, skipped: 0, unavailable: 0, internal_error: 0 };
+                for (const item of examined) {
+                    if (item.kind === "run") {
+                        runs.examined += 1;
+                        runs[await hostItem("reapRuns.item", async () => ({ result: await reapRunItem(item.organizationId, item) }))] += 1;
                     }
-                    throw error;
-                }
-                const decoded = data.cursor ? decodeReapCursor(data.cursor) : null;
-                let candidates;
-                try {
-                    candidates = await read(tx => tx.listRunsForReap(decoded ? { organizationId: decoded.organizationId, runId: decoded.runId } : null, data.limit + 1));
-                }
-                catch (error) {
-                    if (error instanceof Failure && (error.error.code === "invalid_input" || error.error.code === "unavailable")) {
-                        finishInvocation(error.error.code);
-                        return { ok: false, error: error.error };
+                    else {
+                        schedules.examined += 1;
+                        schedules[await hostItem("reapRuns.item", async () => ({ result: await reapScheduleItem(item.organizationId, item) }))] += 1;
                     }
-                    if (isTransient(error)) {
-                        finishInvocation("unavailable");
-                        return { ok: false, error: new Failure("unavailable", "Cannot list runs for reap").error };
-                    }
-                    finishInvocation("internal_error");
-                    throw error;
-                }
-                const examined = candidates.slice(0, data.limit);
-                const hasMore = candidates.length > data.limit;
-                const counts = { examined: 0, processed: 0, skipped: 0, unavailable: 0, internal_error: 0 };
-                for (const row of examined) {
-                    const itemStarted = performance.now();
-                    let outcome = "skipped";
-                    try {
-                        outcome = await reapRunItem(row.organizationId, row);
-                    }
-                    catch (error) {
-                        outcome = isTransientError(error) ? "unavailable" : "internal_error";
-                    }
-                    counts.examined += 1;
-                    counts[outcome] += 1;
-                    emitTelemetry({
-                        command: "reapRuns.item",
-                        outcome: outcome === "internal_error" ? "internal_error" : outcome === "unavailable" ? "unavailable" : "ok",
-                        durationMs: Math.round(performance.now() - itemStarted),
-                        policyAttempts: 0,
-                        packageVersion,
-                    });
                 }
                 const last = examined.at(-1);
-                const cursor = hasMore && last ? encodeReapCursor(last.organizationId, last.id) : null;
-                finishInvocation("ok");
-                return { ok: true, value: { runs: counts, cursor } };
-            }
-            catch (error) {
-                if (error instanceof Failure) {
-                    finishInvocation(error.error.code);
-                    return { ok: false, error: error.error };
-                }
-                if (isTransient(error)) {
-                    finishInvocation("unavailable");
-                    return { ok: false, error: new Failure("unavailable", "reapRuns could not be completed; retry").error };
-                }
-                finishInvocation("internal_error");
-                throw error;
-            }
+                const next = rows.length > limit && last ? encodeCursor({ v: 2, k: "reapRuns", organizationId: last.organizationId, kind: last.kind, id: last.id }) : null;
+                return { runs, schedules, cursor: next };
+            });
         },
         advancePolicyVersion: organizationId => store.transaction(tx => tx.advancePolicyVersion(organizationId)),
     };
-    return markAgentsRunner(service, { models: options.agents?.models, tools: options.agents?.tools, memory: options.agents?.memory });
+    return markAgentsRunner(service, {
+        models: options.agents?.models, tools: options.agents?.tools, memory: options.agents?.memory, schedules: schedulesSupported,
+    });
 }

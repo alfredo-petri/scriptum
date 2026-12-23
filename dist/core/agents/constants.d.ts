@@ -17,7 +17,10 @@ export declare const AGENT_DEFAULTS: {
     readonly retentionDays: 30;
     readonly maxTokensPerStep: 1000000;
     readonly maxPriceMicrosPerMillion: 1000000000;
+    readonly scheduleMinIntervalMinutes: 15;
 };
+/** Longest interval of an agent schedule: one week. */
+export declare const MAX_SCHEDULE_INTERVAL_MINUTES = 10080;
 export type EffectiveAgentLimits = {
     [K in keyof typeof AGENT_DEFAULTS]: number;
 };

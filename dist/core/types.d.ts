@@ -1,7 +1,7 @@
 import type { StoreTransaction } from "./store.ts";
-import type { AgentProposalRecord, AgentRecord, AgentVersionRecord, ApprovalRecord, AgentScheduleRecord, BudgetPeriodRecord, BudgetScopeRecord, OrganizationRunRecord, RetentionAttemptRecord, RetentionCandidateRecord, RetentionDecisionRecord, RunAttemptRecord, RunCursorRecord, RunMemoryRecord, RunPatch, RunRecord, RunStepRecord, RunToolCallRecord, SkillRecord, SkillVersionRecord } from "./agents/contracts.ts";
+import type { AgentProposalRecord, AgentRecord, AgentVersionRecord, ApprovalRecord, AgentScheduleRecord, BudgetPeriodRecord, BudgetScopeRecord, OrganizationRunRecord, ReapItemRecord, RetentionAttemptRecord, RetentionCandidateRecord, RetentionDecisionRecord, RunAttemptRecord, RunCursorRecord, RunMemoryRecord, RunPatch, RunRecord, RunStepRecord, RunToolCallRecord, SkillRecord, SkillVersionRecord } from "./agents/contracts.ts";
 import type { RunLimits } from "./agents/lifecycle.ts";
-import type { AgentSummary, AgentVersionDetail, BudgetView, CallRunToolInput, ClaimedRun, FinishedRun, FinishRunInput, LeaseInput, ListRunsInput, Page, ReapReport, RecordedToolResult, RecordToolResultInput, RenewedLease, ReservedStep, ReserveStepInput, RunDetail, RunSummary, RunToolOutcome, SettledStep, SettleStepInput, SkillSummary, SkillVersionDetail, StartedRun, StartRunInput } from "./agents/views.ts";
+import type { AgentScheduleSummary, AgentSummary, AgentVersionDetail, BudgetView, CallRunToolInput, ClaimedRun, CreateAgentScheduleInput, FinishedRun, FinishRunInput, LeaseInput, ListRunsInput, Page, ReapReport, RecordedToolResult, RecordToolResultInput, RenewedLease, ReservedStep, ReserveStepInput, RunDetail, RunSummary, RunToolOutcome, SettledStep, SettleStepInput, SkillSummary, SkillVersionDetail, StartedRun, StartRunInput } from "./agents/views.ts";
 export type { AgentProposalRecord } from "./agents/contracts.ts";
 export type JsonValue = string | number | boolean | null | JsonValue[] | {
     [key: string]: JsonValue;
@@ -43,7 +43,7 @@ export type Result<T> = {
 export type RevisionState = "draft" | "review" | "approved" | "published";
 export type ProposalState = "pending" | "accepted" | "rejected" | "stale";
 export type OperationStatus = "requested" | "completed";
-export type PolicyAction = "post.create" | "revision.read" | "revision.edit" | "revision.submit" | "revision.approve" | "publication.unpublish" | "publication.schedule" | "publication.publish" | "publication.read" | "source.read" | "translation.request" | "translation.complete" | "proposal.read" | "proposal.decide" | "media.register" | "media.read" | "taxonomy.manage" | "taxonomy.read" | "agent.read" | "agent.manage" | "agent.run" | "run.read" | "run.cancel" | "run.approve" | "run.execute" | "run.purge" | "revision.propose" | "budget.read" | "budget.manage";
+export type PolicyAction = "post.create" | "revision.read" | "revision.edit" | "revision.submit" | "revision.approve" | "publication.unpublish" | "publication.schedule" | "publication.publish" | "publication.read" | "source.read" | "translation.request" | "translation.complete" | "proposal.read" | "proposal.decide" | "media.register" | "media.read" | "taxonomy.manage" | "taxonomy.read" | "agent.read" | "agent.manage" | "agent.run" | "agent.schedule" | "run.read" | "run.cancel" | "run.approve" | "run.execute" | "run.purge" | "revision.propose" | "budget.read" | "budget.manage";
 /** Language sent to the policy for organization-wide resources such as media; never an enabled language. */
 export declare const ANY_LANGUAGE = "*";
 export type Principal = {
@@ -214,6 +214,8 @@ export interface Limits {
     retentionDays?: number;
     maxTokensPerStep?: number;
     maxPriceMicrosPerMillion?: number;
+    /** Shortest interval of an agent schedule; may only raise the floor of 15 minutes. */
+    scheduleMinIntervalMinutes?: number;
 }
 /** Search metadata of one revision, in its language. */
 export interface Seo {
@@ -676,6 +678,20 @@ export interface AgentsStoreTransaction extends StoreTransaction {
         resumedAt?: Date;
         resumedBy: string;
     }): Promise<void>;
+    /** Active schedules whose window is due, in (organization_id, id) order. Optional: stores written for 0.5 have no schedules. */
+    listDueAgentSchedules?(at: Date, after: {
+        organizationId: string;
+        id: string;
+    } | null, limit: number): Promise<{
+        organizationId: string;
+        id: string;
+    }[]>;
+    getLatestAgentScheduleTrigger?(organizationId: string, scheduleId: string): Promise<{
+        slot: Date;
+        runId: string;
+    } | null>;
+    /** Runs as in `listRunsForReap` plus open schedules of archived agents, in (organization_id, kind, id) order. */
+    listReapItems?(after: Pick<ReapItemRecord, "organizationId" | "kind" | "id"> | null, limit: number): Promise<ReapItemRecord[]>;
 }
 export interface AgentsStore {
     readonly [AGENTS_STORE]: {
@@ -837,11 +853,50 @@ export interface AgentsRunner {
         purged: true;
         alreadyPurged: boolean;
     }>>;
-    /** Host call without a context: expired leases, deadlines, approvals and orphan reservations. */
+    /** Host call without a context: expired leases, deadlines, approvals, orphan reservations and schedules of archived agents. */
     reapRuns(input: {
         limit?: number;
         cursor?: string | null;
     }): Promise<Result<ReapReport>>;
+}
+/** Agent schedules of 0.6.0, returned by `createScriptum` next to `AgentsRunner`. */
+export interface AgentScheduler {
+    /** Starts a run of a fixed agent version every `intervalMinutes` from `startAt`, in the name of this person. */
+    createAgentSchedule(ctx: Context, input: CreateAgentScheduleInput): Promise<Result<{
+        scheduleId: string;
+        state: "active";
+    }>>;
+    /** Stops the schedule for good and erases its task; the runs it started go on. */
+    cancelAgentSchedule(ctx: Context, input: {
+        scheduleId: string;
+    }): Promise<Result<{
+        scheduleId: string;
+        state: "cancelled";
+    }>>;
+    /** Reactivates a suspended schedule once its owner is allowed again; the owner never changes. */
+    resumeAgentSchedule(ctx: Context, input: {
+        scheduleId: string;
+    }): Promise<Result<{
+        scheduleId: string;
+        state: "active";
+    }>>;
+    /** Metadata only: never the task. */
+    listAgentSchedules(ctx: Context, input: {
+        cursor?: string | null;
+        limit?: number;
+    }): Promise<Result<Page<AgentScheduleSummary>>>;
+    /** Host call without a context: starts at most one run per schedule and window. */
+    runDueAgentSchedules(input: {
+        limit?: number;
+        cursor?: string | null;
+    }): Promise<Result<{
+        created: number;
+        skipped: number;
+        failed: number;
+        unavailable: number;
+        internal_error: number;
+        cursor: string | null;
+    }>>;
 }
 /** Host storage. Scriptum only asks whether a key exists and what it holds; it never uploads or builds URLs. */
 export interface MediaStoragePort {

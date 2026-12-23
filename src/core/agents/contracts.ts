@@ -281,3 +281,14 @@ export const AGENTS_STORE_PRIMITIVES = [
   "insertAgentSchedule", "getAgentSchedule", "listAgentSchedules", "updateAgentSchedule",
   "insertAgentScheduleTrigger", "insertAgentScheduleResumption",
 ] as const
+
+/** Added in 0.6.0 for schedules. A store without them keeps every other Automation command. */
+export const AGENT_SCHEDULER_PRIMITIVES = ["listDueAgentSchedules", "getLatestAgentScheduleTrigger", "listReapItems"] as const
+
+/** One item of the `reapRuns` rotation, ordered by organization, kind (`run` before `schedule`) and ID. */
+export interface ReapItemRecord {
+  organizationId: string
+  kind: "run" | "schedule"
+  id: string
+  agentId: string
+}

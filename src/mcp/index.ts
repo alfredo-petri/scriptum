@@ -2,7 +2,7 @@ import { z } from "zod"
 import type { Scriptum } from "../core/service.ts"
 import { agentPorts } from "../core/agents/capability.ts"
 import { AgentsCapabilityError } from "../core/agents/errors.ts"
-import type { AgentsRunner, Context, Limits, Result } from "../core/types.ts"
+import type { AgentScheduler, AgentsRunner, Context, Limits, Result } from "../core/types.ts"
 import { effectiveLimits, schemas } from "../core/validation.ts"
 
 /** JSON Schema of a tool's arguments (draft 2020-12), always an object at the top level. */
@@ -33,8 +33,11 @@ export interface AuthoringToolDescriptor extends AuthoringTool {
   authoring: true
 }
 
-/** Explicit S3a opt-in; schedules are not part of 0.5.0. */
+/** Explicit opt-in for the agent commands of 0.5.0. */
 export type AgentAuthoringToolsOptions = AuthoringToolsOptions & { agents: true; schedules?: false }
+
+/** Adds the schedule commands of 0.6.0 to the agent commands. */
+export type AgentSchedulerAuthoringToolsOptions = AuthoringToolsOptions & { agents: true; schedules: true }
 
 type Kind = "read" | "write" | "idempotent-write"
 /** Tools that a host must confirm with a person: they withdraw content, stop work or erase data. */
@@ -42,18 +45,21 @@ const DESTRUCTIVE = new Set(["unpublish", "archive_agent", "set_budget", "cancel
 
 /**
  * Definitions of the authoring tools over the editorial commands. Host-only calls (`listEvents`,
- * `runDuePublications`, `reapRuns`, `runDataRetention`, `recoverRetention`, `advancePolicyVersion`, `migrate`)
- * are not tools: they have no user context. With `agents: true` the Automation commands are added; without it
- * the set never grows, whatever the service can do.
+ * `runDuePublications`, `runDueAgentSchedules`, `reapRuns`, `runDataRetention`, `recoverRetention`,
+ * `advancePolicyVersion`, `migrate`) are not tools: they have no user context. With `agents: true` the Automation
+ * commands are added, and with `schedules: true` those of agent schedules; without them the set never grows,
+ * whatever the service can do.
  */
 export function createAuthoringTools(scriptum: Scriptum, options: AuthoringToolsOptions & { agents?: never; schedules?: never }): AuthoringToolDescriptor[]
 export function createAuthoringTools(scriptum: Scriptum & AgentsRunner, options: AgentAuthoringToolsOptions): AuthoringToolDescriptor[]
+export function createAuthoringTools(scriptum: Scriptum & AgentsRunner & AgentScheduler, options: AgentSchedulerAuthoringToolsOptions): AuthoringToolDescriptor[]
 export function createAuthoringTools(
   scriptum: Scriptum | Scriptum & AgentsRunner, options: AuthoringToolsOptions & { agents?: boolean; schedules?: boolean },
 ): AuthoringToolDescriptor[] {
   if (options.schedules === true && options.agents !== true) throw new AgentsCapabilityError("schedules_requires_agents")
-  if (options.agents === true && !agentPorts(scriptum)) throw new AgentsCapabilityError("agents_capability_missing")
-  if (options.schedules === true) throw new AgentsCapabilityError("agent_scheduler_capability_missing")
+  const ports = options.agents === true ? agentPorts(scriptum) : null
+  if (options.agents === true && !ports) throw new AgentsCapabilityError("agents_capability_missing")
+  if (options.schedules === true && !ports?.schedules) throw new AgentsCapabilityError("agent_scheduler_capability_missing")
   const input = schemas(effectiveLimits(options.limits), options.languages)
   const tool = <A>(
     name: string, title: string, description: string, schema: z.ZodType, kind: Kind,
@@ -122,7 +128,7 @@ export function createAuthoringTools(
   ]
   if (options.agents !== true) return editorial
   const runner = scriptum as AgentsRunner
-  return [
+  const automation = [
     ...editorial,
     tool("create_skill", "Create skill", "Create a skill. Its versions hold reusable instructions; skills never grant access.", input.skill, "write", runner.createSkill),
     tool("create_skill_version", "Create skill version", "Add an immutable version after `expectedLatestNumber`.", input.skillVersion, "write", runner.createSkillVersion),
@@ -151,5 +157,14 @@ export function createAuthoringTools(
     tool("record_tool_result", "Record tool result", "Delegated workers: conclude a host or MCP call with its status and size, never its output.", input.recordToolResult, "idempotent-write", runner.recordToolResult),
     tool("finish_run", "Finish run", "Delegated workers: end the run.", input.finishRun, "idempotent-write", runner.finishRun),
     tool("register_memory_write", "Register memory write", "Delegated workers: declare that conversation memory will be saved outside Scriptum.", input.registerMemoryWrite, "idempotent-write", runner.registerMemoryWrite),
+  ]
+  if (options.schedules !== true) return automation
+  const scheduler = scriptum as unknown as AgentScheduler
+  return [
+    ...automation,
+    tool("create_agent_schedule", "Create agent schedule", "Start a run of a fixed agent version at every interval, in your name. The task names no revision: each run takes the current ones.", input.createAgentSchedule, "write", scheduler.createAgentSchedule),
+    tool("cancel_agent_schedule", "Cancel agent schedule", "Stop a schedule for good and erase its task; the runs it started go on.", input.agentScheduleRef, "idempotent-write", scheduler.cancelAgentSchedule),
+    tool("resume_agent_schedule", "Resume agent schedule", "Reactivate a schedule suspended because its owner lost access; the owner stays the same.", input.agentScheduleRef, "write", scheduler.resumeAgentSchedule),
+    tool("list_agent_schedules", "List agent schedules", "List schedule metadata, never the task, where you may read the whole task.", input.agentScheduleList, "read", scheduler.listAgentSchedules),
   ]
 }

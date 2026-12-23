@@ -17,7 +17,10 @@ export const AGENT_DEFAULTS = {
     retentionDays: 30,
     maxTokensPerStep: 1_000_000,
     maxPriceMicrosPerMillion: 1_000_000_000,
+    scheduleMinIntervalMinutes: 15,
 };
+/** Longest interval of an agent schedule: one week. */
+export const MAX_SCHEDULE_INTERVAL_MINUTES = 10_080;
 export const INHERIT_LIMIT_KEYS = [
     "maxSteps", "maxOutputTokens", "maxCostMicros", "maxToolCalls", "maxAttempts",
     "timeoutMs", "maxRunAgeMs", "approvalMs", "allowedSeconds", "leaseMs",

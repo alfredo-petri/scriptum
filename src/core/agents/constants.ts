@@ -18,7 +18,11 @@ export const AGENT_DEFAULTS = {
   retentionDays: 30,
   maxTokensPerStep: 1_000_000,
   maxPriceMicrosPerMillion: 1_000_000_000,
+  scheduleMinIntervalMinutes: 15,
 } as const
+
+/** Longest interval of an agent schedule: one week. */
+export const MAX_SCHEDULE_INTERVAL_MINUTES = 10_080
 
 export type EffectiveAgentLimits = { [K in keyof typeof AGENT_DEFAULTS]: number }
 

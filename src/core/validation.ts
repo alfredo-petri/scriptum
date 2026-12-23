@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { z } from "zod"
 import { mediaKeyPattern } from "./blocks.ts"
 import type { BlockSchema, Content, ExecutionLimits, Issue, JsonValue, Limits } from "./types.ts"
-import { AGENT_DEFAULTS, MAX_PERIOD_MICROS, MAX_TOKENS_PER_STEP } from "./agents/constants.ts"
+import { AGENT_DEFAULTS, MAX_PERIOD_MICROS, MAX_SCHEDULE_INTERVAL_MINUTES, MAX_TOKENS_PER_STEP } from "./agents/constants.ts"
 
 export const defaultLimits: Limits = {
   title: 300,
@@ -84,7 +84,7 @@ export function parseInput<S extends z.ZodType>(schema: S, value: unknown): { da
 export const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "", "utf8")
 
 export function schemas(limits: Limits, languages: readonly string[]) {
-  const language = z.string().refine(value => languages.includes(value), "Language is not enabled")
+  const language = z.string().refine(value => languages.includes(value), "Language is not enabled").meta({ enum: [...languages] })
   const mediaKey = z.string().regex(mediaKeyPattern, "Use letters, digits, '/', '_', '.' and '-' (up to 512)")
   const seo = z.object({
     title: z.string().trim().min(1).max(limits.seoTitle).optional(),
@@ -129,27 +129,19 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     allowedSeconds: z.number().int().min(1).max(600).optional(),
     leaseMs: z.number().int().min(10_000).max(600_000).optional(),
   }).strict()
+  const taskInput = { input: jsonObject.optional() }
+  const revisionTask = { kind: z.literal("revision"), postId: id, targetLanguage: language, readLanguages: z.array(language).min(1).optional(), ...taskInput }
+  const translationTask = { kind: z.literal("translation"), postId: id, sourceLanguage: language, targetLanguage: language, ...taskInput }
+  const twoLanguages = (value: { sourceLanguage: string; targetLanguage: string }) => value.sourceLanguage !== value.targetLanguage
+  const sameLanguage = { message: "Target language must differ from the source", path: ["targetLanguage"] }
   const runTask = z.discriminatedUnion("kind", [
-    z.object({
-      kind: z.literal("revision"),
-      postId: id,
-      targetLanguage: language,
-      baseRevisionId: id.nullable(),
-      readLanguages: z.array(language).min(1).optional(),
-      input: jsonObject.optional(),
-    }).strict(),
-    z.object({
-      kind: z.literal("translation"),
-      postId: id,
-      sourceLanguage: language,
-      sourceRevisionId: id,
-      targetLanguage: language,
-      targetBaseRevisionId: id.nullable(),
-      input: jsonObject.optional(),
-    }).strict().refine(value => value.sourceLanguage !== value.targetLanguage, {
-      message: "Target language must differ from the source",
-      path: ["targetLanguage"],
-    }),
+    z.object({ ...revisionTask, baseRevisionId: id.nullable() }).strict(),
+    z.object({ ...translationTask, sourceRevisionId: id, targetBaseRevisionId: id.nullable() }).strict().refine(twoLanguages, sameLanguage),
+  ])
+  /** Task of a schedule: the revisions are resolved at every occurrence, so naming one is an unknown field. */
+  const runTaskTemplate = z.discriminatedUnion("kind", [
+    z.object(revisionTask).strict(),
+    z.object(translationTask).strict().refine(twoLanguages, sameLanguage),
   ])
   const startRun = z.object({
     agentId: id,
@@ -289,7 +281,18 @@ export function schemas(limits: Limits, languages: readonly string[]) {
       organizationId: z.string().min(1).max(200),
       runId: id,
     }).strict(),
-    reapRuns: z.object({
+    createAgentSchedule: z.object({
+      agentId: id,
+      agentVersionId: id,
+      task: runTaskTemplate,
+      intervalMinutes: z.number().int().min(limits.scheduleMinIntervalMinutes ?? AGENT_DEFAULTS.scheduleMinIntervalMinutes).max(MAX_SCHEDULE_INTERVAL_MINUTES),
+      startAt: z.iso.datetime({ offset: true }),
+      limits: runLimits.optional(),
+    }).strict(),
+    agentScheduleRef: z.object({ scheduleId: id }).strict(),
+    agentScheduleList: z.object({ cursor: z.string().min(1).max(4_096).nullable().optional(), limit: z.number().int().min(1).max(limits.pageSize).default(Math.min(20, limits.pageSize)) }).strict(),
+    /** Batches of the host jobs that rotate over every organization. */
+    hostBatch: z.object({
       limit: z.number().int().min(1).max(limits.pageSize).default(Math.min(50, limits.pageSize)),
       cursor: z.string().min(1).max(4_096).nullable().optional(),
     }).strict(),
