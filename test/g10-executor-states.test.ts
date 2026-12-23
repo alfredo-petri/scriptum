@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest"
 import { APICallError } from "ai"
 import {
-  budget, createAgentsWorld, events, expectEnded, fixture, inStore, runRow, terminalEvents, type AgentsWorld, type Fixture, type Service,
+  budget, createAgentsWorld, events, expectEnded, fixture, holdBefore, inStore, runRow, terminalEvents, untilBlocked, type AgentsWorld, type Fixture, type Service,
 } from "./support/agents.ts"
 import { ask, cancellations, execute, externalTool, hanging, ok, received, say, scripted, type CallOptions } from "./support/executor.ts"
 import { unwrap } from "./support/world.ts"
@@ -221,6 +221,49 @@ it("state: a reservation whose request was never sent is released", async () => 
   Object.defineProperty(model, "supportedUrls", { get: () => { shutdown.abort(); return {} } })
   expect(await execute(w, f, runId, { model, signal: shutdown.signal })).toEqual({ outcome: "cancelled", steps: 1, usage: nothing })
   expect(model.doGenerateCalls).toHaveLength(0)
+  expect(await budget(w, f.org.id)).toEqual(free)
+})
+
+it.each(["the signal", "a cancellation", "the deadline"] as const)("state: %s while the reservation commits leaves nothing charged for a request that was never sent", async cause => {
+  const f = await fixture(w, { limits: { timeoutMs: 1_000 } })
+  const runId = await f.start()
+  const host = cancellations()
+  const shutdown = new AbortController()
+  const paused = holdBefore(w, "insertRunStep", 0)
+  const model = scripted()
+  const running = execute(w, f, runId, { model, signal: shutdown.signal, cancellation: host.port })
+  await paused.arrived
+  if (cause === "the signal") shutdown.abort()
+  // The cancellation waits for the row that the reservation holds, so it is delivered first and confirmed after it.
+  const cancelling = cause === "a cancellation" ? two.cancelRun(f.editor, { runId }) : null
+  if (cancelling) { await untilBlocked(w); host.deliver(runId) }
+  if (cause === "the deadline") { w.clock.advance(1_000); await new Promise(done => setTimeout(done, 1_100)) }
+  paused.release()
+  const result = await running
+  if (cancelling) unwrap(await cancelling)
+  expect(model.doGenerateCalls).toHaveLength(0)
+  expect(await budget(w, f.org.id)).toEqual(free)
+  expect(await steps(f, runId)).toMatchObject([{ costMicros: 0, inputTokens: 0, outputTokens: 0 }])
+  if (cause === "the signal") {
+    expect(result).toEqual({ outcome: "cancelled", steps: 1, usage: nothing })
+    expect(await runRow(w, f.org.id, runId)).toMatchObject({ state: "running", endReason: null })
+  } else if (cause === "a cancellation") {
+    expect(result).toMatchObject({ outcome: "cancelled", endReason: "cancelled" })
+    await expectEnded(w, f.org.id, runId, "cancelled", "cancelled")
+  } else await expectEnded(w, f.org.id, runId, "failed", "deadline")
+})
+
+it("state: a reservation that takes longer than the grace of a stopping worker is still released when it commits", async () => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const shutdown = new AbortController()
+  const paused = holdBefore(w, "insertRunStep", 0)
+  const running = execute(w, f, runId, { model: scripted(), signal: shutdown.signal })
+  await paused.arrived
+  shutdown.abort()
+  expect(await running).toEqual({ outcome: "cancelled", steps: 0 })
+  paused.release()
+  await vi.waitFor(async () => expect(await steps(f, runId)).toMatchObject([{ costMicros: 0, finishReason: "other" }]))
   expect(await budget(w, f.org.id)).toEqual(free)
 })
 

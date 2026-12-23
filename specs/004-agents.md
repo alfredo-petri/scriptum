@@ -80,7 +80,7 @@ Fonte única do que o executor faz quando uma chamada de modelo termina ou é in
 | `retry-after` acima de 60 s | liquidada | recusa: zero; ambígua: reservado | última conversa respondida | lease guardado até `retryAt`; retomável; `reapRuns` a encerra se o agente for arquivado | — (`retry_later`); sem tentativa restante, `worker_failed` |
 | `retry-after` que alcança `createdAt + maxRunAgeMs` | liquidada | recusa: zero; ambígua: reservado | — | nenhuma: a espera só terminaria no fim da vida da run | `max_age`, na hora |
 | Erro permanente | liquidada | reservado | — | nenhuma | `worker_failed`, `model_error` |
-| Aborto (sinal ou cancelamento) antes do envio | liquidada | zero | última conversa respondida | para | só o do cancelamento |
+| Aborto (sinal, cancelamento ou prazo) antes do envio, inclusive enquanto a reserva é gravada | liquidada, mesmo que a gravação só termine depois de o worker parar | zero | última conversa respondida | para | só o do cancelamento |
 | Aborto com a chamada em curso | aberta, para `reapRuns` | reservado, por `reapRuns` | última conversa respondida | para | só o do cancelamento |
 | Aborto na espera | liquidada | recusa: zero; ambígua: já cobrada | última conversa respondida | para na hora | só o do cancelamento |
 | Prazo na chamada, na espera ou na retomada | liquidada, se houver | em curso ou ambígua: reservado; recusa: zero | — | nenhuma | `deadline`, um evento |

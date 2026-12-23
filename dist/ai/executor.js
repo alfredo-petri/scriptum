@@ -374,12 +374,20 @@ async function runStep(attempt, model, memory, messages, stepIndex) {
     const estimatedInputTokens = estimateTokens([instructions, messages, schemas]);
     if (estimatedInputTokens > ports.maxTokensPerStep)
         return attempt.finish("model_error");
-    const reserved = await whileActive(() => options.scriptum.reserveStep(options.context, { ...attempt.lease, stepIndex, estimatedInputTokens }), attempt.signal);
-    if (reserved === "aborted")
+    if (attempt.signal.aborted)
         return attempt.stopped();
-    if (!reserved.ok)
-        return refusal(reserved.error);
     const call = { answered: false, usage: null, durationMs: 0, unusableUsage: false, final: false, exposed: false, failure: null };
+    const reserving = retried(() => options.scriptum.reserveStep(options.context, { ...attempt.lease, stepIndex, estimatedInputTokens }), attempt.signal);
+    const reserved = await untilAborted(reserving, attempt.signal);
+    if (reserved === "aborted") {
+        // The answer takes longer than a worker can wait to stop: the step is given back when it arrives.
+        void reserving.then(late => late.ok ? unanswered(attempt, stepIndex, call) : null).catch(() => { });
+        return attempt.stopped();
+    }
+    if (!reserved.ok)
+        return attempt.signal.aborted && reserved.error.code === "unavailable" ? attempt.stopped() : refusal(reserved.error);
+    if (attempt.signal.aborted)
+        return unanswered(attempt, stepIndex, call);
     let unknownTool = false;
     const generated = await generateText({
         model: meteredModel(attempt, model, call, names => {

@@ -92,7 +92,8 @@ it.each(["denied", "expired"] as const)("G10: a %s call reaches the model once, 
   await paused.arrived
   stop.abort()
   paused.release()
-  expect(await dying).toEqual({ outcome: "cancelled", steps: 0 })
+  // The step it had reserved is given back.
+  expect(await dying).toMatchObject({ outcome: "cancelled", steps: 1, usage: { costMicros: 0 } })
   expect(asked.mock.calls.map(([, input]) => input.toolCallId)).toEqual(["a"])
   asked.mockRestore()
   w.clock.advance(61_000)
