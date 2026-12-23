@@ -47,6 +47,33 @@ export const isStorable = (value) => typeof value === "string"
     ? !value.includes("\0") && value.isWellFormed()
     : typeof value !== "object" || value === null || Object.entries(value).every(([key, item]) => isStorable(key) && isStorable(item));
 export const UNSTORABLE = "NUL characters and lone surrogates are not allowed";
+/** Deepest JSON accepted as tool arguments; the recursive validators run out of stack a little above it. */
+export const MAX_JSON_LEVELS = 1_000;
+export const TOO_DEEP = "Nested too deeply";
+/** Whether arrays and objects nest beyond `levels`, counted without recursion. */
+export function deeperThan(value, levels) {
+    let layer = [value];
+    for (let level = 0;; level++) {
+        const containers = layer.filter(item => typeof item === "object" && item !== null);
+        if (containers.length === 0)
+            return false;
+        if (level >= levels)
+            return true;
+        layer = containers.flatMap(item => Object.values(item));
+    }
+}
+/** `safeParse` that reports input too deep for the recursive schemas as an issue instead of a stack overflow. */
+export function parseInput(schema, value) {
+    try {
+        const parsed = schema.safeParse(value);
+        return parsed.success ? { data: parsed.data } : { issues: zodIssues(parsed.error) };
+    }
+    catch (error) {
+        if (error instanceof RangeError)
+            return { issues: [{ path: "", message: TOO_DEEP }] };
+        throw error;
+    }
+}
 export const bytes = (value) => Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
 export function schemas(limits, languages) {
     const language = z.string().refine(value => languages.includes(value), "Language is not enabled");

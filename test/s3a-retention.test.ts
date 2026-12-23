@@ -26,12 +26,15 @@ const clock = {
 const removeCalls: { organizationId: string; runId: string; fenceEpoch: number; at: number }[] = []
 let removeFailure: Error | null = null
 let removeBlock: Promise<void> | null = null
+/** Resolves when the host storage receives the next removal. */
+let removing = Promise.withResolvers<void>()
 const memory: RunMemoryPort = {
   async fence() {},
   async load() { return null },
   async save() {},
   async remove(input) {
     removeCalls.push({ ...input, at: Date.now() })
+    removing.resolve()
     if (removeBlock) await removeBlock
     if (removeFailure) throw removeFailure
   },
@@ -255,8 +258,9 @@ it("S3a retention: slow remove survives revocation without locks; concurrent att
   removeCalls.length = 0
   let release!: () => void
   removeBlock = new Promise<void>(resolve => { release = resolve })
+  removing = Promise.withResolvers()
   const purge = service.purgeRun(ctx, { runId })
-  for (let i = 0; i < 200 && removeCalls.length === 0; i++) await new Promise(done => setTimeout(done, 10))
+  await removing.promise
   expect(removeCalls).toHaveLength(1)
   // Decision is durable before remove; run is not purged yet. A read does not block.
   const whileRemoving = await service.getRun(ctx, { runId })
@@ -287,8 +291,9 @@ it("S3a retention: slow remove survives revocation without locks; concurrent att
   let blockA!: () => void
   removeBlock = new Promise<void>(resolve => { blockA = resolve })
   removeCalls.length = 0
+  removing = Promise.withResolvers()
   const purgeA = service.purgeRun(org.editor, { runId: second.runId })
-  for (let i = 0; i < 200 && removeCalls.length === 0; i++) await new Promise(done => setTimeout(done, 10))
+  await removing.promise
   expect(removeCalls).toHaveLength(1)
   clock.current = new Date(clock.current.getTime() + 61_000)
   const secondRemoves: unknown[] = []

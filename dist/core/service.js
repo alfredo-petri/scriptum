@@ -11,7 +11,7 @@ import { validateToolInputSchema } from "./agents/json-schema.js";
 import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, queuedEvent, runLimits, settleSteps } from "./agents/lifecycle.js";
 import { descriptorHash, isFixedTool } from "./agents/tools.js";
 import { createWorkerCommands, runTotals } from "./agents/worker.js";
-import { bytes as jsonBytes, digest, effectiveLimits, id, isStorable, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.js";
+import { bytes as jsonBytes, digest, effectiveLimits, id, isStorable, parseInput, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.js";
 import { packageVersion } from "./version.js";
 const AGENTS_KEYS = new Set(["enabled", "retention", "allowedAutonomy", "requireApproval", "memory", "models", "tools"]);
 const AUTHORING_TOOL_NAMES = new Set([
@@ -339,10 +339,8 @@ export function createScriptum(options) {
         }
     }
     function parse(schema, value) {
-        const parsed = schema.safeParse(value);
-        if (!parsed.success)
-            fail("invalid_input", "Invalid input", zodIssues(parsed.error));
-        return parsed.data;
+        const parsed = parseInput(schema, value);
+        return "issues" in parsed ? fail("invalid_input", "Invalid input", parsed.issues) : parsed.data;
     }
     async function validContent(content) {
         const issues = [];
@@ -574,7 +572,7 @@ export function createScriptum(options) {
             agent: request.agent,
             options: request.options,
             limits: request.limits,
-            regenerates,
+            regenerates: regenerates?.id ?? null,
         });
         const recover = async (tx, existing) => {
             if (existing.payloadHash !== payloadHash)
@@ -585,6 +583,9 @@ export function createScriptum(options) {
             const existing = await tx.findOperationByKey(org, keyHash);
             if (existing)
                 return recover(tx, existing);
+            // A run keeps its instructions in the agent version, so its operation has nothing to give another worker.
+            if (regenerates?.generation.startsWith("run:"))
+                fail("conflict", "The operation belongs to a run; start another run instead");
             await lockPost(tx, org, request.postId, "share");
             if ((await currentRevisionId(tx, org, request.postId, request.sourceLanguage)) !== request.sourceRevisionId) {
                 fail("conflict", "The source revision is no longer current");
@@ -606,7 +607,7 @@ export function createScriptum(options) {
                 options: request.options,
                 limits: request.limits,
                 generation,
-                regeneratesOperationId: regenerates,
+                regeneratesOperationId: regenerates?.id ?? null,
                 status: "requested",
                 proposalId: null,
             };
@@ -616,7 +617,7 @@ export function createScriptum(options) {
             await tx.insertEvent(org, {
                 type: "translation.requested",
                 postId: request.postId,
-                data: { operationId: operation.id, sourceRevisionId: request.sourceRevisionId, targetLanguage: request.targetLanguage, regenerates },
+                data: { operationId: operation.id, sourceRevisionId: request.sourceRevisionId, targetLanguage: request.targetLanguage, regenerates: regenerates?.id ?? null },
             });
             return operationView(tx, org, operation, true);
         });
@@ -872,14 +873,13 @@ export function createScriptum(options) {
         reservedMicros: budgetInt(reservedMicros, "reservedMicros", false),
     });
     function parsePrefixed(schema, value, prefix) {
-        const parsed = schema.safeParse(value);
-        if (!parsed.success) {
-            fail("invalid_input", "Invalid input", zodIssues(parsed.error).map(issue => ({
-                path: prefix ? (issue.path ? `${prefix}.${issue.path}` : prefix) : issue.path,
-                message: issue.message,
-            })));
-        }
-        return parsed.data;
+        const parsed = parseInput(schema, value);
+        if (!("issues" in parsed))
+            return parsed.data;
+        return fail("invalid_input", "Invalid input", parsed.issues.map(issue => ({
+            path: prefix ? (issue.path ? `${prefix}.${issue.path}` : prefix) : issue.path,
+            message: issue.message,
+        })));
     }
     function runIdFields(run) {
         return { agentId: run.agentId, agentVersionId: run.agentVersionId, runId: run.id };
@@ -1527,7 +1527,7 @@ export function createScriptum(options) {
                 options: previous.options,
                 limits: previous.limits,
             };
-            return openOperation(ctx, meter, request, `intent:${data.intentId}`, previous.id);
+            return openOperation(ctx, meter, request, `intent:${data.intentId}`, previous);
         }),
         getTranslationJob: (ctx, raw) => command("getTranslationJob", ctx, async (meter) => {
             const { operationId } = parse(input.operationRef, raw);

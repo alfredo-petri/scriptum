@@ -463,7 +463,6 @@ export interface MediaInfo {
     width?: number;
     height?: number;
 }
-/** Host storage. Scriptum only asks whether a key exists and what it holds; it never uploads or builds URLs. */
 /** Marker of the optional Automation store capability (versioned, additive). */
 export declare const AGENTS_STORE: unique symbol;
 export interface ModelRegistryPort {
@@ -844,6 +843,7 @@ export interface AgentsRunner {
         cursor?: string | null;
     }): Promise<Result<ReapReport>>;
 }
+/** Host storage. Scriptum only asks whether a key exists and what it holds; it never uploads or builds URLs. */
 export interface MediaStoragePort {
     stat(input: {
         organizationId: string;

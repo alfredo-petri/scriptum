@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { conflict, fail, Failure } from "../failure.js";
-import { bytes, digest, isJson, isStorable, UNSTORABLE, zodIssues } from "../validation.js";
+import { bytes, deeperThan, digest, isJson, isStorable, MAX_JSON_LEVELS, TOO_DEEP, UNSTORABLE, zodIssues } from "../validation.js";
 import { MAX_PERIOD_MICROS, MIN_GRANTED_OUTPUT_TOKENS, periodOf, safeNumberOrNull, stepCostMicros } from "./constants.js";
 import { validateArguments } from "./json-schema.js";
 import { activeMsAt, endRun, expiredReason, isFinalRun, runLimits, settleSteps } from "./lifecycle.js";
@@ -463,9 +463,15 @@ export function createWorkerCommands(deps) {
                 : null,
         };
     }
+    /** A Scriptum tool that this run can call: chosen by the version and made for the kind of its task. */
+    const usableTool = (run, tool) => run.fixedTools.includes(tool)
+        && (tool === "read_task_variant" || tool === (run.taskKind === "revision" ? "propose_revision" : "propose_translation"));
     /** Deterministic validation of a call against the version of the run: tool known, schema and size. */
     function evaluate(run, data) {
         const args = data.args ?? null;
+        if (data.inputError === undefined && deeperThan(args, MAX_JSON_LEVELS)) {
+            return { hash: digest(JSON.stringify(args)), issues: [{ path: "args", message: TOO_DEEP }] };
+        }
         if (data.inputError !== undefined || !isJson(args)) {
             return { hash: INVALID_JSON, issues: [{ path: "args", message: "Arguments are not valid JSON" }] };
         }
@@ -473,8 +479,7 @@ export function createWorkerCommands(deps) {
         if (!isStorable(args))
             return { hash, issues: [{ path: "args", message: UNSTORABLE }] };
         if (isFixedTool(data.tool)) {
-            const kind = data.tool === "propose_revision" ? "revision" : data.tool === "propose_translation" ? "translation" : run.taskKind;
-            if (!run.fixedTools.includes(data.tool) || kind !== run.taskKind)
+            if (!usableTool(run, data.tool))
                 return { hash, issues: [{ path: "tool", message: "Not a tool of this run" }] };
             const invalid = (error) => ({ hash, issues: zodIssues(error).map(issue => ({ ...issue, path: `args${issue.path ? `.${issue.path}` : ""}` })) });
             if (data.tool === "read_task_variant") {
@@ -503,6 +508,9 @@ export function createWorkerCommands(deps) {
     };
     /** Policy of one call: `run.execute` plus what the kind of tool uses; host and MCP tools always need every task read. */
     function toolChecks(run, tool, args) {
+        // A tool the run cannot call is an invalid call: nobody is asked for, or revoked over, an action the task never needs.
+        if (isFixedTool(tool) && !usableTool(run, tool))
+            return [execute(run)];
         if (tool === "read_task_variant") {
             const language = requestedLanguage(args);
             if (language === null || !run.readLanguages.includes(language))

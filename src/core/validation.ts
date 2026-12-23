@@ -56,6 +56,31 @@ export const isStorable = (value: unknown): boolean => typeof value === "string"
   : typeof value !== "object" || value === null || Object.entries(value).every(([key, item]) => isStorable(key) && isStorable(item))
 export const UNSTORABLE = "NUL characters and lone surrogates are not allowed"
 
+/** Deepest JSON accepted as tool arguments; the recursive validators run out of stack a little above it. */
+export const MAX_JSON_LEVELS = 1_000
+export const TOO_DEEP = "Nested too deeply"
+/** Whether arrays and objects nest beyond `levels`, counted without recursion. */
+export function deeperThan(value: unknown, levels: number): boolean {
+  let layer = [value]
+  for (let level = 0; ; level++) {
+    const containers = layer.filter(item => typeof item === "object" && item !== null) as object[]
+    if (containers.length === 0) return false
+    if (level >= levels) return true
+    layer = containers.flatMap(item => Object.values(item))
+  }
+}
+
+/** `safeParse` that reports input too deep for the recursive schemas as an issue instead of a stack overflow. */
+export function parseInput<S extends z.ZodType>(schema: S, value: unknown): { data: z.output<S> } | { issues: Issue[] } {
+  try {
+    const parsed = schema.safeParse(value)
+    return parsed.success ? { data: parsed.data } : { issues: zodIssues(parsed.error) }
+  } catch (error) {
+    if (error instanceof RangeError) return { issues: [{ path: "", message: TOO_DEEP }] }
+    throw error
+  }
+}
+
 export const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "", "utf8")
 
 export function schemas(limits: Limits, languages: readonly string[]) {

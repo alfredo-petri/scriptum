@@ -222,7 +222,7 @@ export function holdBefore(w: AgentsWorld, method: string, instance: number, abo
 }
 
 /** Waits until PostgreSQL itself reports a session of this database blocked on a lock. */
-export async function untilBlocked(w: AgentsWorld, count = 1) {
+export async function untilBlocked(w: { world: Pick<World, "db"> }, count = 1) {
   const deadline = Date.now() + 15_000
   for (;;) {
     const [row] = await w.world.db.fresh<{ n: number }>(

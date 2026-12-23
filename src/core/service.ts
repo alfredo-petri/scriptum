@@ -71,7 +71,7 @@ import { validateToolInputSchema } from "./agents/json-schema.ts"
 import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, queuedEvent, runLimits, settleSteps, type RunLimits } from "./agents/lifecycle.ts"
 import { descriptorHash, isFixedTool } from "./agents/tools.ts"
 import { createWorkerCommands, runTotals } from "./agents/worker.ts"
-import { bytes as jsonBytes, digest, effectiveLimits, id, isStorable, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.ts"
+import { bytes as jsonBytes, digest, effectiveLimits, id, isStorable, parseInput, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.ts"
 import { packageVersion } from "./version.ts"
 
 /**
@@ -489,9 +489,8 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
   }
 
   function parse<S extends z.ZodType>(schema: S, value: unknown): z.output<S> {
-    const parsed = schema.safeParse(value)
-    if (!parsed.success) fail("invalid_input", "Invalid input", zodIssues(parsed.error))
-    return parsed.data as z.output<S>
+    const parsed = parseInput(schema, value)
+    return "issues" in parsed ? fail("invalid_input", "Invalid input", parsed.issues) : parsed.data
   }
 
   async function validContent(content: Content): Promise<CheckedContent> {
@@ -711,7 +710,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
 
   type FrozenRequest = z.output<typeof input.translation>
 
-  async function openOperation(ctx: Context, meter: Meter, request: FrozenRequest, generation: string, regenerates: string | null) {
+  async function openOperation(ctx: Context, meter: Meter, request: FrozenRequest, generation: string, regenerates: OperationRecord | null) {
     const org = ctx.organizationId
     const checks: Check[] = [
       { principal: actor(ctx), action: "source.read", language: request.sourceLanguage, postId: request.postId },
@@ -724,7 +723,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       agent: request.agent,
       options: request.options,
       limits: request.limits,
-      regenerates,
+      regenerates: regenerates?.id ?? null,
     })
     const recover = async (tx: StoreTransaction, existing: OperationRecord) => {
       if (existing.payloadHash !== payloadHash) fail("key_conflict", "The same operation was requested with a different payload")
@@ -733,6 +732,8 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
     return authorized(ctx, meter, checks, async tx => {
       const existing = await tx.findOperationByKey(org, keyHash)
       if (existing) return recover(tx, existing)
+      // A run keeps its instructions in the agent version, so its operation has nothing to give another worker.
+      if (regenerates?.generation.startsWith("run:")) fail("conflict", "The operation belongs to a run; start another run instead")
       await lockPost(tx, org, request.postId, "share")
       if ((await currentRevisionId(tx, org, request.postId, request.sourceLanguage)) !== request.sourceRevisionId) {
         fail("conflict", "The source revision is no longer current")
@@ -754,7 +755,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         options: request.options,
         limits: request.limits,
         generation,
-        regeneratesOperationId: regenerates,
+        regeneratesOperationId: regenerates?.id ?? null,
         status: "requested",
         proposalId: null,
       }
@@ -763,7 +764,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       await tx.insertEvent(org, {
         type: "translation.requested",
         postId: request.postId,
-        data: { operationId: operation.id, sourceRevisionId: request.sourceRevisionId, targetLanguage: request.targetLanguage, regenerates },
+        data: { operationId: operation.id, sourceRevisionId: request.sourceRevisionId, targetLanguage: request.targetLanguage, regenerates: regenerates?.id ?? null },
       })
       return operationView(tx, org, operation, true)
     })
@@ -1013,14 +1014,12 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
   })
 
   function parsePrefixed<S extends z.ZodType>(schema: S, value: unknown, prefix: string): z.output<S> {
-    const parsed = schema.safeParse(value)
-    if (!parsed.success) {
-      fail("invalid_input", "Invalid input", zodIssues(parsed.error).map(issue => ({
-        path: prefix ? (issue.path ? `${prefix}.${issue.path}` : prefix) : issue.path,
-        message: issue.message,
-      })))
-    }
-    return parsed.data as z.output<S>
+    const parsed = parseInput(schema, value)
+    if (!("issues" in parsed)) return parsed.data
+    return fail("invalid_input", "Invalid input", parsed.issues.map(issue => ({
+      path: prefix ? (issue.path ? `${prefix}.${issue.path}` : prefix) : issue.path,
+      message: issue.message,
+    })))
   }
 
   type RunScopeColumns = Pick<RunRecord, "taskKind" | "postId" | "sourceLanguage" | "targetLanguage" | "readLanguages">
@@ -1660,7 +1659,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         options: previous.options,
         limits: previous.limits,
       }
-      return openOperation(ctx, meter, request, `intent:${data.intentId}`, previous.id)
+      return openOperation(ctx, meter, request, `intent:${data.intentId}`, previous)
     }),
 
     getTranslationJob: (ctx, raw) => command("getTranslationJob", ctx, async meter => {

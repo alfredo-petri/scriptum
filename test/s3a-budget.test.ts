@@ -3,6 +3,7 @@ import { afterAll, beforeAll, expect, it } from "vitest"
 import { createScriptum, type AgentsRunner, type Context, type ModelRegistryPort, type PolicyPort, type ScriptumOptions, type ToolRegistryPort } from "../src/index.ts"
 import { createPostgresStore } from "../src/postgres/index.ts"
 import type { AgentsStore, AgentsStoreTransaction } from "../src/index.ts"
+import { untilBlocked } from "./support/agents.ts"
 import { blocks, content, createWorld, organization, unwrap, type World } from "./support/world.ts"
 
 const unwrapTyped = <T>(result: { ok: true; value: unknown } | { ok: false; error: unknown }) => unwrap(result as { ok: true; value: T } | { ok: false; error: unknown }) as T
@@ -205,6 +206,7 @@ it("S3a budget: completeTranslation holds the budget lock before a taxonomy barr
   })
   await reached // budget scope and period locks are already held here
   const updating = service2.setBudget(ctx, { limitMicros: 200, expectedLimitMicros: 100 })
+  await untilBlocked({ world }) // PostgreSQL confirms that the other command waits for that lock
   releaseTaxonomy()
   const [done, updated] = await Promise.all([completing, updating])
   expect(done).toMatchObject({ ok: true })

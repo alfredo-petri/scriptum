@@ -10,6 +10,17 @@ export declare const isJson: (value: unknown) => value is JsonValue;
 /** PostgreSQL holds neither NUL nor a lone surrogate in text and JSON; checked where a model or a host chooses the value. */
 export declare const isStorable: (value: unknown) => boolean;
 export declare const UNSTORABLE = "NUL characters and lone surrogates are not allowed";
+/** Deepest JSON accepted as tool arguments; the recursive validators run out of stack a little above it. */
+export declare const MAX_JSON_LEVELS = 1000;
+export declare const TOO_DEEP = "Nested too deeply";
+/** Whether arrays and objects nest beyond `levels`, counted without recursion. */
+export declare function deeperThan(value: unknown, levels: number): boolean;
+/** `safeParse` that reports input too deep for the recursive schemas as an issue instead of a stack overflow. */
+export declare function parseInput<S extends z.ZodType>(schema: S, value: unknown): {
+    data: z.output<S>;
+} | {
+    issues: Issue[];
+};
 export declare const bytes: (value: unknown) => number;
 export declare function schemas(limits: Limits, languages: readonly string[]): {
     language: z.ZodString;
