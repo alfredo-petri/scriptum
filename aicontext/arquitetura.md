@@ -16,10 +16,19 @@
 
 **Decisão de manutenção 0.4.2 (D-040, 2026-12-22):** o leitor documental passou a se chamar Morpheus, sem aliases, conforme [D-040 do leitor](https://github.com/alfredo-petri/morpheus/blob/v0.6.0/aicontext/arquitetura.md): repositório `alfredo-petri/morpheus`, tag de verificação `v0.6.0` (commit `fa144648399f70d6c5de0fd4435c592c51547b8e`), pacote `@alfredo-petri/morpheus` e, quando serve o próprio manual, servidor `morpheus-docs` e URIs `morpheus://docs/...`. Ao servir o manual do Scriptum, o leitor seleciona o pacote `@alfredo-petri/scriptum`, mantendo `scriptum-docs` e `scriptum://docs/...`; o contrato e a skill documentais não mudam. Scriptum usa `MORPHEUS_DIR` (padrão `../morpheus`) sem aceitar os nomes antigos. A API, os tipos, as migrações e o comportamento em execução não mudam: `0.4.2` é patch; a `0.5.0` permanece reservada ao primeiro marco da S3a citado na [issue #6](https://github.com/alfredo-petri/scriptum/issues/6).
 
+**0.5.0 ([spec 004](../specs/004-agents.md), S3a):** automação em `src/core/agents/`, sobre as mesmas portas. `worker.ts` tem os oito comandos delegados; `lifecycle.ts`, o único caminho para um estado final e para liquidar reservas, usado também por `cancelRun` e `reapRuns`; `tools.ts`, os descritores congelados. SQL só no adapter, pela capacidade `AgentsStore`; stores 0.4 seguem válidos sem ela.
+
+- **Travas:** política → post → agente → run → memória → decisão de retenção → aprovação → orçamento (agente, depois organização) → agendamento ou proposta → taxonomia → contador de eventos. O vigia de `test/support/pausing-store.ts` reprova inversão ou trava depois do primeiro evento.
+- **Autorização do worker:** a decisão distingue chamador negado (sem motivo, sem efeito) de run negada (motivo `revoked`, encerra a run). Uma recusa que muda estado confirma a transação antes de devolver o erro.
+- **Portas do host** (política, modelos, ferramentas, memória) são consultadas fora de transação; o resultado é conferido de novo sob as travas.
+- **MCP de autoria:** comandos de automação só com `agents: true` e a marca interna de `capability.ts`.
+
+Escolhas onde a spec era omissa: [registro da implementação](../specs/004-agents.md#registro-da-implementação-s3a). O marco de rotação da `0.5.0` (`DueRunner`) fecha o item 1 da issue #6; os itens 2 a 8 seguem abertos.
+
 ## Fronteiras planejadas
 
 - Editorial: `Post` identifica o conteúdo; revisões por idioma incluem slug, resumo, blocos, SEO e estado. `Publication` aponta para a revisão aprovada. Autores, categorias, tags, comentários, moderação e anexos têm políticas próprias. [Contrato público](../docs/editorial.md).
-- Automação: `AgentVersion`, `SkillVersion`, `Run`, etapas e propostas. Fila não decide autorização. A proposta aponta para o conteúdo-base e não tem permissão implícita de publicação. [Contrato público](../docs/agents.md).
+- Automação (S3b, `0.6.0`): agendas de agentes e executor opcional sobre o AI SDK em `./ai`, sem migração. [Contrato público da S3a](../docs/agents.md).
 - Adapters: Fastify, PostgreSQL/Drizzle, fila pg-boss, edição React/Tiptap, armazenamento fornecido pelo host. Transação para proposta + evento de domínio; deduplicação durável por organização e operação. Revogar acesso tem efeito inclusive nas ações pendentes.
 - Modelos: AI SDK via registro de capacidades. Avaliar isoladamente `/ia/agents`, catálogo e busca da biblioteca [Integrações](https://github.com/nandobfer/integracoes/tree/v0.28.0); o servidor depende parcialmente de Mongoose e a UI tem imports de Next. Exigir teste de contrato antes de adotar. Contribuições possíveis: portas SQL e navegação injetável.
 
