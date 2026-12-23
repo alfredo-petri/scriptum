@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest"
 import { APICallError } from "ai"
 import {
-  budget, createAgentsWorld, events, expectEnded, fixture, holdBefore, inStore, runRow, terminalEvents, untilBlocked, type AgentsWorld, type Fixture, type Service,
+  budget, createAgentsWorld, events, expectEnded, fixture, holdBefore, inStore, refusal, runRow, terminalEvents, untilBlocked, type AgentsWorld, type Fixture, type Service,
 } from "./support/agents.ts"
 import { ask, cancellations, execute, externalTool, hanging, ok, received, say, scripted, type CallOptions } from "./support/executor.ts"
 import { unwrap } from "./support/world.ts"
@@ -371,4 +371,76 @@ it("state: a stop during the claim leaves the reservation unasked", async () => 
     expect(await execute(w, f, runId, { model: scripted(), signal: shutdown.signal })).toEqual({ outcome: "cancelled", steps: 0 })
     expect(spies[1]).not.toHaveBeenCalled()
   } finally { for (const spy of spies) spy.mockRestore() }
+})
+
+const real = { inputTokens: 100, outputTokens: 50, costMicros: 200 }
+
+it("state: a requested approval settles the real usage and leaves the run waiting; granting it while the step is open is refused", async () => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const early: unknown[] = []
+  const tool = externalTool(async () => {
+    const [approval] = unwrap(await two.getRun(f.editor, { runId })).approvals
+    early.push(approval!.actionable, refusal(await two.decideApproval(f.editor, { approvalId: approval!.approvalId, decision: "approved" })))
+    return ok("found")
+  })
+  const model = scripted(options => ask(["send", named(options, "mcp_crm"), { note: "x" }], ["look", named(options, "host_lookup"), { term: "a" }]))
+  // The SDK runs the calls of one answer at the same time: the lookup starts after the approval exists.
+  const calling = one.callRunTool
+  const requested = Promise.withResolvers<void>()
+  const spy = vi.spyOn(one, "callRunTool").mockImplementation(async (ctx, input) => {
+    if (input.toolCallId === "look") await requested.promise
+    const result = await calling(ctx, input)
+    if (input.toolCallId === "send") requested.resolve()
+    return result
+  })
+  try { expect(await execute(w, f, runId, { model, executeExternalTool: tool.handler })).toMatchObject({ outcome: "awaiting_approval", steps: 1, usage: real }) } finally { spy.mockRestore() }
+  expect(early).toEqual([false, "conflict:not_awaiting_approval"])
+  expect(await runRow(w, f.org.id, runId)).toMatchObject({ state: "awaiting_approval", endReason: null })
+  expect(await budget(w, f.org.id)).toEqual({ settled: 200, reserved: 0 })
+  // The same person decides it once the run waits.
+  const [approval] = unwrap(await one.getRun(f.editor, { runId })).approvals
+  unwrap(await one.decideApproval(f.editor, { approvalId: approval!.approvalId, decision: "approved" }))
+  expect(await runRow(w, f.org.id, runId)).toMatchObject({ state: "queued" })
+})
+
+it.each([
+  ["a finishReason of error", () => ({ ...ask(read()), finishReason: { unified: "error" as const, raw: undefined } }), "model_error", 200, 0],
+  ["usage above the absolute ceiling", () => ({ ...ask(read()), usage: { ...say().usage, inputTokens: { ...say().usage.inputTokens, total: 1_000_000_001 } } }), "model_error", null, 0],
+  ["a tool that the run does not have", () => ask(read(), ["bad", "publish_revision", {}]), "tool_error", 200, 0],
+  ["an answer cut in the middle of its calls", () => ({ ...ask(read()), finishReason: { unified: "length" as const, raw: undefined } }), "invalid_output", 200, 0],
+] as const)("state: %s ends the run once, charged as the table says", async (_, turn, code, cost, calls) => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const model = scripted(turn as () => ReturnType<typeof say>, say())
+  expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "failed", code, endReason: "worker_failed", steps: 1 })
+  expect(model.doGenerateCalls).toHaveLength(1)
+  const [step] = await steps(f, runId)
+  expect(step!.costMicros).toBe(cost ?? step!.reservedMicros)
+  expect(await budget(w, f.org.id)).toEqual({ settled: step!.costMicros, reserved: 0 })
+  expect(await inStore(w, tx => tx.listRunToolCalls(f.org.id, runId))).toHaveLength(calls)
+  await expectEnded(w, f.org.id, runId, "failed", "worker_failed")
+})
+
+it("state: a stop after an answer with tools charges the real usage and leaves the run to the next worker", async () => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const shutdown = new AbortController()
+  const settle = one.settleStep
+  const spy = vi.spyOn(one, "settleStep").mockImplementation(async (ctx, input) => { shutdown.abort(); return settle(ctx, input) })
+  try { expect(await execute(w, f, runId, { model: scripted(ask(read())), signal: shutdown.signal })).toMatchObject({ outcome: "cancelled", steps: 1, usage: real }) } finally { spy.mockRestore() }
+  expect(await runRow(w, f.org.id, runId)).toMatchObject({ state: "running", endReason: null })
+  w.clock.advance(61_000)
+  expect(await execute(w, f, runId, { model: scripted(say()) })).toMatchObject({ outcome: "succeeded", steps: 1 })
+  expect(await budget(w, f.org.id)).toEqual({ settled: 400, reserved: 0 })
+})
+
+it.each([["refusal", 429, false], ["ambiguous failure", 500, true]] as const)("state: a long retry-after of a %s on the last step ends the run as step_limit, without holding the lease", async (_, status, charges) => {
+  const f = await fixture(w, { limits: { maxSteps: 1 } })
+  const runId = await f.start()
+  const model = scripted(failing(retryAfter(120, status)).turn)
+  expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "failed", endReason: "step_limit", steps: 1 })
+  const [step] = await steps(f, runId)
+  expect(await budget(w, f.org.id)).toEqual({ settled: charges ? step!.reservedMicros : 0, reserved: 0 })
+  await expectEnded(w, f.org.id, runId, "failed", "step_limit")
 })

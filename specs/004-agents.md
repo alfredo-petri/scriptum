@@ -72,12 +72,19 @@ Fonte única do que o executor faz quando uma chamada de modelo termina ou é in
 | --- | --- | --- | --- | --- | --- |
 | Resposta com ferramentas | liquidada | uso real | conversa até esta etapa | ferramentas, depois nova etapa; zera as falhas | — |
 | Resposta final (`stop`, sem ferramenta) | liquidada | uso real | conversa, com `done` | `finishRun`, mesmo com o worker parando | `completed` |
+| Resposta com aprovação pedida | liquidada | uso real | conversa | para; a run espera a decisão | — (`awaiting_approval`) |
+| Decisão enquanto a etapa está aberta | não muda | — | — | recusada com `not_awaiting_approval`; vale depois da liquidação | — |
+| Resposta com ferramentas e o worker parando | liquidada | uso real | conversa | para; retomável | só o do cancelamento |
+| Resposta com `finishReason: "error"` | liquidada | uso real | — | nenhuma chamada da resposta roda | `worker_failed`, `model_error` |
+| Resposta com ferramenta que a run não tem | liquidada | uso real | conversa | nenhuma chamada da resposta roda | `worker_failed`, `tool_error` |
+| Resposta cortada, ou sem chamada que não seja `stop` | liquidada | uso real | conversa | nenhuma chamada da resposta roda | `worker_failed`, `invalid_output` |
 | Resposta acima do reservado ou do teto por etapa | liquidada | uso real | conversa | nenhuma | `budget_exhausted` |
+| Resposta com uso acima do teto absoluto | liquidada | reservado | — | nenhuma chamada da resposta roda | `worker_failed`, `model_error` |
 | Resposta com aprovação expirada na etapa aberta | liquidada | uso real | conversa | entrega `expired` ao modelo, nova etapa | — |
 | Recusa não cobrada, 1ª ou 2ª falha seguida | continua aberta | nada | não muda | espera e chama de novo na mesma etapa | — |
 | Falha ambígua, 1ª ou 2ª falha seguida | liquidada | reservado, uma vez | última conversa respondida | espera, nova etapa | `step_limit`, sem espera, se não há etapa |
 | Terceira falha seguida | liquidada | recusa: zero; ambígua: reservado | — | nenhuma | `worker_failed`, `model_error` |
-| `retry-after` acima de 60 s | liquidada | recusa: zero; ambígua: reservado | última conversa respondida | lease guardado até `retryAt`; retomável; `reapRuns` a encerra se o agente for arquivado | — (`retry_later`); sem tentativa restante, `worker_failed` |
+| `retry-after` acima de 60 s | liquidada | recusa: zero; ambígua: reservado | última conversa respondida | lease guardado até `retryAt`; retomável; `reapRuns` a encerra se o agente for arquivado | — (`retry_later`); sem tentativa restante, `worker_failed`; na última etapa, `step_limit` |
 | `retry-after` que alcança `createdAt + maxRunAgeMs` | liquidada | recusa: zero; ambígua: reservado | — | nenhuma: a espera só terminaria no fim da vida da run | `max_age`, na hora |
 | Erro permanente | liquidada | reservado | — | nenhuma | `worker_failed`, `model_error` |
 | Aborto (sinal, cancelamento ou prazo) antes do envio, inclusive enquanto a reserva é gravada | liquidada, mesmo que a gravação só termine depois de o worker parar | zero | última conversa respondida | para | só o do cancelamento |
