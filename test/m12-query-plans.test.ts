@@ -53,16 +53,19 @@ beforeAll(async () => {
     INSERT INTO scriptum_comments (organization_id, id, post_id, language, parent_id, author_id, request_id, request_hash, display_name, body, state, on_revision_id, created_at, first_approved_at)
       SELECT 'o', gen_random_uuid(), post_id, 'en', id, 'r', id::text, 'h', 'n', 'reply', 'approved', gen_random_uuid(), created_at + interval '1 hour', created_at + interval '1 hour'
       FROM scriptum_comments WHERE removal IS NOT NULL AND state = 'approved' AND right(id::text, 3)::int % 40 = 0;
+    -- A quiet post: its few pending comments are spread over the queue of the language.
+    INSERT INTO scriptum_comments (organization_id, id, post_id, language, author_id, request_id, request_hash, display_name, body, state, on_revision_id, created_at)
+      SELECT 'o', gen_random_uuid(), '${uuid("a", 2)}', 'en', 'q', i::text, 'h', 'n', 'b', 'pending', gen_random_uuid(), now() + i * interval '2 milliseconds' FROM generate_series(1, 30) i;
     INSERT INTO scriptum_comment_reports SELECT 'o', gen_random_uuid(), ('d0000000-0000-4000-8000-' || lpad((${SCALE.comments} - i * 3 / 2 * 2)::text, 12, '0'))::uuid, 'r' || i, 'spam', now() FROM generate_series(1, ${SCALE.reports}) i;`)
   await db.fresh("VACUUM ANALYZE")
 }, 120_000)
 afterAll(async () => { await db?.drop() })
 
 /** Plan of the last statement of a read, run again with its own parameters. */
-async function plan(label: string, read: (tx: CommunityStoreTransaction) => Promise<unknown[]>) {
+async function plan(label: string, read: (tx: CommunityStoreTransaction) => Promise<unknown[]>, statement = /scriptum_/) {
   sent.length = 0
   const rows = await transaction(read)
-  const { text, values } = sent.filter(({ text }) => /scriptum_/.test(text)).at(-1)!
+  const { text, values } = sent.filter(({ text }) => statement.test(text)).at(-1)!
   const [explained] = await db.fresh<{ "QUERY PLAN": { Plan: Node; "Execution Time": number }[] }>(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`, values)
   const { Plan: root, "Execution Time": ms } = explained!["QUERY PLAN"][0]!
   const nodes = flat(root)
@@ -133,18 +136,25 @@ it("M12: the public comments of a crowded discussion read one index, markers inc
 it("M12: the moderation queue reads the index of its filter; `reported` may read more of it", async () => {
   const at = uuid("d", SCALE.comments - 9_000)
   const after = { createdAtKey: await key(at, "created_at"), commentId: at }
-  for (const [postId, index] of [[undefined, "scriptum_comments_queue"], [uuid("a", 1), "scriptum_comments_post_queue"]] as const) {
+  // The planner may read either index for a post that fills the queue; for a quiet one only its own index is bounded.
+  for (const postId of [undefined, uuid("a", 1)]) {
     const read = (from: typeof after | null) => (tx: CommunityStoreTransaction) => tx.listModerationQueue("o", { language: "en", state: "pending", ...(postId ? { postId } : {}), after: from, limit: 21 })
     const first = await plan(`queue${postId ? " of a post" : ""}, first page`, read(null))
     const deep = await plan(`queue${postId ? " of a post" : ""}, deep page`, read(after))
     for (const page of [first, deep]) {
       expect(page.rows).toHaveLength(21)
-      expect(page.indexes.some(name => name === index || name === "scriptum_comments_queue")).toBe(true)
+      expect(page.indexes.some(name => name === "scriptum_comments_queue" || (postId !== undefined && name === "scriptum_comments_post_queue"))).toBe(true)
       expect(page.sequential).toEqual([])
       expect(page.sorts).toBe(0)
     }
     steady(first, deep)
   }
+  const quiet = await plan("queue of a quiet post", tx => tx.listModerationQueue("o", { language: "en", state: "pending", postId: uuid("a", 2), after: null, limit: 21 }))
+  expect(quiet.rows).toHaveLength(21)
+  expect(quiet.indexes).toContain("scriptum_comments_post_queue")
+  expect(quiet.indexes).not.toContain("scriptum_comments_queue")
+  expect(quiet.sorts).toBe(0)
+  expect(quiet.buffers).toBeLessThan(150)
   // Reports are at the end of this queue: the filter is resolved in the database, but it examines what is before them.
   const reported = await plan("queue, reported, reports at the end", tx => tx.listModerationQueue("o", { language: "en", state: "pending", reported: true, after: null, limit: 21 }))
   expect(reported.rows).toHaveLength(21)
@@ -157,4 +167,18 @@ it("M12: the comments of an author, the pending ones and the requests are found 
   expect(mine.sorts).toBe(0)
   expect((await plan("pending of an author", async tx => [await tx.countPendingComments("o", "u7")])).indexes).toEqual(["scriptum_comments_author_pending"])
   expect((await plan("request of an author", async tx => [await tx.findCommentByRequest("o", "u7", "7")])).indexes).toEqual(["scriptum_comments_request_key"])
+})
+
+it("M12: an erasure and the events of a contributor find their rows by index", async () => {
+  const pages = await plan("pages of the heavy contributor", tx => tx.listContributorPublishedPostIds("o", uuid("c", 1), null))
+  expect(pages.rows).toHaveLength(2_000)
+  expect(pages.nodes.filter(node => node["Relation Name"] === "scriptum_publications").map(node => node["Index Name"])).toEqual(["scriptum_publications_pkey"])
+  const few = await plan("pages of another contributor", tx => tx.listContributorPublishedPostIds("o", uuid("c", 9), null))
+  const remaining = await plan("erasure, rows left", async tx => [await tx.countEraseCommenterRemaining("o", "u7")])
+  const comments = await plan("erasure, comments", async tx => { await tx.eraseCommenterComments("o", "u7", 100); return [] }, /UPDATE scriptum_comments /)
+  const reports = await plan("erasure, reports", async tx => { await tx.eraseCommenterReports("o", "r7", 100); return [] })
+  const contributors = await plan("erasure, contributors", async tx => { await tx.eraseCommenterContributors("o", "u7", 100); return [] })
+  for (const { sequential } of [few, remaining, comments, reports, contributors]) expect(sequential).toEqual([])
+  expect(comments.nodes.length).toBeGreaterThan(0)
+  expect(remaining.indexes.length).toBeGreaterThanOrEqual(3)
 })

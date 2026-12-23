@@ -474,12 +474,16 @@ it.each(["publish", "runDuePublications", "runDuePublicationsDetailed"] as const
   }
 })
 
-it("M03: a republication with other credits keeps the profile public through the posts that still show it", async () => {
+it("M03: a republication without the credit takes the profile out of the public reads, and a draft alone does not", async () => {
   const c = await community(w)
   const contributorId = await contributor(c, { slug: "ana" })
   const { postId, revisionId } = await credited(c, contributorId)
   const { revisionId: next } = unwrap(await one.saveDraft(c.editor, { postId, language: "en", expectedRevisionId: revisionId, ...content("Next", `next-${randomUUID()}`) }))
   expect(unwrap(await one.getContributor(reader(c), { slug: "ana", language: "en" })).contributorId).toBe(contributorId)
+  const listed = async () => unwrap(await one.listContributors(reader(c), { scope: "public", language: "en" })).items.map(item => item.contributorId)
+  expect(await listed()).toEqual([contributorId])
   await publishRevision(one, c.editor, { postId, language: "en", revisionId: next }, revisionId)
   expect(code(await one.getContributor(reader(c), { slug: "ana", language: "en" }))).toBe("not_found")
+  // Only the current publication counts: the older revision still has the credit.
+  expect(await listed()).toEqual([])
 })
