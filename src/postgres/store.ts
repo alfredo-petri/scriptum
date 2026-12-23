@@ -109,10 +109,10 @@ const toOperation = (row: typeof operations.$inferSelect): OperationRecord => ({
 
 const toProposal = (row: typeof proposals.$inferSelect): ProposalRecord => ({
   id: row.id,
-  operationId: row.operationId,
+  operationId: row.operationId!,
   postId: row.postId,
-  sourceLanguage: row.sourceLanguage,
-  sourceRevisionId: row.sourceRevisionId,
+  sourceLanguage: row.sourceLanguage!,
+  sourceRevisionId: row.sourceRevisionId!,
   targetLanguage: row.targetLanguage,
   targetBaseRevisionId: row.targetBaseRevisionId,
   agentVersion: row.agentVersion,
@@ -120,7 +120,7 @@ const toProposal = (row: typeof proposals.$inferSelect): ProposalRecord => ({
   state: row.state,
   mediaKeys: row.mediaKeys,
   result: row.result,
-  usage: row.usage,
+  usage: row.usage!,
   decidedBy: row.decidedBy,
   acceptedRevisionId: row.acceptedRevisionId,
 })

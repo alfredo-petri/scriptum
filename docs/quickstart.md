@@ -26,7 +26,7 @@ import pg from "pg"
 import { migrate } from "@alfredo-petri/scriptum/postgres"
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })
-console.log(await migrate(pool)) // { applied: ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql"] } the first time, then { applied: [] }
+console.log(await migrate(pool)) // { applied: ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql"] } the first time, then { applied: [] }
 await pool.end()
 ```
 

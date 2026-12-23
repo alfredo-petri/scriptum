@@ -19,6 +19,10 @@ Node 26 LTS, PostgreSQL 16, 17 and 18 (CI runs 16 and 18), `pg` 8.23 or later 8.
 
 Run it as a deploy step, then start the application. v0.2.0 starts from an empty database: v0.1.0 had no tables.
 
+### Upgrading to 0.5.0
+
+Apply `0004_agents.sql` before deploying 0.5.0. It is additive and includes the agent/skill catalog, budgets, runs, approvals, run memory, retention decisions/attempts and agent schedule tables. `migrate(pool, directory?, { lockTimeoutMs })` accepts `lockTimeoutMs` as an integer from 1 to 600,000 ms (default 5,000) and sets it with `SET LOCAL lock_timeout` at the start of the transaction, before the advisory lock. The migration then locks `scriptum_posts` in `EXCLUSIVE` mode and `scriptum_publications`, `scriptum_revisions`, `scriptum_proposals` and `scriptum_media` in `SHARE` mode before its DDL. Writers from 0.4.x may stay online; a lock timeout rolls back the whole migration without a partial schema or migration row, and the host may retry `migrate` after backoff. Retry any 0.4.x write that fails with a lock timeout. Automation commands remain disabled until the host opts in; enabling them only after the whole fleet runs 0.5.0 avoids mixed proposal types.
+
 ### Upgrading to 0.4.2
 
 No migration, schema change or writer shutdown. Deploy as a normal patch. Only users of the documentation MCP server or the local documentation contract (`pnpm test:docs`) need to update the reader; library consumers need no change. The reader is now Morpheus v0.6.0, its environment variable and sibling directory were renamed without aliases, and an existing v0.1.0 checkout requires a v0.6.0 checkout plus a frozen install. Follow the full [0.4.2 migration steps](releases.md#042) for the exact mapping and commands.

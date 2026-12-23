@@ -2,17 +2,17 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 export const migrationsDirectory = join(import.meta.dirname, "..", "..", "migrations");
-/**
- * Applies pending SQL migrations in one transaction under an advisory lock.
- * Applied files are verified by checksum and must all still be shipped; any failure leaves no partial schema.
- * Call it explicitly from a deploy step; nothing runs on import.
- */
-export async function migrate(pool, directory = migrationsDirectory) {
+export async function migrate(pool, directory = migrationsDirectory, options = {}) {
+    const lockTimeoutMs = options.lockTimeoutMs ?? 5_000;
+    if (!Number.isInteger(lockTimeoutMs) || lockTimeoutMs < 1 || lockTimeoutMs > 600_000) {
+        throw new Error("lockTimeoutMs must be an integer between 1 and 600000 milliseconds");
+    }
     const files = readdirSync(directory).filter(file => /^\d{4}_[a-z0-9_]+\.sql$/.test(file)).sort();
     const client = await pool.connect();
     const applied = [];
     try {
         await client.query("BEGIN");
+        await client.query(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`);
         await client.query("SELECT pg_advisory_xact_lock(hashtext('scriptum.migrate'))");
         await client.query(`CREATE TABLE IF NOT EXISTS scriptum_migrations (
       name text PRIMARY KEY,
