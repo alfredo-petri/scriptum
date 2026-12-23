@@ -7,5 +7,11 @@ export default defineConfig({
     globalSetup: ["test/support/global-setup.ts"],
     testTimeout: 30_000,
     hookTimeout: 60_000,
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.ts"],
+      exclude: ["src/**/dist/**", "**/*.test.ts", "test/**", "examples/**"],
+      reporter: ["text-summary", "json-summary", "html"],
+    },
   },
 })
