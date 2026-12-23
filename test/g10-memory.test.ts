@@ -133,6 +133,22 @@ it("G10: an entry saved by a step that nobody settled is ignored: the run restar
   expect(JSON.stringify(model.doGenerateCalls[0]!.prompt.at(-1))).toMatch(/Already done.*read_task_variant/)
 })
 
+it("G10: stopping the worker while a tool works keeps the conversation and decides that call again with the same key", async () => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const stop = new AbortController()
+  const tool = externalTool(() => { stop.abort(); throw new Error("stopped") })
+  const model = scripted(ask(read("first")), options => ask(["look", named(options, "host_lookup"), { term: "a" }]))
+  expect(await execute(w, f, runId, { model, executeExternalTool: tool.handler, signal: stop.signal })).toMatchObject({ outcome: "cancelled", steps: 2 })
+  w.clock.advance(61_000)
+  const next = scripted(say())
+  const again = externalTool(() => ok("found"))
+  expect(await execute(w, f, runId, { model: next, executeExternalTool: again.handler })).toMatchObject({ outcome: "succeeded" })
+  expect([...tool.calls, ...again.calls].map(call => call.idempotencyKey)).toEqual([`${runId}:look`, `${runId}:look`])
+  expect(received(next.doGenerateCalls[0]!)).toMatchObject([["first", { type: "json" }], ["look", { type: "text", value: "found" }]])
+  expect(await budget(w, f.org.id)).toEqual({ settled: 600, reserved: 0 })
+})
+
 it("G10: a crash after the effect and before its record delivers the same key again, without a new approval", async () => {
   const f = await fixture(w)
   const runId = await f.start()

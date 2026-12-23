@@ -4,9 +4,9 @@ import { END_REASONS, type EndReason } from "../core/agents/constants.ts"
 import type { ClaimedRun, FinishRunInput, RunOutcome, SettleStepInput, TokenUsage } from "../core/agents/views.ts"
 import type { ScriptumError, TranslationUsage } from "../core/types.ts"
 import {
-  briefing, callIndex, instructionsOf, progressNote, reminder, restored, restoredCall, results, savable, withoutPending, type Answer,
+  briefing, callIndex, instructionsOf, progressNote, reminder, restored, restoredCall, results, savable, withoutUnanswered, type Answer,
 } from "./conversation.ts"
-import { buildStepTools, mediate, portsOf, retried, RunToolsError, toolAliases, ToolChangedError, type StepTools } from "./tools.ts"
+import { buildStepTools, mediate, portsOf, retried, RunToolsError, toolAliases, ToolChangedError, untilAborted, type StepTools } from "./tools.ts"
 import type { ScriptumAgentRunOptions, ScriptumAgentRunResult } from "./types.ts"
 
 /** Repetitions of a model call that failed before any answer, inside the reservation of its step. */
@@ -230,12 +230,14 @@ async function openMemory(attempt: Attempt) {
     },
     /**
      * Declares the write first, so retention knows there is something to remove. A save that crosses the seal or a newer
-     * attempt is refused by the epoch in the storage of the host; losing it only costs a restart.
+     * attempt is refused by the epoch in the storage of the host; losing it only costs a restart. A worker that is being
+     * stopped still saves: the step is about to be settled, and the next attempt looks for its entry.
      */
     async save(stepIndex: number, messages: ModelMessage[]) {
       const declared = await retried(() => options.scriptum.registerMemoryWrite(options.context, { ...attempt.lease, attempt: claim.attempt }))
       if (!declared.ok) return
-      await attempt.orAbort(memory.save({ ...scope, stepIndex, messages: savable(messages), memoryEpoch: declared.value.memoryEpoch })).catch(() => {})
+      const saving = async () => memory.save({ ...scope, stepIndex, messages: savable(messages), memoryEpoch: declared.value.memoryEpoch })
+      await untilAborted(saving(), attempt.signal).catch(() => {})
     },
   }
 }
@@ -334,10 +336,8 @@ async function runStep(attempt: Attempt, model: Model, memory: Memory, messages:
   }
 
   const finishReason = generated ? finishReasonOf(generated.finishReason) : "other"
-  if (generated) {
-    messages.push(...withoutPending(generated.response.messages, step.pending))
-    if (!attempt.halted && finishReason !== "error") await memory?.save(stepIndex, messages)
-  }
+  if (generated) messages.push(...withoutUnanswered(generated.response.messages, step.unanswered))
+  if (finishReason !== "error") await memory?.save(stepIndex, messages)
   // The usage of an answer is real even if the run was cancelled, revoked or stopped while its tools worked.
   const run = await attempt.settle(stepIndex, call, finishReason)
   if ("code" in run) return attempt.halted ?? refusal(run)
@@ -384,12 +384,12 @@ async function execute(attempt: Attempt): Promise<Ending> {
 export async function runScriptumAgent(options: ScriptumAgentRunOptions): Promise<ScriptumAgentRunResult> {
   const attempt = new Attempt(options, portsOf(options.scriptum))
   const { signal, cancellation, context, runId } = options
-  const stop = () => attempt.halt({ outcome: "cancelled" })
-  if (signal?.aborted) stop()
-  signal?.addEventListener("abort", stop, { once: true })
   const unwatch = cancellation.watch({
     organizationId: context.organizationId, runId, onCancel: () => attempt.halt({ outcome: "cancelled", endReason: "cancelled" }),
   })
+  const stop = () => attempt.halt({ outcome: "cancelled" })
+  if (signal?.aborted) stop()
+  signal?.addEventListener("abort", stop, { once: true })
   try {
     const ending = await execute(attempt)
     if (attempt.crash) throw attempt.crash.error

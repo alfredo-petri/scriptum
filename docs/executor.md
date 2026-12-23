@@ -73,6 +73,8 @@ With [`agents.memory`](agents.md#conversation-memory) the executor resumes the e
 
 `save` and `remove` may cross. What decides is the epoch comparison **in your storage**: do it in the same atomic operation as the write, and refuse any epoch below the fence. Then a late `save` either lands before `remove`, which erases it, or is refused.
 
+If your worker stops while a tool is running, the executor still tries to save the conversation before settlement. An interrupted call with no confirmed result stays unanswered. On resumption the next worker asks Scriptum again before retrying it with the same `idempotencyKey`.
+
 Without memory, or if the storage fails or lost the entry, the run restarts from its task and a summary of what was already done. Approved calls keep their arguments and results; other earlier text and outputs are gone. Effects, proposals and costs are never repeated.
 
 ## Your own loop

@@ -33,12 +33,12 @@ export const results = (answers) => ({
 });
 /** Restores a call whose conversation was lost, with the arguments that a person approved. */
 export const restoredCall = (toolCallId, toolName, input) => ({ role: "assistant", content: [{ type: "tool-call", toolCallId, toolName, input }] });
-/** Response of a step without the placeholder of the calls that still wait for a person. */
-export function withoutPending(messages, pending) {
+/** Response of a step without the placeholder of the calls that have no answer yet. */
+export function withoutUnanswered(messages, unanswered) {
     return messages.flatMap((message) => {
         if (message.role !== "tool")
             return [message];
-        const content = message.content.filter(part => part.type !== "tool-result" || !pending.has(part.toolCallId));
+        const content = message.content.filter(part => part.type !== "tool-result" || !unanswered.has(part.toolCallId));
         return content.length > 0 ? [{ ...message, content }] : [];
     });
 }

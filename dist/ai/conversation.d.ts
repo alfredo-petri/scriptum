@@ -24,8 +24,8 @@ export interface Answer {
 export declare const results: (answers: Answer[]) => ToolModelMessage;
 /** Restores a call whose conversation was lost, with the arguments that a person approved. */
 export declare const restoredCall: (toolCallId: string, toolName: string, input: JsonObject) => ModelMessage;
-/** Response of a step without the placeholder of the calls that still wait for a person. */
-export declare function withoutPending(messages: ModelMessage[], pending: ReadonlySet<string>): ModelMessage[];
+/** Response of a step without the placeholder of the calls that have no answer yet. */
+export declare function withoutUnanswered(messages: ModelMessage[], unanswered: ReadonlySet<string>): ModelMessage[];
 /** What earlier attempts did and this conversation does not show: outcomes only, never arguments or content. */
 export declare function progressNote(progress: Progress, shown: ReadonlySet<string>, name: (tool: string) => string): string | null;
 export {};

@@ -5,7 +5,7 @@ import { descriptorHash, isFixedTool, recheckTool } from "../core/agents/tools.j
 import { digest } from "../core/validation.js";
 const OUTPUT_BYTES = 64 * 1024;
 const MAX_BYTES = 2_147_483_647;
-/** How long an aborted external call may still report an effect that it had already caused. */
+/** How long an aborted call to the host may still finish what it had started. */
 const ABORT_GRACE_MS = 5_000;
 /** A tool of the host is not the one frozen in the agent version any more. */
 export class ToolChangedError extends Error {
@@ -74,13 +74,13 @@ function checkedResult(raw) {
     const exact = typeof output === "string" && Buffer.byteLength(output, "utf8") === bytes && bytes <= OUTPUT_BYTES;
     return exact ? { status, bytes, output } : { status: "error", bytes: 0 };
 }
-/** Waits for a promise, but no longer than `graceMs` after the signal aborts. */
-async function untilAborted(work, signal, graceMs) {
+/** Waits for a call to the host, but not much longer than the signal. */
+export async function untilAborted(work, signal) {
     if (!signal)
         return work;
     let timer;
     const { promise: late, resolve } = Promise.withResolvers();
-    const start = () => { timer = setTimeout(resolve, graceMs, "aborted"); };
+    const start = () => { timer = setTimeout(resolve, ABORT_GRACE_MS, "aborted"); };
     if (signal.aborted)
         start();
     else
@@ -140,7 +140,7 @@ async function external(host, call, idempotencyKey) {
     try {
         const raw = await untilAborted(executeExternalTool({
             organizationId: context.organizationId, runId, toolCallId, tool: id, args: call.args, idempotencyKey, ...(signal ? { signal } : {}),
-        }), signal, ABORT_GRACE_MS);
+        }), signal);
         if (raw === "aborted")
             return { aborted: true };
         result = checkedResult(raw);
@@ -184,7 +184,7 @@ export async function buildStepTools(input, onStop) {
     const host = { ...input, ports };
     const descriptors = new Map(snapshot.toolDescriptors.map(frozen => [frozen.toolId, frozen]));
     const aliases = toolAliases([...snapshot.fixedTools, ...descriptors.keys()]);
-    const pending = new Set();
+    const unanswered = new Set();
     const seen = new Set();
     const rejected = new Map();
     const stopped = () => new Error("The run stopped");
@@ -199,16 +199,15 @@ export async function buildStepTools(input, onStop) {
         }
         if ("reply" in outcome)
             return outcome.reply;
-        if ("pending" in outcome) {
-            pending.add(call.toolCallId);
+        unanswered.add(call.toolCallId);
+        if ("pending" in outcome)
             return { status: "approval_required" };
-        }
         if ("stop" in outcome)
             onStop({ error: outcome.stop });
         throw stopped();
     }
     const step = {
-        tools: {}, aliases, pending, blocked: false,
+        tools: {}, aliases, unanswered, blocked: false,
         async rejectInput(alias, toolCallId) {
             if (seen.has(toolCallId))
                 return;

@@ -8,7 +8,7 @@ import type { CreateRunToolsInput, ExternalToolResult, RunClaimSnapshot, Scriptu
 
 const OUTPUT_BYTES = 64 * 1024
 const MAX_BYTES = 2_147_483_647
-/** How long an aborted external call may still report an effect that it had already caused. */
+/** How long an aborted call to the host may still finish what it had started. */
 const ABORT_GRACE_MS = 5_000
 
 /** A tool of the host is not the one frozen in the agent version any more. */
@@ -105,12 +105,12 @@ function checkedResult(raw: ExternalToolResult): ExternalToolResult {
   return exact ? { status, bytes, output } : { status: "error", bytes: 0 }
 }
 
-/** Waits for a promise, but no longer than `graceMs` after the signal aborts. */
-async function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined, graceMs: number): Promise<T | "aborted"> {
+/** Waits for a call to the host, but not much longer than the signal. */
+export async function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T | "aborted"> {
   if (!signal) return work
   let timer: NodeJS.Timeout | undefined
   const { promise: late, resolve } = Promise.withResolvers<"aborted">()
-  const start = () => { timer = setTimeout(resolve, graceMs, "aborted") }
+  const start = () => { timer = setTimeout(resolve, ABORT_GRACE_MS, "aborted") }
   if (signal.aborted) start()
   else signal.addEventListener("abort", start, { once: true })
   try {
@@ -160,7 +160,7 @@ async function external(host: Mediation, call: ToolRequest, idempotencyKey: stri
   try {
     const raw = await untilAborted(executeExternalTool({
       organizationId: context.organizationId, runId, toolCallId, tool: id, args: call.args as JsonObject, idempotencyKey, ...(signal ? { signal } : {}),
-    }), signal, ABORT_GRACE_MS)
+    }), signal)
     if (raw === "aborted") return { aborted: true }
     result = checkedResult(raw)
   } catch {
@@ -180,8 +180,8 @@ async function external(host: Mediation, call: ToolRequest, idempotencyKey: stri
 export interface StepTools {
   tools: ToolSet
   aliases: Map<string, string>
-  /** Calls that wait for a person. */
-  pending: Set<string>
+  /** Calls without an answer for the model: they wait for a person, or were interrupted and will be decided again. */
+  unanswered: Set<string>
   /** Set by the executor before any call runs when the answer names a tool that does not exist. */
   blocked: boolean
   /** Registers a call whose arguments are not JSON; its answer is given when the SDK executes it. */
@@ -210,7 +210,7 @@ export async function buildStepTools(input: CreateRunToolsInput, onStop: (stop: 
   const host: Mediation = { ...input, ports }
   const descriptors = new Map(snapshot.toolDescriptors.map(frozen => [frozen.toolId, frozen]))
   const aliases = toolAliases([...snapshot.fixedTools, ...descriptors.keys()])
-  const pending = new Set<string>()
+  const unanswered = new Set<string>()
   const seen = new Set<string>()
   const rejected = new Map<string, ToolReply>()
   const stopped = () => new Error("The run stopped")
@@ -224,16 +224,14 @@ export async function buildStepTools(input: CreateRunToolsInput, onStop: (stop: 
       throw stopped()
     }
     if ("reply" in outcome) return outcome.reply
-    if ("pending" in outcome) {
-      pending.add(call.toolCallId)
-      return { status: "approval_required" }
-    }
+    unanswered.add(call.toolCallId)
+    if ("pending" in outcome) return { status: "approval_required" }
     if ("stop" in outcome) onStop({ error: outcome.stop })
     throw stopped()
   }
 
   const step: StepTools = {
-    tools: {}, aliases, pending, blocked: false,
+    tools: {}, aliases, unanswered, blocked: false,
     async rejectInput(alias, toolCallId) {
       if (seen.has(toolCallId)) return
       seen.add(toolCallId)

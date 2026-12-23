@@ -50,11 +50,11 @@ export const results = (answers: Answer[]): ToolModelMessage => ({
 export const restoredCall = (toolCallId: string, toolName: string, input: JsonObject): ModelMessage =>
   ({ role: "assistant", content: [{ type: "tool-call", toolCallId, toolName, input }] })
 
-/** Response of a step without the placeholder of the calls that still wait for a person. */
-export function withoutPending(messages: ModelMessage[], pending: ReadonlySet<string>): ModelMessage[] {
+/** Response of a step without the placeholder of the calls that have no answer yet. */
+export function withoutUnanswered(messages: ModelMessage[], unanswered: ReadonlySet<string>): ModelMessage[] {
   return messages.flatMap((message): ModelMessage[] => {
     if (message.role !== "tool") return [message]
-    const content = message.content.filter(part => part.type !== "tool-result" || !pending.has(part.toolCallId))
+    const content = message.content.filter(part => part.type !== "tool-result" || !unanswered.has(part.toolCallId))
     return content.length > 0 ? [{ ...message, content }] : []
   })
 }

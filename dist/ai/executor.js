@@ -1,7 +1,7 @@
 import { generateText, isStepCount, wrapLanguageModel } from "ai";
 import { END_REASONS } from "../core/agents/constants.js";
-import { briefing, callIndex, instructionsOf, progressNote, reminder, restored, restoredCall, results, savable, withoutPending, } from "./conversation.js";
-import { buildStepTools, mediate, portsOf, retried, RunToolsError, toolAliases, ToolChangedError } from "./tools.js";
+import { briefing, callIndex, instructionsOf, progressNote, reminder, restored, restoredCall, results, savable, withoutUnanswered, } from "./conversation.js";
+import { buildStepTools, mediate, portsOf, retried, RunToolsError, toolAliases, ToolChangedError, untilAborted } from "./tools.js";
 /** Repetitions of a model call that failed before any answer, inside the reservation of its step. */
 const MODEL_RETRIES = 2;
 const RETRY_DELAY_MS = 1_000;
@@ -210,13 +210,15 @@ async function openMemory(attempt) {
         },
         /**
          * Declares the write first, so retention knows there is something to remove. A save that crosses the seal or a newer
-         * attempt is refused by the epoch in the storage of the host; losing it only costs a restart.
+         * attempt is refused by the epoch in the storage of the host; losing it only costs a restart. A worker that is being
+         * stopped still saves: the step is about to be settled, and the next attempt looks for its entry.
          */
         async save(stepIndex, messages) {
             const declared = await retried(() => options.scriptum.registerMemoryWrite(options.context, { ...attempt.lease, attempt: claim.attempt }));
             if (!declared.ok)
                 return;
-            await attempt.orAbort(memory.save({ ...scope, stepIndex, messages: savable(messages), memoryEpoch: declared.value.memoryEpoch })).catch(() => { });
+            const saving = async () => memory.save({ ...scope, stepIndex, messages: savable(messages), memoryEpoch: declared.value.memoryEpoch });
+            await untilAborted(saving(), attempt.signal).catch(() => { });
         },
     };
 }
@@ -327,11 +329,10 @@ async function runStep(attempt, model, memory, messages, stepIndex) {
         return run.endReason ? over(run.endReason, run.endReason === "worker_failed" ? "model_error" : undefined) : attempt.finish("model_error");
     }
     const finishReason = generated ? finishReasonOf(generated.finishReason) : "other";
-    if (generated) {
-        messages.push(...withoutPending(generated.response.messages, step.pending));
-        if (!attempt.halted && finishReason !== "error")
-            await memory?.save(stepIndex, messages);
-    }
+    if (generated)
+        messages.push(...withoutUnanswered(generated.response.messages, step.unanswered));
+    if (finishReason !== "error")
+        await memory?.save(stepIndex, messages);
     // The usage of an answer is real even if the run was cancelled, revoked or stopped while its tools worked.
     const run = await attempt.settle(stepIndex, call, finishReason);
     if ("code" in run)
@@ -389,13 +390,13 @@ async function execute(attempt) {
 export async function runScriptumAgent(options) {
     const attempt = new Attempt(options, portsOf(options.scriptum));
     const { signal, cancellation, context, runId } = options;
+    const unwatch = cancellation.watch({
+        organizationId: context.organizationId, runId, onCancel: () => attempt.halt({ outcome: "cancelled", endReason: "cancelled" }),
+    });
     const stop = () => attempt.halt({ outcome: "cancelled" });
     if (signal?.aborted)
         stop();
     signal?.addEventListener("abort", stop, { once: true });
-    const unwatch = cancellation.watch({
-        organizationId: context.organizationId, runId, onCancel: () => attempt.halt({ outcome: "cancelled", endReason: "cancelled" }),
-    });
     try {
         const ending = await execute(attempt);
         if (attempt.crash)

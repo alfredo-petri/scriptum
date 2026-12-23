@@ -46,6 +46,8 @@ export interface ToolRequest {
 export type Mediation = Omit<CreateRunToolsInput, "stepIndex" | "snapshot"> & {
     ports: AgentPorts;
 };
+/** Waits for a call to the host, but not much longer than the signal. */
+export declare function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T | "aborted">;
 /**
  * The only way from a tool call to an effect. Scriptum authorizes, validates and records the call first; a host or MCP
  * tool runs only after `allowed`, and its result is recorded before the model sees it.
@@ -55,8 +57,8 @@ export declare function mediate(host: Mediation, call: ToolRequest): Promise<Med
 export interface StepTools {
     tools: ToolSet;
     aliases: Map<string, string>;
-    /** Calls that wait for a person. */
-    pending: Set<string>;
+    /** Calls without an answer for the model: they wait for a person, or were interrupted and will be decided again. */
+    unanswered: Set<string>;
     /** Set by the executor before any call runs when the answer names a tool that does not exist. */
     blocked: boolean;
     /** Registers a call whose arguments are not JSON; its answer is given when the SDK executes it. */
