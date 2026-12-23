@@ -153,3 +153,57 @@ it("S3a budget: completeTranslation locks budget before taxonomy", async () => {
   expect(postAt).toBeGreaterThanOrEqual(0)
   expect(postAt).toBeLessThan(budgetAt)
 })
+
+it("S3a budget: completeTranslation holds the budget lock before a taxonomy barrier without deadlock", async () => {
+  const org = organization(world)
+  const ctx: Context = { organizationId: org.id, actor: { id: `barrier-${randomUUID()}`, kind: "human" } }
+  world.policy.grant(org.id, `actor:${ctx.actor.id}`, [
+    ...budgetActions, "taxonomy.manage", "post.create", "revision.read", "revision.edit",
+    "source.read", "translation.request", "translation.complete",
+  ], ["*", "en", "pt-BR", "es"])
+  const baseStore = createPostgresStore({ pool: world.db.pool() })
+  let releaseTaxonomy!: () => void
+  const gate = new Promise<void>(resolve => { releaseTaxonomy = resolve })
+  let reachTaxonomy!: () => void
+  const reached = new Promise<void>(resolve => { reachTaxonomy = resolve })
+  let paused = false
+  let armed = false
+  const wrapped = {
+    ...baseStore,
+    transaction: <T>(work: (tx: AgentsStoreTransaction) => Promise<T>) => baseStore.transaction(tx => work(new Proxy(tx, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver)
+        if (prop === "lockTaxonomy") {
+          return async (...args: unknown[]) => {
+            if (armed && !paused) { paused = true; reachTaxonomy(); await gate }
+            return (value as (...a: unknown[]) => Promise<unknown>).apply(target, args)
+          }
+        }
+        return typeof value === "function" ? (...args: unknown[]) => value.apply(target, args) : value
+      },
+    }) as AgentsStoreTransaction)),
+  }
+  const service2 = createScriptum({
+    store: wrapped, policy: world.policy, blocks, languages: ["en", "pt-BR", "es"],
+    agents: { enabled: true, models, tools },
+  } as ScriptumOptions) as ReturnType<typeof createScriptum> & AgentsRunner
+  unwrapTyped(await service2.setBudget(ctx, { limitMicros: 100, expectedLimitMicros: null }))
+  const term = unwrapTyped<{ termId: string }>(await service2.createTerm(ctx, { kind: "tag", language: "en", name: "Barrier", slug: "barrier" }))
+  const source = unwrapTyped<{ postId: string; revisionId: string }>(await service2.createPost(ctx, { language: "en", ...content("Barrier", "barrier-post") }))
+  const req = unwrapTyped<{ operationId: string }>(await service2.requestTranslation(ctx, {
+    postId: source.postId, sourceLanguage: "en", sourceRevisionId: source.revisionId, targetLanguage: "pt-BR", targetBaseRevisionId: null,
+    agent: { version: "a@1", instructions: "i", skills: [], model: "m" },
+  }))
+  const result = content("Barreira", "barreira")
+  result.terms = { categories: [], tags: [term.termId] }
+  armed = true
+  const completing = service2.completeTranslation(org.executor, {
+    operationId: req.operationId, result, usage: { inputTokens: 1, outputTokens: 1, costMicros: 1, durationMs: 1 },
+  })
+  await reached // budget scope and period locks are already held here
+  const updating = service2.setBudget(ctx, { limitMicros: 200, expectedLimitMicros: 100 })
+  releaseTaxonomy()
+  const [done, updated] = await Promise.all([completing, updating])
+  expect(done).toMatchObject({ ok: true })
+  expect(updated).toMatchObject({ ok: true, value: { limitMicros: 200 } })
+})
