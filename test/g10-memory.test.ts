@@ -92,7 +92,8 @@ it.each(["denied", "expired"] as const)("G10: a %s call reaches the model once, 
   await paused.arrived
   stop.abort()
   paused.release()
-  expect(await dying).toEqual({ outcome: "cancelled", steps: 0 })
+  // The step it had reserved is given back.
+  expect(await dying).toMatchObject({ outcome: "cancelled", steps: 1, usage: { costMicros: 0 } })
   expect(asked.mock.calls.map(([, input]) => input.toolCallId)).toEqual(["a"])
   asked.mockRestore()
   w.clock.advance(61_000)
@@ -130,8 +131,8 @@ it("G10: an entry saved by a step that nobody settled is ignored: the run restar
   expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "succeeded" })
   expect(memory.log.filter(entry => entry.startsWith("load"))).toEqual(["load:0"])
   expect(received(model.doGenerateCalls[0]!).map(([id]) => id)).toEqual(["first"])
-  // What the lost step did is told, not shown.
-  expect(JSON.stringify(model.doGenerateCalls[0]!.prompt.at(-1))).toMatch(/Already done.*read_task_variant/)
+  // What the lost step read is gone, and may be read again.
+  expect(JSON.stringify(model.doGenerateCalls[0]!.prompt.at(-1))).toMatch(/read again/)
 })
 
 it("G10: stopping the worker while a tool works keeps the conversation and decides that call again with the same key", async () => {
@@ -316,4 +317,62 @@ it("G10: a delegation revoked before the next attempt delivers neither the appro
   expect(await execute(w, f, runId, { model, executeExternalTool: tool.handler })).toEqual({ outcome: "failed", endReason: "revoked", steps: 0 })
   expect([tool.calls.length, model.doGenerateCalls.length, memory.log.length - before]).toEqual([0, 0, 0])
   await expectEnded(w, f.org.id, runId, "failed", "revoked")
+})
+
+/** Paragraphs of what the executor tells the model about earlier attempts. */
+const notes = (options: CallOptions) => options.prompt.flatMap(message => message.role === "user" ? message.content : [])
+  .flatMap(part => part.type === "text" ? part.text.split("\n\n") : [])
+
+it("item 3: without memory the summary forbids only effects, proposals and refused calls; reads may be repeated and an unfinished call is not listed", async () => {
+  const f = await fixture(bare)
+  const [service] = bare.services as [Service]
+  const runId = await f.start()
+  const lookup = externalTool(call => call.toolCallId === "unfinished" ? new Promise((_, reject) => { stop.abort(); reject(new Error("killed")) }) : ok("sent"))
+  const stop = new AbortController()
+  const first = scripted(
+    ask(["p", "propose_revision", { content: content("Primeira", "primeira") }], read("r")),
+    options => ask(["sent", named(options, "mcp_crm"), { note: "one" }], ["refused", named(options, "mcp_crm"), { note: "two" }], ["found", named(options, "host_lookup"), { term: "a" }]),
+  )
+  await execute(bare, f, runId, { model: first, executeExternalTool: lookup.handler })
+  for (const item of unwrap(await service.getRun(f.editor, { runId })).approvals) {
+    unwrap(await service.decideApproval(f.editor, { approvalId: item.approvalId, decision: item.toolCallId === "sent" ? "approved" : "denied" }))
+  }
+  // The second attempt runs the approved call and stops in the middle of a lookup.
+  const second = scripted(options => ask(["unfinished", named(options, "host_lookup"), { term: "b" }]))
+  expect(await execute(bare, f, runId, { model: second, executeExternalTool: lookup.handler, signal: stop.signal })).toMatchObject({ outcome: "cancelled" })
+  bare.clock.advance(61_000)
+  const third = scripted(say())
+  expect(await execute(bare, f, runId, { model: third })).toMatchObject({ outcome: "succeeded" })
+
+  const told = notes(third.doGenerateCalls[0]!)
+  const list = (start: string) => JSON.parse(told.find(text => text.startsWith(start))!.split("\n")[1]!)
+  const crm = expect.stringMatching(/^mcp_crm/)
+  expect(list("Already done")).toEqual({
+    calls: [{ tool: "propose_revision", situation: "executed" }, { tool: crm, situation: "executed", status: "ok" }],
+    proposals: [{ proposalId: expect.any(String), kind: "revision", state: "pending" }],
+  })
+  expect(list("Not approved")).toEqual([{ tool: crm, situation: "denied" }])
+  expect(told.some(text => text.includes("read again"))).toBe(true)
+  expect(told.join()).not.toMatch(/"allowed"|host_lookup|read_task_variant/)
+})
+
+it.each([["retry_later", { "retry-after": "120" }], ["a stop during the wait", { "retry-after": "30" }]])("item 4: with memory, %s keeps the output of a tool that this attempt already ran", async (cause, headers) => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  await execute(w, f, runId, { model: scripted(send("a")) })
+  await decide(w, f, runId, "approved")
+  const tool = externalTool(() => ok("the only copy"))
+  const stop = new AbortController()
+  const busy = scripted(() => {
+    if (cause !== "retry_later") setTimeout(() => stop.abort(), 50)
+    throw new APICallError({ message: "busy", url: "https://provider.test", requestBodyValues: {}, statusCode: 429, isRetryable: true, responseHeaders: headers })
+  })
+  const waiting = await execute(w, f, runId, { model: busy, executeExternalTool: tool.handler, signal: stop.signal })
+  expect(waiting).toMatchObject(cause === "retry_later" ? { code: "retry_later" } : { outcome: "cancelled" })
+  if (cause === "retry_later") expect((await runRow(w, f.org.id, runId)).leaseExpiresAt).toEqual(waiting.retryAt)
+  w.clock.advance(121_000)
+  const next = scripted(say())
+  expect(await execute(w, f, runId, { instance: 1, model: next, executeExternalTool: tool.handler })).toMatchObject({ outcome: "succeeded" })
+  expect(tool.calls).toHaveLength(1)
+  expect(received(next.doGenerateCalls[0]!)).toMatchObject([["read-a", { type: "json" }], ["a", { type: "text", value: "the only copy" }]])
 })

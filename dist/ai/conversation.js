@@ -42,12 +42,22 @@ export function withoutUnanswered(messages, unanswered) {
         return content.length > 0 ? [{ ...message, content }] : [];
     });
 }
-/** What earlier attempts did and this conversation does not show: outcomes only, never arguments or content. */
-export function progressNote(progress, shown, name) {
+/**
+ * What earlier attempts did and this conversation does not show: outcomes only, never arguments or content. Only effects,
+ * proposals and refusals bind the model; a read may be repeated, and a call without a result is not something done.
+ */
+export function progressNote(progress, shown, tool) {
     const hidden = (call) => !shown.has(call.toolCallId);
-    const calls = progress.toolCalls.filter(hidden).map(({ tool, situation, status }) => ({ tool: name(tool), situation, ...(status ? { status } : {}) }));
+    const view = ({ tool: id, situation, status }) => ({ tool: tool.name(id), situation, ...(status ? { status } : {}) });
+    const past = progress.toolCalls.filter(hidden);
+    const executed = past.filter(call => call.situation === "executed");
+    const calls = executed.filter(call => !tool.isRead(call.tool)).map(view);
+    const refused = past.filter(call => call.situation === "denied" || call.situation === "expired").map(view);
     const proposals = progress.proposals.filter(hidden).map(({ proposalId, kind, state }) => ({ proposalId, kind, state }));
-    if (calls.length === 0 && proposals.length === 0)
-        return null;
-    return `Already done in earlier attempts, not shown above. Do not repeat it:\n${JSON.stringify({ calls, proposals })}`;
+    const lines = [
+        calls.length + proposals.length > 0 ? `Already done in earlier attempts, not shown above. Do not repeat these effects and proposals:\n${JSON.stringify({ calls, proposals })}` : null,
+        refused.length > 0 ? `Not approved by a person. Do not ask for these again:\n${JSON.stringify(refused)}` : null,
+        executed.some(call => tool.isRead(call.tool)) ? "What earlier attempts read is not kept: read again whatever you need." : null,
+    ].filter(line => line !== null);
+    return lines.length > 0 ? lines.join("\n\n") : null;
 }

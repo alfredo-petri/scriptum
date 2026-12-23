@@ -50,7 +50,7 @@ const result = await runScriptumAgent({
 | `failed` with `retryAt` | `code` is `retry_later`: the provider asked for a longer wait. The run goes on. | Enqueue it for [`retryAt`](#failures-of-the-provider). |
 | `failed` without `endReason` | This attempt stopped and the run did not: `code` is `lease`, `budget_unconfigured`, `access_denied`, `unavailable` or another error code. | Fix the cause; [`reapRuns`](agents.md#host-jobs) requeues the run. |
 
-A programming error, such as a broken store, is thrown, after trying to record the usage of an answer that had arrived. Errors, events and telemetry never carry prompts, answers, arguments or outputs, and the telemetry and warning loggers of the AI SDK stay off for these calls.
+A programming error, such as a broken store, is thrown, after trying to record the usage of an answer that had arrived. Errors, events and telemetry never carry prompts, answers, arguments or outputs, and the telemetry and warning loggers of the AI SDK stay off for these calls. One exception: a model of the older v2 specification makes the SDK log one compatibility warning per attempt, with its provider and model ID only. Set `globalThis.AI_SDK_LOG_WARNINGS = false` to silence it.
 
 ## What happens in a step
 
@@ -84,19 +84,21 @@ While the model or a tool works, the executor renews the lease. A lost lease, a 
 - **Three calls in a row without an answer** end the run with `model_error`. An answer starts the count again.
 - **A `retry-after` above 60 seconds** stops the attempt without another call: `{ outcome: "failed", code: "retry_later", retryAt }`, without `endReason`. The run stays `running` and keeps its lease until `retryAt`, so an early `runScriptumAgent` only gets `code: "lease"`: no model call, no cost and no attempt spent. Active time does not run meanwhile.
 
-**What your host does with `retry_later`:** enqueue the run for `retryAt`, or do nothing and let [`reapRuns`](agents.md#host-jobs) emit `run.queued` after it. Resuming spends one of `maxAttempts`; on the last attempt the run ends with `model_error` instead of waiting. `retryAt` never passes the age limit of the run (`maxRunAgeMs`), and `cancelRun` works at any time.
+**What your host does with `retry_later`:** enqueue the run for `retryAt`, or do nothing and let [`reapRuns`](agents.md#host-jobs) emit `run.queued` after it. Resuming spends one of `maxAttempts`; on the last attempt the run ends with `model_error` instead of waiting. A wait that would reach the age limit of the run (`maxRunAgeMs`) ends it at once with `max_age`. Meanwhile `cancelRun` works at any time, and `reapRuns` ends the run if its agent is archived.
+
+That a 503 costs nothing is an assumption: providers use it for a request they did not start, but a proxy may also answer it for one that was already running. Such a charge would be missing from the budget, so compare with the invoice of your provider if you see many 503.
 
 If the process dies while it waits after a refusal, nobody can say that the open reservation cost nothing: `reapRuns` charges it.
 
 ## Memory
 
-With [`agents.memory`](agents.md#conversation-memory) the executor resumes the exact conversation in any process: it fences the storage after the claim, saves the whole conversation after each answer and before the settlement, and loads the entry of the last answered step that its own worker settled. If that was the final answer, the run ends without another model call. Keep at least the last two entries of a run. It never calls `remove`; retention does.
+With [`agents.memory`](agents.md#conversation-memory) the executor resumes the exact conversation in any process: it fences the storage after the claim, saves the whole conversation after each answer and before the settlement, and loads the entry of the last answered step that its own worker settled. An attempt that stops before the next answer, for example with `retry_later`, writes that entry again with the outputs of the tools it ran. If that was the final answer, the run ends without another model call. Keep at least the last two entries of a run. It never calls `remove`; retention does.
 
 `save` and `remove` may cross. What decides is the epoch comparison **in your storage**: do it in the same atomic operation as the write, and refuse any epoch below the fence. Then a late `save` either lands before `remove`, which erases it, or is refused.
 
 If your worker stops while a tool is running, the executor still tries to save the conversation before settlement. An interrupted call with no confirmed result stays unanswered. On resumption the next worker asks Scriptum again before retrying it with the same `idempotencyKey`.
 
-Without memory, or if the storage fails or lost the entry, the run restarts from its task and a summary of what was already done. Approved calls keep their arguments and results; other earlier text and outputs are gone. Effects, proposals and costs are never repeated.
+Without memory, or if the storage fails or lost the entry, the run restarts from its task and a summary of what was already done. Approved calls keep their arguments and results; other earlier text and outputs are gone. The summary tells the model not to repeat effects, proposals and calls that a person refused; it may read again, and calls without a recorded result are not listed as done. Effects, proposals and costs are never repeated.
 
 ## Your own loop
 

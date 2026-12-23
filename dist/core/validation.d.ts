@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { BlockSchema, Content, ExecutionLimits, Issue, JsonValue, Limits } from "./types.ts";
+import type { DueUtcInstant, BlockSchema, Content, ExecutionLimits, Issue, JsonValue, Limits } from "./types.ts";
 export declare const defaultLimits: Limits;
 /** Limits in force for an instance; the service and the MCP schemas share this normalization. */
 export declare function effectiveLimits(overrides: Partial<Limits> | undefined): Limits;
@@ -41,6 +41,10 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
             categories: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
             tags: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
         }, z.core.$strict>>;
+        credits: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            contributorId: z.ZodUUID;
+            role: z.ZodString;
+        }, z.core.$strict>>>;
     }, z.core.$strict>;
     mediaKey: z.ZodString;
     media: z.ZodObject<{
@@ -56,6 +60,7 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
         language: z.ZodString;
         category: z.ZodOptional<z.ZodUUID>;
         tag: z.ZodOptional<z.ZodUUID>;
+        contributor: z.ZodOptional<z.ZodUUID>;
         cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
         limit: z.ZodDefault<z.ZodNumber>;
     }, z.core.$strict>;
@@ -81,6 +86,10 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
             categories: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
             tags: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
         }, z.core.$strict>>;
+        credits: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            contributorId: z.ZodUUID;
+            role: z.ZodString;
+        }, z.core.$strict>>>;
         language: z.ZodString;
     }, z.core.$strict>;
     saveDraft: z.ZodObject<{
@@ -100,6 +109,10 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
             categories: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
             tags: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
         }, z.core.$strict>>;
+        credits: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            contributorId: z.ZodUUID;
+            role: z.ZodString;
+        }, z.core.$strict>>>;
         postId: z.ZodUUID;
         language: z.ZodString;
         expectedRevisionId: z.ZodNullable<z.ZodUUID>;
@@ -292,10 +305,10 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
         finishReason: z.ZodEnum<{
             error: "error";
             length: "length";
+            other: "other";
             stop: "stop";
             "content-filter": "content-filter";
             "tool-calls": "tool-calls";
-            other: "other";
         }>;
         runId: z.ZodUUID;
         leaseToken: z.ZodString;
@@ -362,6 +375,10 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
                 categories: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
                 tags: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
             }, z.core.$strict>>;
+            credits: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                contributorId: z.ZodUUID;
+                role: z.ZodString;
+            }, z.core.$strict>>>;
         }, z.core.$strict>;
     }, z.core.$strict>;
     proposeTranslationArgs: z.ZodObject<{
@@ -371,6 +388,51 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
             excerpt: z.ZodString;
             metadata: z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>;
             document: z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>;
+            seo: z.ZodDefault<z.ZodObject<{
+                title: z.ZodOptional<z.ZodString>;
+                description: z.ZodOptional<z.ZodString>;
+                canonicalPath: z.ZodOptional<z.ZodString>;
+                noindex: z.ZodDefault<z.ZodBoolean>;
+                imageMediaKey: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>>;
+            terms: z.ZodDefault<z.ZodObject<{
+                categories: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+                tags: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+            }, z.core.$strict>>;
+            credits: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                contributorId: z.ZodUUID;
+                role: z.ZodString;
+            }, z.core.$strict>>>;
+        }, z.core.$strict>;
+    }, z.core.$strict>;
+    /** What a model is offered while no credit would be accepted; the arguments are still checked by the ones above. */
+    proposeRevisionOffer: z.ZodObject<{
+        content: z.ZodObject<{
+            title: z.ZodString;
+            slug: z.ZodString;
+            document: z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>;
+            excerpt: z.ZodString;
+            metadata: z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>;
+            seo: z.ZodDefault<z.ZodObject<{
+                title: z.ZodOptional<z.ZodString>;
+                description: z.ZodOptional<z.ZodString>;
+                canonicalPath: z.ZodOptional<z.ZodString>;
+                noindex: z.ZodDefault<z.ZodBoolean>;
+                imageMediaKey: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>>;
+            terms: z.ZodDefault<z.ZodObject<{
+                categories: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+                tags: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+            }, z.core.$strict>>;
+        }, z.core.$strict>;
+    }, z.core.$strict>;
+    proposeTranslationOffer: z.ZodObject<{
+        result: z.ZodObject<{
+            title: z.ZodString;
+            slug: z.ZodString;
+            document: z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>;
+            excerpt: z.ZodString;
+            metadata: z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>;
             seo: z.ZodDefault<z.ZodObject<{
                 title: z.ZodOptional<z.ZodString>;
                 description: z.ZodOptional<z.ZodString>;
@@ -526,6 +588,10 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
                 categories: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
                 tags: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
             }, z.core.$strict>>;
+            credits: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                contributorId: z.ZodUUID;
+                role: z.ZodString;
+            }, z.core.$strict>>>;
         }, z.core.$strict>;
         usage: z.ZodObject<{
             inputTokens: z.ZodNumber;
@@ -613,11 +679,159 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
         actor: z.ZodObject<{
             id: z.ZodString;
             kind: z.ZodEnum<{
-                agent: "agent";
                 human: "human";
+                agent: "agent";
             }>;
         }, z.core.$strict>;
         delegationId: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>;
+    createContributor: z.ZodObject<{
+        name: z.ZodString;
+        slug: z.ZodString;
+        actorId: z.ZodOptional<z.ZodString>;
+        avatarMediaKey: z.ZodOptional<z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>>;
+        language: z.ZodOptional<z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>>;
+        bio: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>;
+    updateContributor: z.ZodObject<{
+        contributorId: z.ZodUUID;
+        expectedVersion: z.ZodNumber;
+        name: z.ZodOptional<z.ZodString>;
+        slug: z.ZodOptional<z.ZodString>;
+        actorId: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        avatarMediaKey: z.ZodOptional<z.ZodNullable<z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>>>;
+    }, z.core.$strict>;
+    localizeContributor: z.ZodObject<{
+        contributorId: z.ZodUUID;
+        language: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
+        bio: z.ZodUnion<readonly [z.ZodString, z.ZodString]>;
+    }, z.core.$strict>;
+    contributorRef: z.ZodObject<{
+        contributorId: z.ZodUUID;
+    }, z.core.$strict>;
+    eraseContributor: z.ZodObject<{
+        contributorId: z.ZodUUID;
+        confirm: z.ZodLiteral<true>;
+    }, z.core.$strict>;
+    listContributors: z.ZodObject<{
+        cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        limit: z.ZodDefault<z.ZodNumber>;
+        language: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
+        scope: z.ZodDefault<z.ZodEnum<{
+            editorial: "editorial";
+            public: "public";
+        }>>;
+    }, z.core.$strict>;
+    getContributor: z.ZodUnion<readonly [z.ZodObject<{
+        contributorId: z.ZodUUID;
+        language: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
+    }, z.core.$strict>, z.ZodObject<{
+        slug: z.ZodString;
+        language: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
+    }, z.core.$strict>]>;
+    isMediaReferenced: z.ZodObject<{
+        organizationId: z.ZodString;
+        key: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
+    }, z.core.$strict>;
+    setCommentThread: z.ZodObject<{
+        postId: z.ZodUUID;
+        language: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
+        status: z.ZodEnum<{
+            open: "open";
+            closed: "closed";
+        }>;
+        expectedStatus: z.ZodEnum<{
+            open: "open";
+            closed: "closed";
+        }>;
+    }, z.core.$strict>;
+    createComment: z.ZodObject<{
+        postId: z.ZodUUID;
+        language: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
+        requestId: z.ZodString;
+        parentId: z.ZodOptional<z.ZodNullable<z.ZodUUID>>;
+        body: z.ZodString;
+        displayName: z.ZodString;
+    }, z.core.$strict>;
+    withdrawComment: z.ZodObject<{
+        confirm: z.ZodLiteral<true>;
+        commentId: z.ZodUUID;
+    }, z.core.$strict>;
+    listComments: z.ZodObject<{
+        cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        limit: z.ZodDefault<z.ZodNumber>;
+        postId: z.ZodUUID;
+        language: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
+    }, z.core.$strict>;
+    listMyComments: z.ZodObject<{
+        cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        limit: z.ZodDefault<z.ZodNumber>;
+        postId: z.ZodOptional<z.ZodUUID>;
+        language: z.ZodOptional<z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>>;
+    }, z.core.$strict>;
+    reportComment: z.ZodObject<{
+        reason: z.ZodEnum<{
+            spam: "spam";
+            abuse: "abuse";
+            off_topic: "off_topic";
+            personal_data: "personal_data";
+            legal: "legal";
+            other: "other";
+        }>;
+        commentId: z.ZodUUID;
+    }, z.core.$strict>;
+    moderateComment: z.ZodObject<{
+        expectedState: z.ZodEnum<{
+            approved: "approved";
+            pending: "pending";
+            rejected: "rejected";
+        }>;
+        decision: z.ZodEnum<{
+            approve: "approve";
+            reject: "reject";
+        }>;
+        reason: z.ZodOptional<z.ZodEnum<{
+            spam: "spam";
+            abuse: "abuse";
+            off_topic: "off_topic";
+            personal_data: "personal_data";
+            legal: "legal";
+            other: "other";
+        }>>;
+        note: z.ZodOptional<z.ZodString>;
+        commentId: z.ZodUUID;
+    }, z.core.$strict>;
+    redactComment: z.ZodObject<{
+        reason: z.ZodEnum<{
+            spam: "spam";
+            abuse: "abuse";
+            off_topic: "off_topic";
+            personal_data: "personal_data";
+            legal: "legal";
+            other: "other";
+        }>;
+        confirm: z.ZodLiteral<true>;
+        commentId: z.ZodUUID;
+    }, z.core.$strict>;
+    listModerationQueue: z.ZodObject<{
+        cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        limit: z.ZodDefault<z.ZodNumber>;
+        language: z.ZodType<string, unknown, z.core.$ZodTypeInternals<string, unknown>>;
+        postId: z.ZodOptional<z.ZodUUID>;
+        state: z.ZodDefault<z.ZodEnum<{
+            approved: "approved";
+            pending: "pending";
+            rejected: "rejected";
+        }>>;
+        reported: z.ZodOptional<z.ZodBoolean>;
+    }, z.core.$strict>;
+    commentRef: z.ZodObject<{
+        commentId: z.ZodUUID;
+    }, z.core.$strict>;
+    eraseCommenter: z.ZodObject<{
+        organizationId: z.ZodString;
+        actorId: z.ZodString;
+        limit: z.ZodOptional<z.ZodNumber>;
     }, z.core.$strict>;
 };
 /** JSON Schema of an input, always an object at the top level. */
@@ -687,6 +901,8 @@ export declare const inputJsonSchema: (schema: z.ZodType) => {
 };
 export declare function zodIssues(error: z.ZodError): Issue[];
 export declare function validateDocument(schema: BlockSchema, content: Content): Promise<Issue[]>;
+/** An instant in microseconds that exists in the calendar, as cursors carry it. PostgreSQL would throw on any other. */
+export declare function isRealUtcInstant(value: string): value is DueUtcInstant;
 /** Stable JSON: object keys sorted recursively, arrays kept in order. */
 export declare function canonical(value: unknown): string;
 export declare const digest: (value: unknown) => string;

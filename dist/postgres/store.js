@@ -2,15 +2,11 @@ import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } 
 import { drizzle } from "drizzle-orm/node-postgres";
 import { AGENTS_STORE } from "../core/types.js";
 import { AGENT_SCHEDULER_PRIMITIVES, AGENTS_STORE_PRIMITIVES } from "../core/agents/contracts.js";
+import { COMMUNITY_STORE_PRIMITIVES } from "../core/community/primitives.js";
+import { COMMUNITY_STORE } from "../core/community/types.js";
 import { agentScheduleResumptions, agentSchedules, agentScheduleTriggers, agentVersionSkills, agentVersions, agents, approvals, budgets, budgetPeriods, budgetLedger, eventPositions, events, media, operations, policyVersions, posts, proposals, publicationHistory, publications, retentionAttempts, retentionDecisions, revisionMedia, revisionTerms, revisions, runAttempts, runMemory, runSteps, runToolCalls, runs, schedules, skillVersions, skills, termLocalizations, terms, transitions, variants, } from "./schema.js";
-function isUniqueViolation(error, constraint) {
-    for (let current = error; current; current = current.cause) {
-        const candidate = current;
-        if (candidate.code === "23505" && candidate.constraint === constraint)
-            return true;
-    }
-    return false;
-}
+import { communityPrimitives } from "./community.js";
+import { isUniqueViolation } from "./transaction.js";
 const toRevision = (row, terms) => ({
     id: row.id,
     postId: row.postId,
@@ -1001,9 +997,9 @@ function transactionPrimitives(tx) {
 }
 export function createPostgresStore(options) {
     const db = drizzle({ client: options.pool });
-    const store = {
-        transaction: work => db.transaction(tx => work(agentsPrimitives(tx))),
+    return {
+        transaction: (work) => db.transaction(tx => work({ ...agentsPrimitives(tx), ...communityPrimitives(tx) })),
         [AGENTS_STORE]: { version: 1, primitives: AGENTS_PRIMITIVES },
+        [COMMUNITY_STORE]: { version: 1, primitives: COMMUNITY_STORE_PRIMITIVES },
     };
-    return store;
 }

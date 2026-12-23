@@ -10,10 +10,10 @@ const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as
   scripts: Record<string, string>; devDependencies: Record<string, string>; peerDependencies: Record<string, string>; peerDependenciesMeta: Record<string, { optional?: boolean }>
 }
 
-/** Single export list of spec 004: values and types, by subpath. Any change here is a change of the public contract. */
+/** Single export list of specs 004 and 005: values and types, by subpath. Any change here is a change of the public contract. */
 const list = {
   ".": {
-    values: ["AGENTS_STORE", "AgentsCapabilityError", "AgentsRetentionRequiredError", "AgentsStoreRequiredError", "createRenderer", "createScriptum", "defineBlocks"],
+    values: ["AGENTS_STORE", "AgentsCapabilityError", "AgentsRetentionRequiredError", "AgentsStoreRequiredError", "COMMUNITY_STORE", "CommunitySettingsError", "CommunityStoreRequiredError", "createRenderer", "createScriptum", "defineBlocks"],
     types: `ANY_LANGUAGE AcknowledgeInput Actor AgentProposalRecord AgentReference AgentScheduler AgentsRunner AgentsStore AgentsStoreTransaction AuthorizationRequest
       BlockCapability BlockSchema BlockSchemaResult BlocksDefinition Checkpoint ClockPort CompareInput CompletionInput CompletionView Content Context CreatePostInput
       CreateTermInput DemoDefinition DocumentFormat DomainEvent DueCursorPosition DueDetailedInput DueDetailedReport DueItemReport DueItemResult DueOutcome DuePage DuePageRow
@@ -23,7 +23,10 @@ const list = {
       PublishedAlternate PublishedLookup PublishedPage PublishedSummary PublishedView RegenerationRequest RenderMark RenderNode Renderers RestoreInput Result
       RevisionComparison RevisionRecord RevisionRef RevisionState RunMemoryPort SaveDraftInput ScheduleInput ScheduleRecord Scriptum ScriptumError ScriptumOptions Seo
       SeoInput Store StoreTransaction StoredEvent TelemetryEvent TelemetryPort TermAssignment TermKind TermLocalizationRecord TermRecord TermView ToolRegistryPort TranslationJob TranslationRequest TranslationUsage
-      UnpublishInput VariantRecord VariantSummary VariantView`,
+      UnpublishInput VariantRecord VariantSummary VariantView
+      CommentDecisionInsertRecord CommentDecisionRecord CommentHistory CommentInsertRecord CommentOwnItem CommentPublicRow CommentRecord CommentRemoval CommentReportInsertRecord
+      CommentReportRecord CommentState CommentThreadRecord CommunityLimits CommunityPreferences CommunityRunner CommunitySettings CommunitySettingsPort CommunityState CommunityStore
+      CommunityStoreTransaction ContributorInsertRecord ContributorListRow ContributorRecord ModerationQueueItem ModerationQueueRow PublicCommentItem RemovedCommentMarker ReportReason RevisionCreditRecord`,
   },
   "./postgres": {
     values: ["createPostgresStore", "migrate", "migrationsDirectory"],
@@ -31,7 +34,7 @@ const list = {
   },
   "./mcp": {
     values: ["createAuthoringTools"],
-    types: "AgentAuthoringToolsOptions AgentSchedulerAuthoringToolsOptions AuthoringTool AuthoringToolDescriptor AuthoringToolsOptions ToolInputSchema",
+    types: "AgentAuthoringToolsOptions AgentSchedulerAuthoringToolsOptions AuthoringTool AuthoringToolDescriptor AuthoringToolsOptions CommunityAgentAuthoringToolsOptions CommunityAuthoringToolsOptions CommunityScheduledAuthoringToolsOptions ToolInputSchema",
   },
   "./ai": {
     values: ["ToolChangedError", "createRunTools", "runScriptumAgent"],

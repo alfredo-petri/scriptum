@@ -1,5 +1,30 @@
 # Compatibility
 
+## 0.7.0
+
+Adds [contributors, credits, comments and moderation](community.md), and the erasure of personal data. One additive migration, `0005`. Code written for 0.6.0 needs no change, but review the points below.
+
+**Upgrade steps**
+
+1. From 0.4.x, upgrade to 0.5.0 first. Then back up and apply `0005_community.sql` with `migrate(pool)`; 0.5.0 and 0.6.0 instances may stay online ([operations](operations.md#upgrading-to-070)).
+2. Review your policy for the nine new actions: `contributor.read`, `contributor.manage`, `comment.create`, `comment.publish`, `comment.read`, `comment.read.own`, `comment.withdraw`, `comment.report` and `comment.moderate`. **A policy that allows everything grants them**, `comment.publish` included; one with an exhaustive `switch` must handle them. Set `community: { enabled: false }` to keep the commands off.
+3. Replace every instance, and only then turn credits on with `community: { credits: { enabled: true } }`.
+4. Open the discussions you want: the migration closes those of everything already published.
+
+**New calls:** 17 commands, `eraseCommenter` and `isMediaReferenced`; the filter `contributor` of `listPublished`; the options `community`, `communitySettings` and `avatarImageTypes`; eight limits; `createAuthoringTools(scriptum, { languages, community: true })`.
+
+**Behavior to review**
+
+- `getPublished` adds `credits`, and `getMediaUsage` adds `contributors` and `contributorsVisible`. Both are optional in the types. `getMediaUsage` now also asks for `contributor.read`; a policy that throws on it only hides the contributors.
+- **17 more tool names are reserved.** A new agent version refuses a host or MCP tool whose name, after the last `:` or `/`, is one of the [community tools](reference.md#authoring-mcp-tools). For example, `mcp:github/list_comments` and `host:create_comment` are now `invalid_input` (path `tools`). Versions that already have such a tool keep running. For a new version, register the tool in your `agents.tools` port under another ID, such as `mcp:github/issue_comments`, and call the real tool from your handler.
+- `getTranslationJob` always returns `source.credits`, empty while credits are off.
+- `RevisionComparison` has a new field value, `"credits"`: handle it in an exhaustive `switch`.
+- A PostgreSQL `lock_timeout` or `statement_timeout` now returns a retryable `unavailable` from every command. Before, it was thrown.
+- `unavailable` can now have `retryable: false`, when a feature is off or the store lacks it. Check `retryable` before you repeat a call.
+- `listPublished` did not change, but its guide was wrong: stop only at `cursor: null`, not at an empty page.
+- Executor: a wait for the provider that would reach `maxRunAgeMs` ends the run at once with `max_age`, and `reapRuns` ends a waiting run whose agent is archived. An attempt that stops keeps the outputs of the tools it ran, and a resumed model may read again. See [the executor](executor.md).
+- New event types start with `contributor.` and `comment.`; consumers should ignore types they do not know.
+
 ## 0.6.0
 
 Adds [agent schedules](agents.md#schedules) and an optional [run executor](executor.md) for the AI SDK. No migration, and nothing to change in code written for 0.5.0.

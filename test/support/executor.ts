@@ -1,3 +1,4 @@
+import { vi } from "vitest"
 import { MockLanguageModelV4 } from "ai/test"
 import { runScriptumAgent, type ExternalToolCall, type ExternalToolResult, type ScriptumAgentRunOptions } from "../../src/ai/index.ts"
 import type { RunMemoryPort } from "../../src/index.ts"
@@ -93,4 +94,71 @@ export function hostMemory() {
     async remove({ runId, fenceEpoch }) { log.push(`remove:${fenceEpoch}`); const state = enter(runId, fenceEpoch); state.fence = fenceEpoch; state.entries.clear() },
   }
   return { port, log, entries: (runId: string) => run(runId).entries, holdSave: (hook: typeof beforeSave) => { beforeSave = hook } }
+}
+
+/**
+ * Puts the timers of the executor under the control of the test, while the database and the SDK keep real time. A wait
+ * between calls to the provider takes no time: the clock jumps to its end, and `waits` keeps its length. `onWait` may
+ * take the wait over, for example to abort it. `restore` returns the timers and abort listeners that the executor left.
+ */
+export function controlledTimers(onWait?: (ms: number) => unknown) {
+  /** Function of the executor that calls a timer, or null: a pool of the database also sets timers under an executor call. */
+  const caller = () => {
+    const frame = (new Error().stack ?? "").split("\n").slice(1).find(line => !/support[\\/]executor\.ts|[\\/](@?vitest|tinyspy)[\\/@]/.test(line))
+    return frame && /[\\/]src[\\/]ai[\\/]/.test(frame) ? frame.trim() : null
+  }
+  const real = { set: globalThis.setTimeout, clear: globalThis.clearTimeout, now: performance.now.bind(performance) }
+  const pending = new Map<object, { at: number; run: () => void; from: string }>()
+  const listeners: { signal: AbortSignal; listener: unknown; from: string }[] = []
+  const { addEventListener, removeEventListener } = EventTarget.prototype
+  const waits: number[] = []
+  let skipped = 0
+  const now = () => real.now() + skipped
+  const advance = (ms: number) => {
+    skipped += ms
+    for (;;) {
+      const [next] = [...pending].filter(([, timer]) => timer.at <= now()).sort(([, a], [, b]) => a.at - b.at)
+      if (!next) return
+      pending.delete(next[0])
+      next[1].run()
+    }
+  }
+  const spies = [
+    vi.spyOn(performance, "now").mockImplementation(now),
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: (...args: unknown[]) => void, ms = 0, ...args: unknown[]) => {
+      const from = caller()
+      if (!from) return real.set(run, ms, ...args)
+      const handle = {}
+      pending.set(handle, { at: now() + ms, run: () => run(...args), from: `${ms} ms ${from}` })
+      if (from.includes("Attempt.pause")) {
+        waits.push(ms)
+        setImmediate(() => { if (onWait) onWait(ms); else advance(ms) })
+      }
+      return handle
+    }) as unknown as typeof setTimeout),
+    vi.spyOn(globalThis, "clearTimeout").mockImplementation(handle => {
+      if (!pending.delete(handle as unknown as object)) real.clear(handle)
+    }),
+    vi.spyOn(EventTarget.prototype, "addEventListener").mockImplementation(function (this: EventTarget, ...args) {
+      const from = this instanceof AbortSignal ? caller() : null
+      if (from) listeners.push({ signal: this as AbortSignal, listener: args[1], from: `listener ${from}` })
+      addEventListener.apply(this, args)
+    }),
+    vi.spyOn(EventTarget.prototype, "removeEventListener").mockImplementation(function (this: EventTarget, ...args) {
+      const index = listeners.findIndex(({ signal, listener }) => signal === this && listener === args[1])
+      if (index >= 0) listeners.splice(index, 1)
+      removeEventListener.apply(this, args)
+    }),
+  ]
+  // An abort already released the listeners that wait for it once.
+  const open = () => [...pending.values(), ...listeners.filter(({ signal }) => !signal.aborted)].map(({ from }) => from)
+  return {
+    waits, advance,
+    /** Ends the control and returns what the executor left open, once a lease renewal that was in flight has answered. */
+    async restore() {
+      try { await vi.waitFor(() => { if (open().length > 0) throw new Error("open") }, { timeout: 2_000, interval: 5 }) } catch { /* what stays open is returned */ }
+      for (const spy of spies) spy.mockRestore()
+      return open()
+    },
+  }
 }

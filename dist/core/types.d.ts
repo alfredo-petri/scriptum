@@ -43,7 +43,7 @@ export type Result<T> = {
 export type RevisionState = "draft" | "review" | "approved" | "published";
 export type ProposalState = "pending" | "accepted" | "rejected" | "stale";
 export type OperationStatus = "requested" | "completed";
-export type PolicyAction = "post.create" | "revision.read" | "revision.edit" | "revision.submit" | "revision.approve" | "publication.unpublish" | "publication.schedule" | "publication.publish" | "publication.read" | "source.read" | "translation.request" | "translation.complete" | "proposal.read" | "proposal.decide" | "media.register" | "media.read" | "taxonomy.manage" | "taxonomy.read" | "agent.read" | "agent.manage" | "agent.run" | "agent.schedule" | "run.read" | "run.cancel" | "run.approve" | "run.execute" | "run.purge" | "revision.propose" | "budget.read" | "budget.manage";
+export type PolicyAction = "post.create" | "revision.read" | "revision.edit" | "revision.submit" | "revision.approve" | "publication.unpublish" | "publication.schedule" | "publication.publish" | "publication.read" | "source.read" | "translation.request" | "translation.complete" | "proposal.read" | "proposal.decide" | "media.register" | "media.read" | "taxonomy.manage" | "taxonomy.read" | "agent.read" | "agent.manage" | "agent.run" | "agent.schedule" | "run.read" | "run.cancel" | "run.approve" | "run.execute" | "run.purge" | "revision.propose" | "budget.read" | "budget.manage" | "contributor.manage" | "contributor.read" | "comment.create" | "comment.publish" | "comment.read" | "comment.report" | "comment.moderate" | "comment.withdraw" | "comment.read.own";
 /** Language sent to the policy for organization-wide resources such as media; never an enabled language. */
 export declare const ANY_LANGUAGE = "*";
 export type Principal = {
@@ -216,6 +216,18 @@ export interface Limits {
     maxPriceMicrosPerMillion?: number;
     /** Shortest interval of an agent schedule; may only raise the floor of 15 minutes. */
     scheduleMinIntervalMinutes?: number;
+    /** Community limits, in characters unless they say otherwise. An organization may only lower them. */
+    contributorName?: number;
+    contributorBio?: number;
+    /** Credits per revision. */
+    creditsPerRevision?: number;
+    commentBody?: number;
+    displayName?: number;
+    moderationNote?: number;
+    /** Pending comments of one author in an organization. */
+    commentsPerAuthorPending?: number;
+    /** Largest batch of an erasure of personal data. */
+    eraseBatch?: number;
 }
 /** Search metadata of one revision, in its language. */
 export interface Seo {
@@ -240,6 +252,13 @@ export interface Content {
     seo?: SeoInput;
     /** Term IDs assigned to this revision, in order. Optional on input (none); always present on reads. */
     terms?: TermAssignment;
+    /** Contributors credited by this revision, in order. An empty list is the same as none. */
+    credits?: Credit[] | undefined;
+}
+/** Public authorship: a contributor and a role. It never comes from who wrote the revision. */
+interface Credit {
+    contributorId: string;
+    role: string;
 }
 export type TermKind = "category" | "tag";
 export interface TermAssignment {
@@ -415,6 +434,12 @@ export interface PublishedView extends Content {
         name: string;
         slug: string;
     }[];
+    /** Credits with their public profile, the bio in this language. Absent while the community is off. */
+    credits?: (Credit & {
+        name: string;
+        slug: string;
+        bio: string | null;
+    })[] | undefined;
 }
 export interface ListPublishedInput {
     language: string;
@@ -422,6 +447,8 @@ export interface ListPublishedInput {
     category?: string;
     /** Only publications whose revision has this tag. */
     tag?: string;
+    /** Only publications whose revision credits this contributor. */
+    contributor?: string;
     /** Opaque cursor from a previous page, or omitted for the first page. */
     cursor?: string | null;
     limit?: number;
@@ -921,6 +948,13 @@ export interface MediaUsage {
         revisionId: string;
         slug: string;
     }[];
+    /** Contributors that use the key as avatar. Empty when the actor may not read contributors in every language. */
+    contributors?: {
+        contributorId: string;
+        state: "active" | "archived";
+    }[];
+    /** Whether `contributors` is complete. This view never proves that a file is unused: ask `isMediaReferenced`. */
+    contributorsVisible?: boolean;
 }
 export interface MediaView extends MediaInfo {
     key: string;
@@ -935,9 +969,9 @@ export interface CompareInput {
 export interface RevisionComparison {
     fromRevisionId: string;
     toRevisionId: string;
-    /** Changed fields in a fixed order: title, slug, excerpt, metadata, seo, terms. */
+    /** Changed fields in a fixed order: title, slug, excerpt, metadata, seo, terms, credits. */
     fields: {
-        field: "title" | "slug" | "excerpt" | "metadata" | "seo" | "terms";
+        field: "title" | "slug" | "excerpt" | "metadata" | "seo" | "terms" | "credits";
         from: JsonValue;
         to: JsonValue;
     }[];

@@ -31,7 +31,7 @@ it("S3a: public values and marker match the list of the spec, and the names of .
   expect(typeof AGENTS_STORE).toBe("symbol")
   expect(Object.keys(core).sort()).toEqual([
     "AGENTS_STORE", "AgentsCapabilityError", "AgentsRetentionRequiredError", "AgentsStoreRequiredError",
-    "createRenderer", "createScriptum", "defineBlocks",
+    "COMMUNITY_STORE", "CommunitySettingsError", "CommunityStoreRequiredError", "createRenderer", "createScriptum", "defineBlocks",
   ])
   expect(Object.keys(postgres).sort()).toEqual(["createPostgresStore", "migrate", "migrationsDirectory"])
   expect(Object.keys(mcp).sort()).toEqual(["createAuthoringTools"])

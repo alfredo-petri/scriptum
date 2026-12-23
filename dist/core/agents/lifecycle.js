@@ -9,6 +9,8 @@ export function runLimits(run) {
     return limits;
 }
 export const isFinalRun = (run) => run.state === "succeeded" || run.state === "failed" || run.state === "cancelled";
+/** Only `holdLease` stops the clock of a running run: nobody works on it, and the lease just keeps others away. */
+export const isHeldRun = (run) => run.state === "running" && run.activeSince === null;
 /** Active time counts only while a lease holds the run: a dead worker stops the clock at its lease expiry. */
 export function activeMsAt(run, at) {
     if (run.state !== "running" || run.activeSince === null)

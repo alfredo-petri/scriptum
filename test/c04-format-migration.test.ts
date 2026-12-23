@@ -142,12 +142,18 @@ it("C04: a 0.2.1 database with data upgrades in place, refusing orphans first, a
   await db.fresh(`INSERT INTO scriptum_publication_history (organization_id, post_id, language, revision_id, slug, actor_id)
     VALUES ($1, '00000000-0000-4000-8000-0000000000ff', 'en', $2, 'ghost', 'ana')`, [a, r1])
 
-  await expect(migrate(db.pool())).rejects.toThrow(/without a post/)
+  // Upgrades pass by 0.5 before 0005.
+  const until0004 = mkdtempSync(join(tmpdir(), "scriptum-0004-"))
+  cleanup.push(() => rmSync(until0004, { recursive: true, force: true }))
+  const steps = ["0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql"]
+  for (const file of ["0001_editorial_core.sql", ...steps]) copyFileSync(join(migrationsDirectory, file), join(until0004, file))
+  await expect(migrate(db.pool(), until0004)).rejects.toThrow(/without a post/)
   expect(await db.fresh("SELECT name FROM scriptum_migrations")).toEqual([{ name: "0001_editorial_core.sql" }])
   expect(await db.fresh("SELECT to_regclass('scriptum_media') IS NULL AS absent")).toEqual([{ absent: true }])
 
   await db.fresh("DELETE FROM scriptum_publication_history WHERE slug = 'ghost'")
-  expect(await migrate(db.pool())).toEqual({ applied: ["0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql"] })
+  expect(await migrate(db.pool(), until0004)).toEqual({ applied: steps })
+  expect(await migrate(db.pool())).toEqual({ applied: ["0005_community.sql"] })
   expect(await db.fresh(`SELECT to_char(first_published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS first FROM scriptum_publications`))
     .toEqual([{ first: "2026-01-01T00:00:00.654321" }])
   const migrated = await db.fresh<{ id: string }>("SELECT id FROM scriptum_events")

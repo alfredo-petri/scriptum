@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto"
 import { z } from "zod"
 import { mediaKeyPattern } from "./blocks.ts"
-import type { BlockSchema, Content, ExecutionLimits, Issue, JsonValue, Limits } from "./types.ts"
+import type { DueUtcInstant, BlockSchema, Content, ExecutionLimits, Issue, JsonValue, Limits } from "./types.ts"
+import { COMMUNITY_LIMIT_DEFAULTS } from "./community/limits.ts"
 import { AGENT_DEFAULTS, MAX_PERIOD_MICROS, MAX_SCHEDULE_INTERVAL_MINUTES, MAX_TOKENS_PER_STEP } from "./agents/constants.ts"
 
 export const defaultLimits: Limits = {
@@ -30,7 +31,7 @@ export const defaultLimits: Limits = {
 
 /** Limits in force for an instance; the service and the MCP schemas share this normalization. */
 export function effectiveLimits(overrides: Partial<Limits> | undefined): Limits {
-  const limits: Limits = { ...defaultLimits, ...overrides }
+  const limits: Limits = { ...defaultLimits, ...COMMUNITY_LIMIT_DEFAULTS, ...overrides }
   limits.termDepth = Number.isFinite(limits.termDepth) ? Math.min(3, limits.termDepth) : 3
   return limits
 }
@@ -83,6 +84,53 @@ export function parseInput<S extends z.ZodType>(schema: S, value: unknown): { da
 
 export const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "", "utf8")
 
+/** Inputs of the community commands, up to the limits of the host. Text is stored normalized (NFC) and without outer spaces. */
+function communitySchemas(limits: Limits, { language, mediaKey }: { language: z.ZodType<string>; mediaKey: z.ZodType<string> }) {
+  const text = (max: number, lines: boolean) => z.string().normalize("NFC").trim().min(1).max(max)
+    .regex(lines ? /^[^\x00-\x09\x0b-\x1f\x7f-\x9f]*$/ : /^[^\x00-\x1f\x7f-\x9f]*$/, "Control characters are not allowed").refine(value => value.isWellFormed(), UNSTORABLE)
+  const slug = z.string().max(limits.slug).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Use lowercase letters, digits and hyphens")
+  const name = text(limits.contributorName!, false)
+  const bio = text(limits.contributorBio!, true)
+  const actorId = z.string().min(1).max(200).refine(isStorable, UNSTORABLE)
+  const page = { cursor: z.string().min(1).max(1_024).nullable().optional(), limit: z.number().int().min(1).max(limits.pageSize).default(Math.min(20, limits.pageSize)) }
+  const status = z.enum(["open", "closed"])
+  const state = z.enum(["pending", "approved", "rejected"])
+  const reason = z.enum(["spam", "abuse", "off_topic", "personal_data", "legal", "other"])
+  const confirm = z.literal(true)
+  const comment = { commentId: id }
+  return {
+    createContributor: z.object({ name, slug, actorId: actorId.optional(), avatarMediaKey: mediaKey.optional(), language: language.optional(), bio: bio.optional() }).strict()
+      .superRefine((value, context) => {
+        if ((value.language === undefined) === (value.bio === undefined)) return
+        context.addIssue({ code: "custom", path: [value.bio === undefined ? "bio" : "language"], message: "Send the bio and its language together" })
+      }),
+    updateContributor: z.object({
+      contributorId: id, expectedVersion: z.number().int().min(1), name: name.optional(), slug: slug.optional(),
+      actorId: actorId.nullable().optional(), avatarMediaKey: mediaKey.nullable().optional(),
+    }).strict(),
+    localizeContributor: z.object({ contributorId: id, language, bio: z.union([z.string().trim().length(0), bio]) }).strict(),
+    contributorRef: z.object({ contributorId: id }).strict(),
+    eraseContributor: z.object({ contributorId: id, confirm }).strict(),
+    listContributors: z.object({ language, scope: z.enum(["editorial", "public"]).default("editorial"), ...page }).strict(),
+    getContributor: z.union([z.object({ contributorId: id, language }).strict(), z.object({ slug: z.string().min(1).max(limits.slug), language }).strict()]),
+    isMediaReferenced: z.object({ organizationId: z.string().min(1).max(200), key: mediaKey }).strict(),
+    setCommentThread: z.object({ postId: id, language, status, expectedStatus: status }).strict(),
+    createComment: z.object({
+      postId: id, language, requestId: text(200, false), parentId: id.nullable().optional(), body: text(limits.commentBody!, true), displayName: text(limits.displayName!, false),
+    }).strict(),
+    withdrawComment: z.object({ ...comment, confirm }).strict(),
+    listComments: z.object({ postId: id, language, ...page }).strict(),
+    listMyComments: z.object({ postId: id.optional(), language: language.optional(), ...page }).strict(),
+    reportComment: z.object({ ...comment, reason }).strict(),
+    moderateComment: z.object({ ...comment, expectedState: state, decision: z.enum(["approve", "reject"]), reason: reason.optional(), note: text(limits.moderationNote!, true).optional() }).strict()
+      .refine(value => value.decision === "approve" || value.reason !== undefined, { message: "A rejection needs a reason", path: ["reason"] }),
+    redactComment: z.object({ ...comment, reason, confirm }).strict(),
+    listModerationQueue: z.object({ language, postId: id.optional(), state: state.default("pending"), reported: z.boolean().optional(), ...page }).strict(),
+    commentRef: z.object(comment).strict(),
+    eraseCommenter: z.object({ organizationId: z.string().min(1).max(200), actorId: z.string().min(1).max(200), limit: z.number().int().min(1).max(limits.eraseBatch!).optional() }).strict(),
+  }
+}
+
 export function schemas(limits: Limits, languages: readonly string[]) {
   const language = z.string().refine(value => languages.includes(value), "Language is not enabled").meta({ enum: [...languages] })
   const mediaKey = z.string().regex(mediaKeyPattern, "Use letters, digits, '/', '_', '.' and '-' (up to 512)")
@@ -95,6 +143,8 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     noindex: z.boolean().default(false),
     imageMediaKey: mediaKey.optional(),
   }).strict()
+  // Gates and limits of credits come later: they depend on the instance and the organization, and repeated writes skip them.
+  const credits = z.array(z.object({ contributorId: id, role: z.string().min(1).max(100) }).strict()).max(1_000)
   const content = z.object({
     title: z.string().trim().min(1).max(limits.title),
     slug: z.string().max(limits.slug).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Use lowercase letters, digits and hyphens"),
@@ -108,6 +158,7 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     }).strict()
       .refine(value => new Set([...value.categories, ...value.tags]).size === value.categories.length + value.tags.length, "Assign each term once")
       .default({ categories: [], tags: [] }),
+    credits: credits.optional(),
   }).strict()
   const positive = z.number().int().positive()
   const agent = z.object({
@@ -150,6 +201,7 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     task: z.unknown(),
     limits: z.unknown().optional(),
   }).strict()
+  const community = communitySchemas(limits, { language, mediaKey })
   const callText = z.string().min(1).max(200).refine(isStorable, UNSTORABLE)
   const lease = { runId: id, leaseToken: z.string().min(1).max(200) }
   const stepIndex = z.number().int().min(0).max(1_000_000)
@@ -157,6 +209,7 @@ export function schemas(limits: Limits, languages: readonly string[]) {
   // Real usage settles up to the absolute ceiling even above the configured per-step ceiling (amendment E6).
   const settledTokens = z.number().int().min(0).max(MAX_TOKENS_PER_STEP)
   return {
+    ...community,
     language,
     content,
     mediaKey,
@@ -171,6 +224,7 @@ export function schemas(limits: Limits, languages: readonly string[]) {
       language,
       category: id.optional(),
       tag: id.optional(),
+      contributor: id.optional(),
       cursor: cursor.nullable().optional(),
       limit: z.number().int().min(1).max(limits.pageSize).default(20),
     }).strict(),
@@ -263,6 +317,9 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     readTaskVariantArgs: z.object({ language }).strict(),
     proposeRevisionArgs: z.object({ content }).strict(),
     proposeTranslationArgs: z.object({ result: content }).strict(),
+    /** What a model is offered while no credit would be accepted; the arguments are still checked by the ones above. */
+    proposeRevisionOffer: z.object({ content: content.omit({ credits: true }) }).strict(),
+    proposeTranslationOffer: z.object({ result: content.omit({ credits: true }) }).strict(),
     runList: z.object({
       cursor: z.string().min(1).max(4_096).nullable().optional(),
       limit: z.number().int().min(1).max(limits.pageSize).default(20),
@@ -393,6 +450,17 @@ export async function validateDocument(schema: BlockSchema, content: Content): P
       typeof segment === "object" ? String(segment.key) : String(segment))].join("."),
     message: issue.message,
   }))
+}
+
+const UTC_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.\d{6}Z$/
+/** An instant in microseconds that exists in the calendar, as cursors carry it. PostgreSQL would throw on any other. */
+export function isRealUtcInstant(value: string): value is DueUtcInstant {
+  const match = UTC_INSTANT.exec(value)
+  if (!match) return false
+  const [year, month, day, hour, minute, second] = match.slice(1).map(Number) as [number, number, number, number, number, number]
+  if (year < 1 || month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return false
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  return day >= 1 && day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!
 }
 
 /** Stable JSON: object keys sorted recursively, arrays kept in order. */

@@ -1,18 +1,27 @@
 import { randomUUID } from "node:crypto";
 import { compareRevisions, topLevel } from "./compare.js";
 import { checkDefinition, checkDocument, DOCUMENT_FORMAT } from "./blocks.js";
-import { conflict, fail, Failure } from "./failure.js";
+import { conflict, fail, Failure, unsupported } from "./failure.js";
 import { AGENTS_STORE, ANY_LANGUAGE } from "./types.js";
 import { markAgentsRunner } from "./agents/capability.js";
 import { AGENT_SCHEDULER_PRIMITIVES, AGENTS_STORE_PRIMITIVES, } from "./agents/contracts.js";
 import { AGENT_DEFAULTS, INHERIT_LIMIT_KEYS, MAX_PERIOD_MICROS, MAX_SAFE_BIGINT, MAX_SCHEDULE_INTERVAL_MINUTES, periodOf, safeNumberOrNull } from "./agents/constants.js";
 import { AgentsRetentionRequiredError, AgentsStoreRequiredError } from "./agents/errors.js";
 import { validateToolInputSchema } from "./agents/json-schema.js";
-import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, queuedEvent, runLimits, settleSteps } from "./agents/lifecycle.js";
+import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, isHeldRun, queuedEvent, runLimits, settleSteps } from "./agents/lifecycle.js";
 import { descriptorHash, isFixedTool } from "./agents/tools.js";
 import { createScheduler, endAgentSchedule } from "./agents/scheduler.js";
 import { createWorkerCommands, runTotals } from "./agents/worker.js";
-import { bytes as jsonBytes, digest, effectiveLimits, id, inputJsonSchema, isStorable, parseInput, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.js";
+import { bytes as jsonBytes, digest, effectiveLimits, id, inputJsonSchema, isRealUtcInstant, isStorable, parseInput, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.js";
+import { createCommentCommands } from "./community/comments.js";
+import { createContributorCommands } from "./community/contributors.js";
+import { createCredits } from "./community/credits.js";
+import { CommunityStoreRequiredError } from "./community/errors.js";
+import { markCommunityRunner } from "./community/capability.js";
+import { createErasureCommands } from "./community/erasure.js";
+import { createModerationCommands } from "./community/moderation.js";
+import { validCommunityStore } from "./community/primitives.js";
+import { communityRules, hostCommunity } from "./community/settings.js";
 import { packageVersion } from "./version.js";
 const AGENTS_KEYS = new Set(["enabled", "retention", "allowedAutonomy", "requireApproval", "memory", "models", "tools"]);
 const AUTHORING_TOOL_NAMES = new Set([
@@ -28,6 +37,9 @@ const AUTHORING_TOOL_NAMES = new Set([
     "purge_run", "claim_run", "renew_lease", "reserve_step", "settle_step", "call_run_tool",
     "record_tool_result", "finish_run", "register_memory_write",
     "create_agent_schedule", "cancel_agent_schedule", "resume_agent_schedule", "list_agent_schedules",
+    "create_contributor", "update_contributor", "localize_contributor", "archive_contributor", "erase_contributor", "list_contributors", "get_contributor",
+    "set_comment_thread", "create_comment", "withdraw_comment", "list_comments", "list_my_comments", "report_comment",
+    "moderate_comment", "redact_comment", "list_moderation_queue", "get_comment_history",
 ]);
 const isAuthoringToolName = (toolId) => {
     if (AUTHORING_TOOL_NAMES.has(toolId))
@@ -121,10 +133,11 @@ function validateAgentsOptions(options, hasStore) {
     validateOption(limits.maxRunAgeMs >= limits.timeoutMs && limits.maxRunAgeMs >= limits.approvalMs, "limits.maxRunAgeMs must be at least timeoutMs and approvalMs");
 }
 const POLICY_ATTEMPTS = 3;
+/** Lost connections, conflicts and exhausted resources, and a lock or a statement that took longer than the host allows. */
 function isTransient(error) {
     for (let current = error; current; current = current.cause) {
         const code = current.code;
-        if (typeof code === "string" && (/^(08|40|53|57P)/.test(code) || ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT"].includes(code)))
+        if (typeof code === "string" && (/^(08|40|53|57P)/.test(code) || code === "55P03" || code === "57014" || ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT"].includes(code)))
             return true;
     }
     return false;
@@ -161,32 +174,15 @@ function decodeEventCursor(organizationId, cursor) {
         return fail("invalid_input", "The cursor does not belong to this organization's events", [{ path: "after", message: "Invalid cursor" }]);
     return { position: body.p, id: body.e };
 }
-function decodeListingCursor(organizationId, language, filter, cursor) {
+function decodeListingCursor(organizationId, language, filter, contributor, cursor) {
     const body = decodeCursor(cursor);
-    const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
-    if (body.v !== 1 || body.k !== "published" || body.o !== tenant(organizationId) || body.l !== language || (body.f === undefined ? "|" : body.f) !== filter
-        || typeof body.t !== "string" || !iso.test(body.t) || typeof body.p !== "string" || !id.safeParse(body.p).success) {
+    if (body.v !== (contributor === undefined ? 1 : 2) || body.c !== contributor || body.k !== "published" || body.o !== tenant(organizationId) || body.l !== language || (body.f === undefined ? "|" : body.f) !== filter
+        || typeof body.t !== "string" || !isRealUtcInstant(body.t) || typeof body.p !== "string" || !id.safeParse(body.p).success) {
         return fail("invalid_input", "The cursor does not belong to this listing", [{ path: "cursor", message: "Invalid cursor" }]);
     }
     return { firstPublishedAt: body.t, postId: body.p };
 }
 const MOVED = Symbol("moved");
-const DUE_UTC = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{6})Z$/;
-const pad = (value, width) => String(value).padStart(width, "0");
-function isRealUtcInstant(value) {
-    const match = DUE_UTC.exec(value);
-    if (!match)
-        return false;
-    const [year, month, day, hour, minute, second, fraction] = match.slice(1).map(Number);
-    if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59)
-        return false;
-    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-    const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
-    if (day < 1 || day > days)
-        return false;
-    const roundTrip = `${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}T${pad(hour, 2)}:${pad(minute, 2)}:${pad(second, 2)}.${pad(fraction, 6)}Z`;
-    return roundTrip === value;
-}
 function dueInstantOf(date) {
     const iso = date.toISOString();
     // JS Date has millisecond precision; complete the remaining three microsecond digits with zeros.
@@ -292,6 +288,7 @@ function decodeReapCursor(cursor) {
     }
     return { organizationId: body.organizationId, kind, id: position };
 }
+const mimePattern = /^[a-z0-9.+-]+\/(?:\*|[a-z0-9.+-]+)$/i;
 export function createScriptum(options) {
     const { store, policy, blocks, telemetry } = options;
     const agentsStore = validAgentsStore(store);
@@ -304,6 +301,17 @@ export function createScriptum(options) {
     if (registry)
         checkDefinition(registry);
     const limits = effectiveLimits(options.limits);
+    const communitySupported = validCommunityStore(store) !== null;
+    const host = hostCommunity(options.community, limits);
+    if (!communitySupported && (host.enabled || host.credits))
+        throw new CommunityStoreRequiredError();
+    const communityEnabled = host.enabled ?? communitySupported;
+    if (options.communitySettings !== undefined)
+        validateOption(isRecord(options.communitySettings) && isFunction(options.communitySettings.get), "communitySettings must provide get");
+    const avatarImageTypes = options.avatarImageTypes ?? ["image/*"];
+    validateOption(Array.isArray(avatarImageTypes) && avatarImageTypes.length > 0 && avatarImageTypes.every(type => typeof type === "string" && mimePattern.test(type)), "avatarImageTypes must be a non-empty list of MIME patterns");
+    const rules = communityRules(host.rules, options.communitySettings);
+    const credits = createCredits({ supported: communitySupported, enabled: communityEnabled, credits: host.credits, rules });
     const input = schemas(limits, options.languages);
     const agentLimits = { ...AGENT_DEFAULTS, ...(options.limits ?? {}) };
     const checkpoint = async (name) => { await options.checkpoint?.(name); };
@@ -738,6 +746,7 @@ export function createScriptum(options) {
     // Caller owns the post lock. Defer events until the schedule, if any, is final.
     async function publishLocked(tx, org, data, actorId) {
         const { revision, before, previous } = await publishable(tx, org, data);
+        await credits.holdProfiles(tx, org, revision.id);
         const published = await tx.setPublication(org, {
             postId: data.postId, language: data.language, revisionId: data.revisionId, slug: revision.slug,
         }, actorId, previous);
@@ -807,6 +816,7 @@ export function createScriptum(options) {
         document: record.document,
         seo: seoOf(record.seo),
         terms: { categories: [...(record.terms?.categories ?? [])], tags: [...(record.terms?.tags ?? [])] },
+        ...(record.credits?.length ? { credits: record.credits.map(({ contributorId, role }) => ({ contributorId, role })) } : {}),
     });
     /** A category can go under `parentId` without a cycle and within `termDepth` levels; tags have no parent. */
     async function placeable(tx, org, kind, termId, parentId) {
@@ -862,13 +872,14 @@ export function createScriptum(options) {
         human(ctx);
         const org = ctx.organizationId;
         // Revision content is immutable, so it can be read and validated before the write transaction.
-        const source = await read(tx => tx.getRevision(org, data.revisionId));
+        const source = await read(async (tx) => credits.withCredits(tx, org, await tx.getRevision(org, data.revisionId)));
         if (!source || source.postId !== data.postId || source.language !== data.language) {
             return fail("not_found", "Revision not found in this post and language");
         }
         const restored = contentOf(source);
         const check = { principal: actor(ctx), action: "revision.edit", language: data.language, postId: data.postId };
         const checked = await validateStored(ctx, meter, [check], restored);
+        const credited = await credits.check(org, restored.credits);
         return authorized(ctx, meter, [check], async (tx) => {
             await lockPost(tx, org, data.postId, "update");
             if ((await currentRevisionId(tx, org, data.postId, data.language)) !== data.expectedRevisionId) {
@@ -879,6 +890,7 @@ export function createScriptum(options) {
                 fail("conflict", "Expected an outdated translation and its current source");
             }
             await verifyTerms(tx, org, restored.terms);
+            await credits.verify(tx, org, credited);
             const revisionId = randomUUID();
             await tx.insertRevision(org, {
                 id: revisionId, postId: data.postId, language: data.language, state: "draft",
@@ -886,6 +898,7 @@ export function createScriptum(options) {
                 translatedFromLanguage: source.translatedFromLanguage, translatedFromRevisionId: sourceRevisionId ?? source.translatedFromRevisionId,
                 proposalId: null, documentFormat: checked.format, restoredFromRevisionId: sourceRevisionId ? null : source.id,
             });
+            await credits.attach(tx, org, revisionId, restored.credits);
             const mediaKeys = await attachMedia(tx, org, revisionId, checked);
             await tx.setCurrentRevision(org, data.postId, data.language, revisionId);
             await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
@@ -1333,7 +1346,7 @@ export function createScriptum(options) {
             const expired = expiredReason(run, at);
             if (expired)
                 return terminate(expired);
-            if (agent?.state === "archived" && run.state !== "running")
+            if (agent?.state === "archived" && (run.state !== "running" || isHeldRun(run)))
                 return terminate("agent_archived");
             const leaseLost = run.state === "running" && (run.leaseExpiresAt === null || run.leaseExpiresAt <= at);
             if (leaseLost && run.currentAttempt >= runLimits(run).maxAttempts)
@@ -1390,24 +1403,31 @@ export function createScriptum(options) {
     const { holdLease, ...worker } = createWorkerCommands({
         store, policy, tools: options.agents?.tools, enabled: agentsEnabled, maxTokensPerStep: agentLimits.maxTokensPerStep,
         requireApproval: { tools: options.agents?.requireApproval?.tools ?? [], effects: options.agents?.requireApproval?.effects ?? [] },
-        input, now, command, parse, validContent, verifyMedia, verifyTerms, contentOf,
+        input, now, command, parse, validContent, verifyMedia, verifyTerms, contentOf, credits,
     });
+    const community = {
+        store, policy, input, languages: options.languages, supported: communitySupported, enabled: communityEnabled, rules, avatarImageTypes, accepts,
+        command, hostCall: hostBatch, parse, human, undelegated, actor,
+    };
     const service = {
         createPost: (ctx, raw) => command("createPost", ctx, async (meter) => {
             const data = parse(input.createPost, raw);
             const checked = await validContent(data);
             human(ctx);
             const org = ctx.organizationId;
+            const credited = await credits.checkNow(org, data.credits);
             return authorized(ctx, meter, [{ principal: actor(ctx), action: "post.create", language: data.language }], async (tx) => {
                 const postId = randomUUID();
                 const revisionId = randomUUID();
                 await verifyTerms(tx, org, data.terms);
+                await credits.verify(tx, org, credited);
                 await tx.insertPost(org, postId, ctx.actor.id);
                 await tx.insertRevision(org, {
                     id: revisionId, postId, language: data.language, state: "draft", parentRevisionId: null, authorId: ctx.actor.id,
                     ...contentOf(data), translatedFromLanguage: null, translatedFromRevisionId: null, proposalId: null,
                     documentFormat: checked.format, restoredFromRevisionId: null,
                 });
+                await credits.attach(tx, org, revisionId, data.credits);
                 const mediaKeys = await attachMedia(tx, org, revisionId, checked);
                 await tx.setCurrentRevision(org, postId, data.language, revisionId);
                 await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
@@ -1421,6 +1441,7 @@ export function createScriptum(options) {
             human(ctx);
             const org = ctx.organizationId;
             const check = { principal: actor(ctx), action: "revision.edit", language: data.language, postId: data.postId };
+            const credited = await credits.checkNow(org, data.credits);
             return authorized(ctx, meter, [check], async (tx) => {
                 await lockPost(tx, org, data.postId, "update");
                 if ((await currentRevisionId(tx, org, data.postId, data.language)) !== data.expectedRevisionId) {
@@ -1428,6 +1449,7 @@ export function createScriptum(options) {
                 }
                 const parent = data.expectedRevisionId ? await tx.getRevision(org, data.expectedRevisionId) : null;
                 await verifyTerms(tx, org, data.terms);
+                await credits.verify(tx, org, credited);
                 const revisionId = randomUUID();
                 await tx.insertRevision(org, {
                     id: revisionId, postId: data.postId, language: data.language, state: "draft",
@@ -1437,6 +1459,7 @@ export function createScriptum(options) {
                     proposalId: null,
                     documentFormat: checked.format, restoredFromRevisionId: null,
                 });
+                await credits.attach(tx, org, revisionId, data.credits);
                 const mediaKeys = await attachMedia(tx, org, revisionId, checked);
                 await tx.setCurrentRevision(org, data.postId, data.language, revisionId);
                 await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
@@ -1634,19 +1657,21 @@ export function createScriptum(options) {
                 { action: "source.read", language: operation.sourceLanguage, postId: operation.postId },
                 { action: "translation.complete", language: operation.targetLanguage, postId: operation.postId },
             ]);
-            return authorized(ctx, meter, checks, async (tx) => {
-                const source = (await tx.getRevision(ctx.organizationId, operation.sourceRevisionId));
+            const org = ctx.organizationId;
+            return authorized(ctx, meter, checks, async (tx, roles) => {
+                const source = (await credits.withCredits(tx, org, await tx.getRevision(org, operation.sourceRevisionId)));
                 return {
                     operationId,
                     postId: operation.postId,
-                    source: { language: source.language, revisionId: source.id, ...contentOf(source) },
+                    // Copied as they are, these credits are valid in the result; the others were left out.
+                    source: { language: source.language, revisionId: source.id, ...contentOf(source), credits: await credits.copyable(tx, org, source.credits, roles) },
                     targetLanguage: operation.targetLanguage,
                     targetBaseRevisionId: operation.targetBaseRevisionId,
                     agent: operation.agent,
                     options: operation.options,
                     limits: operation.limits,
                 };
-            });
+            }, () => credits.rolesFor(org, () => read(async (tx) => (await credits.of(tx, org, operation.sourceRevisionId)).length > 0)));
         }),
         completeTranslation: (ctx, raw) => command("completeTranslation", ctx, async (meter) => {
             const data = parse(input.completion, raw);
@@ -1654,6 +1679,7 @@ export function createScriptum(options) {
             const org = ctx.organizationId;
             const known = await findOperation(ctx, data.operationId);
             const checked = known.status === "completed" ? null : await validContent(data.result);
+            const credited = known.status === "completed" ? null : await credits.check(org, data.result.credits, "result.credits");
             const checks = executor(ctx, known.delegatorId, [
                 { action: "source.read", language: known.sourceLanguage, postId: known.postId },
                 { action: "translation.complete", language: known.targetLanguage, postId: known.postId },
@@ -1695,6 +1721,7 @@ export function createScriptum(options) {
                     await atx.insertBudgetLedger(org, { agentId: null, period, runId: null, kind: "debit", amountMicros: usage.costMicros });
                 }
                 await verifyTerms(tx, org, data.result.terms);
+                await credits.verify(tx, org, credited);
                 const current = (await currentRevisionId(tx, org, operation.postId, operation.sourceLanguage)) === operation.sourceRevisionId
                     && (await currentRevisionId(tx, org, operation.postId, operation.targetLanguage)) === operation.targetBaseRevisionId;
                 const proposal = {
@@ -1746,6 +1773,7 @@ export function createScriptum(options) {
                 checks.push({ principal: actor(ctx), action: "source.read", language: known.sourceLanguage, postId: known.postId });
             }
             const checked = await validateStored(ctx, meter, checks, known.result);
+            const credited = await credits.check(org, known.result.credits);
             return authorized(ctx, meter, checks, async (tx) => {
                 await lockPost(tx, org, known.postId, "update");
                 const proposal = (await getProposalRecord(tx, org, proposalId, true)) ?? fail("not_found", "Proposal not found");
@@ -1760,6 +1788,7 @@ export function createScriptum(options) {
                 if (!basesCurrent)
                     fail("stale", "The proposal is stale");
                 await verifyTerms(tx, org, proposal.result.terms);
+                await credits.verify(tx, org, credited);
                 // A revision keeps the translation origin of the text it revises, as `saveDraft` does.
                 const base = proposal.kind === "revision" && proposal.targetBaseRevisionId !== null
                     ? await tx.getRevision(org, proposal.targetBaseRevisionId) : null;
@@ -1771,6 +1800,7 @@ export function createScriptum(options) {
                     translatedFromRevisionId: proposal.kind === "translation" ? proposal.sourceRevisionId : base?.translatedFromRevisionId ?? null,
                     proposalId: proposal.id, documentFormat: checked.format, restoredFromRevisionId: null,
                 });
+                await credits.attach(tx, org, revisionId, proposal.result.credits);
                 const mediaKeys = await attachMedia(tx, org, revisionId, checked);
                 await tx.setCurrentRevision(org, proposal.postId, proposal.targetLanguage, revisionId);
                 await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
@@ -1831,7 +1861,7 @@ export function createScriptum(options) {
             const check = { principal: actor(ctx), action: "revision.read", language: data.language, postId: data.postId };
             return authorized(ctx, meter, [check], async (tx) => {
                 const variant = (await tx.getVariant(org, data.postId, data.language)) ?? fail("not_found", "Variant not found");
-                const revision = (await tx.getRevision(org, variant.currentRevisionId));
+                const revision = (await credits.withCredits(tx, org, await tx.getRevision(org, variant.currentRevisionId)));
                 const translation = await translationOf(tx, org, revision);
                 return {
                     postId: data.postId,
@@ -1875,7 +1905,7 @@ export function createScriptum(options) {
             const check = { principal: actor(ctx), action: "revision.read", language: data.language, postId: data.postId };
             const pair = await authorized(ctx, meter, [check], async (tx) => {
                 const load = async (revisionId) => {
-                    const revision = await tx.getRevision(org, revisionId);
+                    const revision = await credits.withCredits(tx, org, await tx.getRevision(org, revisionId));
                     return revision && revision.postId === data.postId && revision.language === data.language
                         ? revision
                         : fail("not_found", "Revision not found in this post and language");
@@ -1904,13 +1934,16 @@ export function createScriptum(options) {
             const view = async (tx, publication) => {
                 const revision = (await tx.getRevision(org, publication.revisionId));
                 const others = (await tx.listPostPublications(org, publication.postId)).filter(other => other.language !== publication.language);
+                const credited = await credits.published(tx, org, revision.id, publication.language);
+                const { credits: _, ...text } = contentOf(revision);
                 return {
                     postId: publication.postId,
                     language: publication.language,
                     revisionId: revision.id,
                     publishedAt: publication.publishedAt,
                     firstPublishedAt: publication.firstPublishedAt,
-                    ...contentOf(revision),
+                    ...text,
+                    ...(credited === undefined ? {} : { credits: credited }),
                     mediaKeys: await tx.getRevisionMedia(org, revision.id),
                     alternates: others.map(other => ({ language: other.language, slug: other.slug })),
                     taxonomy: await taxonomyOf(tx, org, revision.terms, publication.language),
@@ -1951,10 +1984,17 @@ export function createScriptum(options) {
             const org = ctx.organizationId;
             // The cursor is input: it is checked before the delegation, like every other field.
             const filter = `${data.category ?? ""}|${data.tag ?? ""}`;
-            const after = data.cursor ? decodeListingCursor(org, data.language, filter, data.cursor) : null;
+            const { contributor } = data;
+            const after = data.cursor ? decodeListingCursor(org, data.language, filter, contributor, data.cursor) : null;
             undelegated(ctx);
+            if (contributor !== undefined && !communityEnabled)
+                throw unsupported("The community is off in this instance, so nothing can be listed by contributor");
             const rows = await authorized(ctx, meter, [{ principal: actor(ctx), action: "publication.read", language: data.language }], async (tx) => {
-                const page = await tx.listPublications(org, data.language, after, data.limit, data);
+                const page = contributor === undefined ? await tx.listPublications(org, data.language, after, data.limit, data)
+                    : await tx.listPublicationsByContributor(org, {
+                        language: data.language, contributorId: contributor, limit: data.limit, after: after && { listingKey: after.firstPublishedAt, postId: after.postId },
+                        ...(data.category === undefined ? {} : { category: data.category }), ...(data.tag === undefined ? {} : { tag: data.tag }),
+                    });
                 return Promise.all(page.map(async (publication) => ({ publication, revision: (await tx.getRevision(org, publication.revisionId)) })));
             });
             // Post-level policy, as for getPublished: refused posts are left out of the page.
@@ -1974,7 +2014,7 @@ export function createScriptum(options) {
             }));
             const last = rows.at(-1)?.publication;
             const cursor = rows.length === data.limit && last
-                ? encodeCursor({ v: 1, k: "published", o: tenant(org), l: data.language, f: filter, t: last.listingKey, p: last.postId })
+                ? encodeCursor({ ...(contributor === undefined ? { v: 1 } : { v: 2, c: contributor }), k: "published", o: tenant(org), l: data.language, f: filter, t: last.listingKey, p: last.postId })
                 : null;
             return { items, cursor };
         }),
@@ -2119,16 +2159,21 @@ export function createScriptum(options) {
             const usage = await authorized(ctx, meter, [{ principal: actor(ctx), action: "media.read", language: ANY_LANGUAGE }], async (tx) => {
                 if ((await tx.getMedia(org, [key])).length === 0)
                     fail("not_found", "Media key not found");
-                return tx.getMediaUsage(org, key);
+                return { ...await tx.getMediaUsage(org, key), avatars: communitySupported ? await tx.getMediaContributors(org, key) : null };
             });
             const allowed = await decide(ctx, [
                 ...usage.revisions.map(item => ({ principal: actor(ctx), action: "revision.read", language: item.language, postId: item.postId })),
                 ...usage.publications.map(item => ({ principal: actor(ctx), action: "publication.read", language: item.language, postId: item.postId })),
             ]);
+            // A policy written before this action may throw on it: the command still answers, without the contributors.
+            const contributorsVisible = usage.avatars !== null && await decide(ctx, [{ principal: actor(ctx), action: "contributor.read", language: ANY_LANGUAGE }])
+                .then(([visible]) => visible === true, error => { if (error instanceof Failure)
+                return false; throw error; });
             return {
                 key,
                 revisions: usage.revisions.filter((_, index) => allowed[index]),
                 publications: usage.publications.filter((_, index) => allowed[usage.revisions.length + index]),
+                ...(usage.avatars === null ? {} : contributorsVisible ? { contributors: usage.avatars, contributorsVisible } : { contributors: [], contributorsVisible }),
             };
         }),
         listEvents: async (raw) => {
@@ -2919,6 +2964,10 @@ export function createScriptum(options) {
         }),
         ...worker,
         ...scheduler,
+        ...createContributorCommands(community),
+        ...createCommentCommands(community),
+        ...createModerationCommands(community),
+        ...createErasureCommands({ ...community, eraseBatch: host.rules.limits.eraseBatch }),
         purgeRun: (ctx, raw) => command("purgeRun", ctx, async (meter) => {
             const { runId } = parse(input.runRef, raw);
             human(ctx);
@@ -3116,11 +3165,15 @@ export function createScriptum(options) {
         },
         advancePolicyVersion: organizationId => store.transaction(tx => tx.advancePolicyVersion(organizationId)),
     };
+    if (community.supported)
+        markCommunityRunner(service);
     return markAgentsRunner(service, {
         models: options.agents?.models, tools: options.agents?.tools, memory: options.agents?.memory, schedules: schedulesSupported,
         now, maxTokensPerStep: agentLimits.maxTokensPerStep, holdLease,
         toolSchema: tool => inputJsonSchema({
-            read_task_variant: input.readTaskVariantArgs, propose_revision: input.proposeRevisionArgs, propose_translation: input.proposeTranslationArgs,
+            read_task_variant: input.readTaskVariantArgs,
+            propose_revision: credits.active ? input.proposeRevisionArgs : input.proposeRevisionOffer,
+            propose_translation: credits.active ? input.proposeTranslationArgs : input.proposeTranslationOffer,
         }[tool]),
     });
 }

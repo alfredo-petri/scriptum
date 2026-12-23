@@ -1,8 +1,10 @@
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm"
-import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres"
+import { drizzle } from "drizzle-orm/node-postgres"
 import type pg from "pg"
 import { AGENTS_STORE, type AgentsStore, type AgentsStoreTransaction } from "../core/types.ts"
 import { AGENT_SCHEDULER_PRIMITIVES, AGENTS_STORE_PRIMITIVES, type AgentProposalRecord, type AgentRecord, type AgentScheduleRecord, type AgentVersionRecord, type ApprovalRecord, type BudgetPeriodRecord, type BudgetScopeRecord, type OrganizationRunRecord, type ReapItemRecord, type RetentionAttemptRecord, type RetentionCandidateRecord, type RetentionDecisionRecord, type RunAttemptRecord, type RunCursorRecord, type RunMemoryRecord, type RunRecord, type RunStepRecord, type RunToolCallRecord, type SkillRecord, type SkillVersionRecord } from "../core/agents/contracts.ts"
+import { COMMUNITY_STORE_PRIMITIVES } from "../core/community/primitives.ts"
+import { COMMUNITY_STORE, type CommunityStore, type CommunityStoreTransaction } from "../core/community/types.ts"
 import type { MediaRecord, OperationRecord, ProposalRecord, PublicationRecord, RevisionRecord, Store, StoreTransaction } from "../core/store.ts"
 import {
   agentScheduleResumptions,
@@ -42,21 +44,12 @@ import {
   transitions,
   variants,
 } from "./schema.ts"
-
-type Database = NodePgDatabase<Record<string, never>>
-type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0]
+import { communityPrimitives } from "./community.ts"
+import { isUniqueViolation, type Database, type Transaction } from "./transaction.ts"
 
 export interface PostgresStoreOptions {
   /** Pool owned by the host; Scriptum never closes it. */
   pool: pg.Pool
-}
-
-function isUniqueViolation(error: unknown, constraint: string): boolean {
-  for (let current: unknown = error; current; current = (current as { cause?: unknown }).cause) {
-    const candidate = current as { code?: string; constraint?: string }
-    if (candidate.code === "23505" && candidate.constraint === constraint) return true
-  }
-  return false
 }
 
 const toRevision = (row: typeof revisions.$inferSelect, terms: RevisionRecord["terms"]): RevisionRecord => ({
@@ -1196,11 +1189,12 @@ function transactionPrimitives(tx: Transaction): StoreTransaction {
   }
 }
 
-export function createPostgresStore(options: PostgresStoreOptions): Store & AgentsStore {
+export function createPostgresStore(options: PostgresStoreOptions): Store & AgentsStore & CommunityStore {
   const db: Database = drizzle({ client: options.pool })
-  const store: Store & AgentsStore = {
-    transaction: work => db.transaction(tx => work(agentsPrimitives(tx))),
+  return {
+    transaction: <T>(work: (tx: AgentsStoreTransaction & CommunityStoreTransaction) => Promise<T>) =>
+      db.transaction(tx => work({ ...agentsPrimitives(tx), ...communityPrimitives(tx) })),
     [AGENTS_STORE]: { version: 1, primitives: AGENTS_PRIMITIVES },
+    [COMMUNITY_STORE]: { version: 1, primitives: COMMUNITY_STORE_PRIMITIVES },
   }
-  return store
 }

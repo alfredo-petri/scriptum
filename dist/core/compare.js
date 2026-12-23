@@ -1,5 +1,5 @@
 import { canonical } from "./validation.js";
-const FIELDS = ["title", "slug", "excerpt", "metadata", "seo", "terms"];
+const FIELDS = ["title", "slug", "excerpt", "metadata", "seo", "terms", "credits"];
 /** Top-level blocks: `content` of a Tiptap document, `blocks` of a host document, or the whole document. */
 export function topLevel(document) {
     if (document && typeof document === "object" && !Array.isArray(document)) {
@@ -100,8 +100,11 @@ function solve(a, aLo, aHi, b, bLo, bHi, ops) {
 export function compareRevisions(from, to) {
     const fields = [];
     for (const field of FIELDS) {
-        const before = (field === "seo" || field === "terms" ? stripUndefined(from[field]) : from[field]);
-        const after = (field === "seo" || field === "terms" ? stripUndefined(to[field]) : to[field]);
+        const [before, after] = [from, to].map((revision) => {
+            if (field === "credits")
+                return stripUndefined(revision.credits ?? []);
+            return field === "seo" || field === "terms" ? stripUndefined(revision[field]) : revision[field];
+        });
         if (canonical(before) !== canonical(after))
             fields.push({ field, from: before, to: after });
     }

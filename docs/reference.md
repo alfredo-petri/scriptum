@@ -1,6 +1,6 @@
 # API reference
 
-Public contract of `@alfredo-petri/scriptum` v0.6.0. Everything not listed here is internal.
+Public contract of `@alfredo-petri/scriptum` v0.7.0. Everything not listed here is internal.
 
 ## Imports
 
@@ -26,6 +26,9 @@ import { runScriptumAgent } from "@alfredo-petri/scriptum/ai"                   
 | `telemetry` | no | [Telemetry port](#telemetry). |
 | `limits` | no | Overrides for [limits](#limits). |
 | `agents` | no | [Automation](agents.md#enable-agents): `enabled`, model and tool registries, autonomy, extra approvals, memory. Off by default. |
+| `community` | no | [Community settings](community.md#settings) of the host, `enabled` and `credits.enabled`. |
+| `communitySettings` | no | `{ get({ organizationId }) }`: [settings per organization](community.md#settings). |
+| `avatarImageTypes` | no | Allowed MIME patterns for contributor avatars, default `["image/*"]`. |
 | `checkpoint` | no | **Deprecated** test hook; wrap the `Store` port instead. Removed in a later minor release. |
 
 Registry schemas (`attrs`, demo `props`) must accept stored values unchanged: keys they would drop or values they would transform are refused. The deprecated `blocks` validator only reports issues, so use a strict schema there or stripped keys are still stored.
@@ -34,7 +37,7 @@ Registry schemas (`attrs`, demo `props`) must accept stored values unchanged: ke
 
 ## Commands
 
-Every command takes `(context, input)` and resolves to a `Result`. Inputs are validated on the server; unknown properties are rejected. Commands that create a revision or a proposal return its `mediaKeys`: the registered keys used by the document and SEO, sorted. Content fields are `title`, `slug`, `excerpt`, `metadata`, `document` and optional `terms` ([taxonomy](#taxonomy)) and `seo` ([SEO](content.md#seo)).
+Every command takes `(context, input)` and resolves to a `Result`. Inputs are validated on the server; unknown properties are rejected. Commands that create a revision or a proposal return its `mediaKeys`: the registered keys used by the document and SEO, sorted. Content fields are `title`, `slug`, `excerpt`, `metadata`, `document` and optional `terms` ([taxonomy](#taxonomy)), `seo` ([SEO](content.md#seo)) and `credits` ([credits](community.md#credits)).
 
 | Command | Input | Success value |
 | --- | --- | --- |
@@ -62,10 +65,10 @@ Every command takes `(context, input)` and resolves to a `Result`. Inputs are va
 | `rejectProposal` | `proposalId` | `{ proposalId }` |
 | `getProposal` | `proposalId` | proposal, bases, result, usage and decision |
 | `getVariant` | `postId`, `language` | current revision, state, content, `publishedRevisionId`, `translation` |
-| `getPublished` | `postId` or `slug`, plus `language` | published content, `terms`, `taxonomy`, `seo`, `mediaKeys`, `alternates`, `publishedAt`, `firstPublishedAt` |
-| `listPublished` | `language`, `category?`, `tag?`, `cursor?`, `limit?` (1–100, default 20) | `{ items, cursor }` ([publishing](publishing.md#list-publications)) |
+| `getPublished` | `postId` or `slug`, plus `language` | published content, `terms`, `taxonomy`, `seo`, `mediaKeys`, `alternates`, `publishedAt`, `firstPublishedAt`, `credits` |
+| `listPublished` | `language`, `category?`, `tag?`, `contributor?`, `cursor?`, `limit?` (1–100, default 20) | `{ items, cursor }` ([publishing](publishing.md#list-publications)) |
 | `registerMedia` | `key` | `{ key, mimeType, bytes, width?, height?, created }` |
-| `getMediaUsage` | `key` | `{ key, revisions, publications }` in languages you may read |
+| `getMediaUsage` | `key` | `{ key, revisions, publications, contributors, contributorsVisible }`, only what you may read |
 
 ### Automation commands
 
@@ -104,9 +107,33 @@ Available with `agents: { enabled: true }`; the [agent guide](agents.md) explain
 
 Catalog and budget actions are asked with `language: "*"`; run and schedule actions with the target language of the task. `finishReason` is `stop`, `length`, `content-filter`, `tool-calls`, `error` or `other`. `finishRun` accepts `code` only for a failed run: `model_error`, `tool_error`, `invalid_output`, `worker_error`, `tool_changed` or `invalid_input`. `costMicros` is `null` only when a manually edited row is outside the safe integer range.
 
+### Community commands
+
+The [community guide](community.md) explains them. `createScriptum` adds `CommunityRunner` to its type. "Reader" means a person or an agent without a delegation; everybody else in the table is a person without a delegation. Listings take `cursor?` and `limit?` (1 to `pageSize`, default 20) and return `{ items, cursor }`.
+
+| Command | Actor and policy | Input | Success value |
+| --- | --- | --- | --- |
+| `createContributor` | `contributor.manage` in `*`, and in `language` with a bio | `name`, `slug`, `actorId?`, `avatarMediaKey?`, `language?` with `bio?` | `{ contributorId, version }` |
+| `updateContributor` | `contributor.manage` in `*` | `contributorId`, `expectedVersion`, `name?`, `slug?`, `actorId?`, `avatarMediaKey?` | `{ contributorId, version, removedMediaKey }` |
+| `localizeContributor` | `contributor.manage` in `language` | `contributorId`, `language`, `bio` | `{ contributorId, language }` |
+| `archiveContributor` | `contributor.manage` in `*` | `contributorId` | `{ contributorId, archived }` |
+| `eraseContributor` | `contributor.manage` in `*` | `contributorId`, `confirm: true` | `{ contributorId, removedMediaKey }` |
+| `listContributors` | reader, `contributor.read`, or `publication.read` in public scope | `language`, `scope?` (`editorial`, `public`) | profiles |
+| `getContributor` | same | `contributorId` or `slug`, plus `language` | a profile |
+| `setCommentThread` | `comment.moderate` | `postId`, `language`, `status`, `expectedStatus` (`open`, `closed`) | `{ postId, language, status }` |
+| `createComment` | `comment.create` and `publication.read`; `comment.publish` decides the state | `postId`, `language`, `requestId`, `parentId?`, `body`, `displayName` | `{ commentId, state, created, removal }` |
+| `withdrawComment` | the author, `comment.withdraw` | `commentId`, `confirm: true` | `{ commentId, removal }` |
+| `listComments` | reader, `comment.read` and `publication.read` | `postId`, `language` | visible comments and markers |
+| `listMyComments` | `comment.read.own` | `postId?`, `language?` | own comments |
+| `reportComment` | `comment.report` and `publication.read` | `commentId`, `reason` | `{ reportId, created }` |
+| `moderateComment` | `comment.moderate` | `commentId`, `expectedState`, `decision` (`approve`, `reject`), `reason?`, `note?` | `{ commentId, decisionId, state }` |
+| `redactComment` | `comment.moderate` | `commentId`, `reason`, `confirm: true` | `{ commentId, decisionId }` |
+| `listModerationQueue` | reader, `comment.moderate` | `language`, `postId?`, `state?`, `reported?` | comments with `reportCount` and `reportReasons` |
+| `getCommentHistory` | reader, `comment.moderate` | `commentId` | state, removal, decisions and `reportsByReason` |
+
 ### Host calls
 
-Host calls without a context (not commands, not MCP tools): `scriptum.runDuePublications({ limit })` and `scriptum.runDuePublicationsDetailed({ limit, rotation: { cursor } })` ([scheduling](publishing.md#scheduling-and-withdrawal)), `scriptum.advancePolicyVersion(organizationId)` ([revocation](#revocation)), `scriptum.listEvents({ organizationId, after, limit? })` ([events](#events)), and the [agent jobs](agents.md#host-jobs) `runDueAgentSchedules`, `reapRuns`, `runDataRetention` and `recoverRetention`.
+Host calls without a context (not commands, not MCP tools): `scriptum.runDuePublications({ limit })` and `scriptum.runDuePublicationsDetailed({ limit, rotation: { cursor } })` ([scheduling](publishing.md#scheduling-and-withdrawal)), `scriptum.advancePolicyVersion(organizationId)` ([revocation](#revocation)), `scriptum.listEvents({ organizationId, after, limit? })` ([events](#events)), and the [agent jobs](agents.md#host-jobs) `runDueAgentSchedules`, `reapRuns`, `runDataRetention` and `recoverRetention`. The community adds `scriptum.eraseCommenter({ organizationId, actorId, limit? })`, which returns `{ comments, reports, remaining }` ([erasure](community.md#a-commenter)), and `scriptum.isMediaReferenced({ organizationId, key })`, which returns `{ referenced }` ([avatar files](community.md#the-avatar-file)).
 
 ## Results and errors
 
@@ -120,7 +147,7 @@ Host calls without a context (not commands, not MCP tools): `scriptum.runDuePubl
 | `conflict` | Base revision, state, publication or slug changed; or the operation to regenerate belongs to a run. | Reload, compare, resubmit. |
 | `key_conflict` | Same operation key with a different payload. | Regenerate explicitly or fix the request. |
 | `stale` | The proposal's source or target moved. | Request a new translation. |
-| `unavailable` | Transient persistence failure, unreachable policy or media storage, or policy churn (`retryable: true`). | Retry the same intent. |
+| `unavailable` | Transient persistence failure (lock and statement timeouts included), unreachable policy, media storage or community settings, or a policy version that moved three times during the command: `retryable: true`. A capability that is off or missing in this instance: `retryable: false`. | Retry the same intent only when `retryable`. |
 
 `reason` appears only in automation commands, from a closed list. For `conflict` it is the `endReason` of a run that already ended (or ends with this call), or one of `lease`, `settled`, `awaiting_approval`, `not_awaiting_approval`, `not_allowed`, `budget_unconfigured` and `claim` (a purge is running). For `access_denied` it is only `revoked`: the person or the delegation behind the run lost access. A refused caller never gets a reason.
 
@@ -146,6 +173,8 @@ Commands that act on stored content load it before asking the policy, because th
 - `getProposal`, `rejectProposal`, `getTranslationJob`, `completeTranslation` and `regenerateTranslation` also look up the proposal or operation before the policy.
 - `getRun`, `cancelRun`, `decideApproval`, `purgeRun` and the worker commands look up the run before the policy; `cancelAgentSchedule` and `resumeAgentSchedule` look up the schedule. `callRunTool` validates the tool arguments only after authorization, state and lease, so a refused caller cannot spend the tool calls of a run.
 
+Community commands read the settings of the organization after the human or delegation requirement and before the policy, then check the limits that it lowered. `createComment` is the exception: a comment over a lowered limit is refused only after the policy and the lookup of its `requestId`, so a retry of an accepted request keeps working. `withdrawComment`, `reportComment`, `moderateComment`, `redactComment` and `getCommentHistory` look up the comment before the policy.
+
 ### What an answer reveals
 
 Identifiers are random UUIDs and are not secret inside one organization; slugs are guessable and are. Per command:
@@ -155,9 +184,15 @@ Identifiers are random UUIDs and are not secret inside one organization; slugs a
 | `getVariant`, `getPublished` by `postId`, `compareRevisions`, `getMediaUsage` | `not_found` | `access_denied` (the policy is asked before the lookup) | `access_denied` |
 | `getPublished` by slug | `not_found` | `not_found` (refusals look like unknown slugs) | `access_denied` |
 | `getProposal`, `listVariants` | `not_found` | `not_found` (resolved first); an existing proposal is `access_denied`, refused languages are left out of the list | `access_denied` |
+| `listComments`, `createComment`, `setCommentThread`, `getContributor` by ID | `not_found` | `access_denied` | `access_denied` |
+| `getContributor` by slug | `not_found`, also when no publication is readable | `access_denied` | `access_denied` |
+| `reportComment`, `moderateComment`, `redactComment`, `getCommentHistory` | `not_found` | `not_found` (resolved first); an existing comment is `access_denied`, whatever its state | `access_denied` |
+| `withdrawComment` | `not_found` | same; anyone but the author gets one `access_denied`, removed or not | `access_denied` |
 | `restoreRevision`, `acceptProposal` (writes) | `not_found` | `not_found` (resolved first); an existing one is `access_denied`, or `invalid_input` if its content no longer passes the registry (details only for an actor the policy allows; `unavailable` if the policy cannot decide) | `access_denied` (human required) |
 
-`listVariants`, `listPublished`, `getMediaUsage` and the `alternates` of `getPublished` leave out what the policy refuses instead of failing.
+`listVariants`, `listPublished`, `getMediaUsage`, the public `listContributors` and the `alternates` of `getPublished` leave out what the policy refuses instead of failing. `listModerationQueue` never leaves anything out: it refuses the whole page.
+
+Cursors are readable, not secret. They may hold the ID of an item that was left out, never content or personal data, and a forged one only moves inside what the caller may read.
 
 ## Access policy
 
@@ -168,7 +203,9 @@ const policy: PolicyPort = {
 }
 ```
 
-`principal` is `{ type: "actor", id, kind }`, `{ type: "executor", id }` or `{ type: "delegation", id, delegatorId, executorId }`. Actions: `post.create`, `revision.read`, `revision.edit`, `revision.submit`, `revision.approve`, `publication.publish`, `publication.read`, `source.read`, `translation.request`, `translation.complete`, `proposal.read`, `proposal.decide`, `media.register`, `media.read`, `taxonomy.read`, `taxonomy.manage`, `publication.schedule` and `publication.unpublish`, plus the automation actions `agent.read`, `agent.manage`, `agent.run`, `agent.schedule`, `run.read`, `run.cancel`, `run.approve`, `run.execute`, `run.purge`, `revision.propose`, `budget.read` and `budget.manage`. Requests about runs also carry `agentId`, `agentVersionId` and `runId`, so you can limit a delegation to one agent. Each command asks for every action it needs, per language — for example `acceptProposal` needs `proposal.decide` and `revision.edit` on the target and `source.read` on the source; `restoreRevision` needs `revision.edit`; `compareRevisions` and `listVariants` need `revision.read`.
+`principal` is `{ type: "actor", id, kind }`, `{ type: "executor", id }` or `{ type: "delegation", id, delegatorId, executorId }`. Actions: `post.create`, `revision.read`, `revision.edit`, `revision.submit`, `revision.approve`, `publication.publish`, `publication.read`, `source.read`, `translation.request`, `translation.complete`, `proposal.read`, `proposal.decide`, `media.register`, `media.read`, `taxonomy.read`, `taxonomy.manage`, `publication.schedule` and `publication.unpublish`, plus the automation actions `agent.read`, `agent.manage`, `agent.run`, `agent.schedule`, `run.read`, `run.cancel`, `run.approve`, `run.execute`, `run.purge`, `revision.propose`, `budget.read` and `budget.manage`, and the community actions `contributor.read`, `contributor.manage`, `comment.create`, `comment.publish`, `comment.read`, `comment.read.own`, `comment.withdraw`, `comment.report` and `comment.moderate`. Requests about runs also carry `agentId`, `agentVersionId` and `runId`, so you can limit a delegation to one agent. Each command asks for every action it needs, per language — for example `acceptProposal` needs `proposal.decide` and `revision.edit` on the target and `source.read` on the source; `restoreRevision` needs `revision.edit`; `compareRevisions` and `listVariants` need `revision.read`.
+
+A usual start for the community: readers get `publication.read`, `comment.read`, `comment.create`, `comment.report`, `comment.withdraw` and `comment.read.own`; moderators get `comment.moderate`; trusted people get `comment.publish`; editors get `contributor.read`, and administrators `contributor.manage`.
 
 Media belongs to the organization, not to a language: `media.register` and `media.read` are asked with the sentinel `language: "*"`, which is never an enabled language. A policy that compares the language with a list denies it unless you add `*`.
 
@@ -237,6 +274,19 @@ Automation limits are the ceiling and default of the instance. Values outside th
 | `maxPriceMicrosPerMillion` | 1,000,000,000 | 0–4,000,000,000 | instance |
 | `scheduleMinIntervalMinutes` | 15 | 15–10,080 | instance |
 
+Community limits also belong to the instance; an [organization may lower them](community.md#settings). Versions, runs and schedules do not take them. Values outside the range throw at start-up.
+
+| Field | Default | Range |
+| --- | --- | --- |
+| `contributorName` | 200 characters | 1–1,000 |
+| `contributorBio` | 2,000 characters | 1–20,000 |
+| `creditsPerRevision` | 16 | 1–1,000 |
+| `commentBody` | 5,000 characters | 1–50,000 |
+| `displayName` | 100 characters | 1–1,000 |
+| `moderationNote` | 1,000 characters | 1–10,000 |
+| `commentsPerAuthorPending` | 20 | 1–1,000 |
+| `eraseBatch` | 100 rows | 1–500 |
+
 Instructions are limited to 64 KiB, a version to 16 skills and 32 tools, and external tool arguments and the task to 16 KiB of JSON. Proposals made by a run follow the editorial limits above.
 
 ## Events
@@ -244,6 +294,8 @@ Instructions are limited to 64 KiB, a version to 16 skills and 32 tools, and ext
 Each write appends events in the same transaction: `revision.saved` (with `restoredFromRevisionId` when restoring), `revision.transitioned`, `publication.published` (`revisionId`, `previousRevisionId`, `language`, `slug`, `previousSlug`), `translation.requested`, `proposal.created` (exactly one per proposal), `proposal.accepted`, `proposal.rejected`, `proposal.staled` and `media.registered` (`key`). Also watch `publication.unpublished`, `schedule.created`, `schedule.cancelled`, `schedule.executed`, `schedule.failed`, `term.localized`, `term.moved` and `term.archived`.
 
 Automation adds `skill.created`, `skill.version_created`, `agent.created`, `agent.version_created`, `agent.version_activated`, `agent.archived`, `budget.updated`, `run.queued`, `run.started` (`attempt`), `run.awaiting_approval`, `approval.requested` (`tool`, `effect`), `approval.decided`, `approval.expired`, `run.purged` and exactly one end per run: `run.succeeded`, `run.failed` (`endReason`), `run.cancelled` or `budget.exhausted`. Schedules add `agent_schedule.created`, `agent_schedule.triggered` (`runId`), `agent_schedule.failed` (`code`: a reason, an error code or `revoked`), `agent_schedule.suspended`, `agent_schedule.resumed` and `agent_schedule.cancelled`, all with `scheduleId`. `proposal.*` events carry `kind` and `runId` (`null` outside runs); older events are read with `kind: "translation"`. No event names a person or a worker.
+
+The community adds `contributor.created`, `contributor.updated`, `contributor.localized`, `contributor.archived`, `contributor.erased`, `contributor.media_removed` (`key`), `contributor.credits_changed`, `contributor.credits_removed`, `comment.created` (`state`), `comment.moderated` (`decision`, `from`, `to`, `reason?`), `comment.removed` (`removal`) and `comment.thread_changed` (`status`); see [events and caches](community.md#events-and-caches). An approval by the policy emits `comment.created` and `comment.moderated`. Repeating a request, or setting a discussion to the state it already has, emits nothing.
 
 Payloads hold identifiers, languages, public slugs, media keys and states only.
 
@@ -253,16 +305,22 @@ Read them with `listEvents({ organizationId, after, limit })`, passing back the 
 
 ## Authoring MCP tools
 
-`createAuthoringTools(scriptum, { languages, limits? })` returns one definition per editorial command — `name`, `title`, `description`, `inputSchema` (JSON Schema of the same input), `annotations` and `call(context, args)` — to mount on your own MCP server. Add `agents: true` for the automation commands and also `schedules: true` for the agent schedules; without them they are never exposed. Scriptum ships no MCP SDK and no transport: authenticate the session in your host, build the trusted `Context`, and never take it from tool arguments. Host calls (`runDuePublications`, `runDueAgentSchedules`, `reapRuns`, `runDataRetention`, `recoverRetention`, `listEvents`, `advancePolicyVersion`, `migrate`) are not tools. Pass the same `languages` and `limits` as to `createScriptum` so schemas match server validation.
+`createAuthoringTools(scriptum, { languages, limits? })` returns one definition per editorial command — `name`, `title`, `description`, `inputSchema` (JSON Schema of the same input), `annotations` and `call(context, args)` — to mount on your own MCP server. Add `agents: true` for the automation commands and also `schedules: true` for the agent schedules, and `community: true` for contributors, comments and moderation; without them they are never exposed. Scriptum ships no MCP SDK and no transport: authenticate the session in your host, build the trusted `Context`, and never take it from tool arguments. Host calls (`runDuePublications`, `runDueAgentSchedules`, `reapRuns`, `runDataRetention`, `recoverRetention`, `listEvents`, `advancePolicyVersion`, `eraseCommenter`, `isMediaReferenced`, `migrate`) are not tools. Pass the same `languages` and `limits` as to `createScriptum` so schemas match server validation.
 
 ```ts
 const tools = createAuthoringTools(scriptum, { languages: ["en", "pt-BR"] })
 server.registerTools(tools.map(tool => ({ ...tool, handler: (args, session) => tool.call(contextFrom(session), args) })))
 ```
 
-With `agents: true` the service must come from `createScriptum`; a double or a copy throws `AgentsCapabilityError` (`agents_capability_missing`). It adds `create_skill`, `create_skill_version`, `create_agent`, `create_agent_version`, `activate_agent_version`, `archive_agent`, `get_agent`, `list_agents`, `get_agent_version`, `list_skills`, `get_skill_version`, `set_budget`, `get_budget`, `start_run`, `get_run`, `list_runs`, `cancel_run`, `decide_approval`, `purge_run` and, for delegated workers, `claim_run`, `renew_lease`, `reserve_step`, `settle_step`, `call_run_tool`, `record_tool_result`, `finish_run` and `register_memory_write`. With `schedules: true` it also adds `create_agent_schedule`, `cancel_agent_schedule`, `resume_agent_schedule` and `list_agent_schedules`; a store without schedules throws `agent_scheduler_capability_missing`. Ask a person to confirm the tools with `destructiveHint`: `unpublish`, `archive_agent`, `set_budget`, `cancel_run`, `purge_run` and `cancel_agent_schedule`.
+With `agents: true` the service must come from `createScriptum`; a double or a copy throws `AgentsCapabilityError` (`agents_capability_missing`). It adds `create_skill`, `create_skill_version`, `create_agent`, `create_agent_version`, `activate_agent_version`, `archive_agent`, `get_agent`, `list_agents`, `get_agent_version`, `list_skills`, `get_skill_version`, `set_budget`, `get_budget`, `start_run`, `get_run`, `list_runs`, `cancel_run`, `decide_approval`, `purge_run` and, for delegated workers, `claim_run`, `renew_lease`, `reserve_step`, `settle_step`, `call_run_tool`, `record_tool_result`, `finish_run` and `register_memory_write`. With `schedules: true` it also adds `create_agent_schedule`, `cancel_agent_schedule`, `resume_agent_schedule` and `list_agent_schedules`; a store without schedules throws `agent_scheduler_capability_missing`. With `community: true` it adds `create_contributor`, `update_contributor`, `localize_contributor`, `archive_contributor`, `erase_contributor`, `list_contributors`, `get_contributor`, `set_comment_thread`, `create_comment`, `withdraw_comment`, `list_comments`, `list_my_comments`, `report_comment`, `moderate_comment`, `redact_comment`, `list_moderation_queue` and `get_comment_history`; without the capability it throws `CommunityStoreRequiredError`. The options combine, and each has its exported type: `AgentAuthoringToolsOptions`, `AgentSchedulerAuthoringToolsOptions`, `CommunityAuthoringToolsOptions`, `CommunityAgentAuthoringToolsOptions` and `CommunityScheduledAuthoringToolsOptions`.
+
+Ask a person to confirm the tools with `destructiveHint`: `unpublish`, `archive_agent`, `set_budget`, `cancel_run`, `purge_run`, `cancel_agent_schedule`, `erase_contributor`, `withdraw_comment` and `redact_comment`.
 
 Every definition carries `authoring: true`. Keep it when you wrap a tool, and never offer these tools to the model [inside a run](agents.md#tools-and-approval).
+
+## Custom stores
+
+A store of your own needs only the primitives of the features you use. The optional ones are marked: `AGENTS_STORE` for agents and `COMMUNITY_STORE` for the community. The mark is `{ version: 1, primitives }`, and `primitives` must hold exactly the names that `CommunityStoreTransaction` adds. With any other version or list, the store counts as one without the community. `lockCommenter`, `lockContributors` and `lockPending` must be transaction locks, and `insertEvents` must number its events without gaps. `eraseCommenterContributors` answers only how many rows it changed.
 
 ## Taxonomy
 

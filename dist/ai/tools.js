@@ -31,7 +31,7 @@ export function portsOf(scriptum) {
 export async function retried(work, signal) {
     for (let attempt = 0;; attempt++) {
         const result = await work();
-        if (result.ok || result.error.code !== "unavailable" || attempt === 2 || signal?.aborted)
+        if (result.ok || result.error.code !== "unavailable" || !result.error.retryable || attempt === 2 || signal?.aborted)
             return result;
         await new Promise(done => setTimeout(done, 100 * 4 ** attempt));
         if (signal?.aborted)
@@ -233,11 +233,11 @@ export async function buildStepTools(input, onStop) {
     }
     const step = {
         tools: {}, aliases, unanswered, blocked: false,
-        async rejectInput(alias, toolCallId) {
+        async rejectInput(alias, toolCallId, signal) {
             if (seen.has(toolCallId))
                 return;
             seen.add(toolCallId);
-            rejected.set(toolCallId, await answer({ toolCallId, tool: aliases.get(alias), stepIndex, notJson: true }));
+            rejected.set(toolCallId, await answer({ toolCallId, tool: aliases.get(alias), stepIndex, notJson: true, signal }));
         },
     };
     for (const [alias, id] of aliases) {

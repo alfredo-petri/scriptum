@@ -1,6 +1,6 @@
 # Agent integration
 
-Two ways to put a model to work in v0.6.0. Both end in a proposal that a person accepts or rejects; neither can publish.
+Two ways to put a model to work in v0.7.0. Both end in a proposal that a person accepts or rejects; neither can publish.
 
 - **Runs** (since 0.5.0): Scriptum keeps the agent catalog, the budget, approvals and the progress of a run. The ready-made [executor](executor.md) calls the model with the AI SDK, or your own worker drives the [worker protocol](#worker-protocol). [Schedules](#schedules) start runs at an interval.
 - **[Translation operations](#translation-operations)** (since 0.2.0): one request, one result. Your host keeps the agent configuration and pays the model on its own.
@@ -53,7 +53,7 @@ The ID is what the approver sees, so an MCP descriptor whose `server` differs fr
 
 `read` means no effect **and** no data leaving your host: anything that reaches the network is `external`. Tool input schemas use a subset of JSON Schema 2020-12 with an object at the root (`type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, numeric, length and size bounds); unknown properties are refused unless `additionalProperties` allows them.
 
-**Never register authoring tools as run tools.** Tools from `createAuthoringTools` carry `authoring: true`; keep that field when you wrap or rename them. Scriptum refuses them with `invalid_input`. The same rule covers any other tool that could publish, approve or decide.
+**Never register authoring tools as run tools.** Tools from `createAuthoringTools` carry `authoring: true`; keep that field when you wrap or rename them. Scriptum refuses them with `invalid_input`, and also any tool with the name of one, even from another MCP server; register that one [under another ID](releases.md#070). The same rule covers any other tool that could publish, approve or decide.
 
 If a tool description, schema, effect or server changes on the host, runs that froze the old one end with `tool_changed`. Create a new version to accept the change.
 
@@ -159,7 +159,7 @@ Repeat any call whose answer you lost: reservations, settlements, tool calls and
 
 `settleStep` accepts real usage above `maxTokensPerStep` up to the absolute ceiling of 1,000,000,000 tokens per input or output; `reserveStep` and the configuration still reject values above the configured ceiling.
 
-Limits only narrow: instance → version → run. `retentionDays`, `maxTokensPerStep` and `maxPriceMicrosPerMillion` belong to the instance. See all ranges in the [reference](reference.md#limits).
+Limits only narrow: instance → version → run. `retentionDays`, `maxTokensPerStep`, `maxPriceMicrosPerMillion` and the community limits belong to the instance. See all ranges in the [reference](reference.md#limits).
 
 ### Permissions of a run
 
@@ -172,6 +172,8 @@ Scriptum asks the policy for the delegating person, the executor and the delegat
 | other worker calls | `run.execute` |
 
 The reads of a `revision` task are `revision.read` in each of its languages; those of a `translation` task are `source.read` on the source and `revision.read` on the target. `read_task_variant` adds the published revision only with `publication.read`.
+
+With [credits](community.md#credits) on, the content of `read_task_variant` and the `source.credits` of `getTranslationJob` hold only credits that a new proposal may repeat, so the worker can copy them as they are. A proposal without `credits` credits nobody.
 
 ### Stop a worker or revoke access
 

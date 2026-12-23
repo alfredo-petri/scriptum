@@ -333,7 +333,7 @@ it("P20: telemetry failures are isolated and events carry no identifiers or cont
 })
 
 it("P20: public exports, legacy mocks and host-only MCP boundary remain unchanged", () => {
-  expect(Object.keys(core).sort()).toEqual(["AGENTS_STORE", "AgentsCapabilityError", "AgentsRetentionRequiredError", "AgentsStoreRequiredError", "createRenderer", "createScriptum", "defineBlocks"])
+  expect(Object.keys(core).sort()).toEqual(["AGENTS_STORE", "AgentsCapabilityError", "AgentsRetentionRequiredError", "AgentsStoreRequiredError", "COMMUNITY_STORE", "CommunitySettingsError", "CommunityStoreRequiredError", "createRenderer", "createScriptum", "defineBlocks"])
   expect(Object.keys(postgres).sort()).toEqual(["createPostgresStore", "migrate", "migrationsDirectory"])
   expect(Object.keys(mcp).sort()).toEqual(["createAuthoringTools"])
   const legacyStore: Store = { transaction: async work => work({} as StoreTransaction) }

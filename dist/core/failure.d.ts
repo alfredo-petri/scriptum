@@ -5,7 +5,9 @@ export type ConflictReason = EndReason | "lease" | "settled" | "awaiting_approva
 /** Internal error type shared by the core modules; not re-exported from the package entry. */
 export declare class Failure extends Error {
     readonly error: ScriptumError;
-    constructor(code: ErrorCode, message: string, issues?: Issue[], reason?: ConflictReason);
+    constructor(code: ErrorCode, message: string, issues?: Issue[], reason?: ConflictReason, retryable?: boolean);
 }
 export declare const fail: (code: ErrorCode, message: string, issues?: Issue[]) => never;
 export declare const conflict: (reason: ConflictReason, message: string) => never;
+/** Something this instance does not offer: repeating the same request cannot help. */
+export declare const unsupported: (message: string) => Failure;

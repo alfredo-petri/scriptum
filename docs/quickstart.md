@@ -12,7 +12,7 @@ Node 26 LTS, pnpm 11 and PostgreSQL 16, 17 or 18. The host supplies authenticati
 mkdir my-cms && cd my-cms
 pnpm init
 pnpm pkg set type=module
-pnpm add github:alfredo-petri/scriptum#v0.6.0 pg@^8.23.1 zod@^4
+pnpm add github:alfredo-petri/scriptum#v0.7.0 pg@^8.23.1 zod@^4
 ```
 
 The tag ships compiled JavaScript, type declarations and SQL migrations, so installation runs no build scripts. Pin a tag; never depend on a branch.
@@ -26,7 +26,7 @@ import pg from "pg"
 import { migrate } from "@alfredo-petri/scriptum/postgres"
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })
-console.log(await migrate(pool)) // { applied: ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql"] } the first time, then { applied: [] }
+console.log(await migrate(pool)) // { applied: ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql", "0005_community.sql"] } the first time, then { applied: [] }
 await pool.end()
 ```
 
@@ -122,6 +122,7 @@ Expected output: `same operation: true`, `proposal: pending`, `scheduled: 1 term
 - Model publication and conflicts: [editorial workflow](editorial.md).
 - Run agents with a budget and approvals, or translation workers: [agent integration](agents.md).
 - Let the AI SDK drive those runs: [run executor](executor.md).
+- Credit contributors and open comments: [community](community.md).
 - Define blocks, media and SEO: [content](content.md).
 - Serve pages and consume events: [publishing](publishing.md).
 - Look up commands, ports, errors and limits: [reference](reference.md).

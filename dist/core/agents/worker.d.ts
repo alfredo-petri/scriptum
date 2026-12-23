@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { CheckedContent, CommandRunner } from "../command.ts";
+import type { CreditTools } from "../community/credits.ts";
 import type { Store, StoreTransaction } from "../store.ts";
 import type { AgentsRunner, Content, PolicyPort, ToolRegistryPort } from "../types.ts";
 import { type schemas } from "../validation.ts";
@@ -26,6 +27,7 @@ export interface WorkerDependencies {
     verifyMedia(tx: StoreTransaction, org: string, checked: CheckedContent): Promise<string[]>;
     verifyTerms(tx: StoreTransaction, org: string, terms: Content["terms"]): Promise<void>;
     contentOf(content: Content): Content;
+    credits: CreditTools;
 }
 /** Usage and cost of the settled steps; a persisted cost outside the safe range makes the total unknown, never rounded. */
 export declare function runTotals(steps: RunStepRecord[]): {

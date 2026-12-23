@@ -67,7 +67,7 @@ export interface StepTools {
     /** Set by the executor before any call runs when the answer names a tool that does not exist. */
     blocked: boolean;
     /** Registers a call whose arguments are not JSON; its answer is given when the SDK executes it. */
-    rejectInput(alias: string, toolCallId: string): Promise<void>;
+    rejectInput(alias: string, toolCallId: string, signal: AbortSignal): Promise<void>;
 }
 export declare function buildStepTools(input: CreateRunToolsInput, onStop: (stop: {
     error: ScriptumError;

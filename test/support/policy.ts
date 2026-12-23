@@ -35,6 +35,11 @@ export class HostPolicy implements PolicyPort {
     await this.advance(organizationId)
   }
 
+  /** Grants an action on one post only: a request without a post, or about another one, stays refused. */
+  grantPost(organizationId: string, principal: string, action: PolicyAction, language: string, postId: string) {
+    this.grants.add(`${organizationId}|${principal}|${action}|${language}|${postId}`)
+  }
+
   denyPost(organizationId: string, principal: string, action: PolicyAction, postId: string) {
     this.denials.add(`${organizationId}|${principal}|${action}|${postId}`)
   }
@@ -45,7 +50,8 @@ export class HostPolicy implements PolicyPort {
     const { principal } = request
     if (principal.type === "delegation" && this.covers.get(principal.id)?.has(principal.executorId) === false) return false
     if (this.denials.has(`${request.organizationId}|${principalKey(request.principal)}|${request.action}|${request.postId}`)) return false
-    return this.grants.has(`${request.organizationId}|${principalKey(request.principal)}|${request.action}|${request.language}`)
+    const grant = `${request.organizationId}|${principalKey(request.principal)}|${request.action}|${request.language}`
+    return this.grants.has(grant) || this.grants.has(`${grant}|${request.postId}`)
   }
 }
 

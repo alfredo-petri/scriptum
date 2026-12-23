@@ -2,9 +2,12 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 export const migrationsDirectory = join(import.meta.dirname, "..", "..", "migrations");
+/** Two upgrades that an installation with data takes one at a time, with the release of the first one in between. */
+const SEPARATE = ["0004_agents.sql", "0005_community.sql"];
 /**
  * Applies pending SQL migrations in one transaction under an advisory lock.
  * Applied files are verified by checksum and must all still be shipped; any failure leaves no partial schema.
+ * An empty database takes all of them at once; an installation older than 0.5 has to pass by 0.5 or 0.6.
  * Call it explicitly from a deploy step; nothing runs on import.
  */
 export async function migrate(pool, directory = migrationsDirectory, options = {}) {
@@ -29,6 +32,10 @@ export async function migrate(pool, directory = migrationsDirectory, options = {
         const missing = [...known.keys()].filter(name => !files.includes(name)).sort();
         if (missing.length > 0) {
             throw new Error(`Migrations ${missing.join(", ")} were applied but are not shipped by this release; deploy a release that includes them or restore a backup`);
+        }
+        const pending = (file) => files.includes(file) && !known.has(file);
+        if (known.size > 0 && SEPARATE.every(pending)) {
+            throw new Error(`${SEPARATE.join(" and ")} cannot be applied together to an existing installation; run the migrations of release 0.5 or 0.6 first, then these`);
         }
         for (const file of files) {
             const sql = readFileSync(join(directory, file), "utf8");

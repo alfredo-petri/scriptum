@@ -66,6 +66,10 @@ class Attempt {
     failures = 0;
     steps = 0;
     usage = null;
+    /** Last answered step: its entry is the one that the next attempt loads. */
+    answeredStep = null;
+    /** The conversation holds the output of a tool that no entry has; Scriptum never keeps outputs. */
+    unsavedOutput = false;
     beat;
     deadline;
     leaseUntil = 0;
@@ -250,7 +254,10 @@ function meteredModel(attempt, model, call, onAnswer) {
 function resolvedModel({ resolveModel }, { snapshot }) {
     try {
         const model = resolveModel.languageModel(snapshot.model);
-        return typeof model === "object" && model !== null && model.provider === snapshot.model.provider && model.modelId === snapshot.model.modelId ? model : null;
+        if (typeof model !== "object" || model === null || model.provider !== snapshot.model.provider || model.modelId !== snapshot.model.modelId)
+            return null;
+        // Adapting an older specification makes the SDK log a warning that no option silences: once here, not once per step.
+        return wrapLanguageModel({ model, middleware: [] });
     }
     catch {
         return null;
@@ -307,7 +314,7 @@ async function resume(attempt, memory) {
     const aliases = toolAliases([...snapshot.fixedTools, ...snapshot.toolDescriptors.map(({ toolId }) => toolId)]);
     const names = new Map([...aliases].map(([alias, id]) => [id, alias]));
     const name = (id) => names.get(id) ?? id;
-    const last = progress.lastSettledStepIndex ?? null;
+    const last = attempt.answeredStep = progress.lastSettledStepIndex ?? null;
     const saved = last === null ? null : await memory?.load(last) ?? null;
     // An earlier worker stopped between the final answer and the end of the run.
     if (saved?.done)
@@ -331,6 +338,7 @@ async function resume(attempt, memory) {
         const outcome = await mediate({ ...options, ...attempt.lease, ports }, { toolCallId, tool, stepIndex, args: argsCanonical ?? shown?.input, signal: attempt.signal });
         if (!("reply" in outcome))
             return endingOf(attempt, outcome);
+        attempt.unsavedOutput = true;
         if (shown)
             open.push({ toolCallId, toolName: name(tool), reply: outcome.reply });
         else if (argsCanonical)
@@ -341,7 +349,8 @@ async function resume(attempt, memory) {
             open.push({ toolCallId, toolName, reply: { error: "not_executed" } });
     }
     const shown = new Set([...asked.keys(), ...progress.toolCalls.flatMap(call => call.situation === "approved" ? [call.toolCallId] : [])]);
-    const note = progressNote(progress, shown, name);
+    const reads = new Set(["read_task_variant", ...snapshot.toolDescriptors.flatMap(({ toolId, effect }) => effect === "read" ? [toolId] : [])]);
+    const note = progressNote(progress, shown, { name, isRead: id => reads.has(id) });
     if (!saved)
         return [briefing(claim, note), ...lost];
     return [...messages, ...(open.length > 0 ? [results(open)] : []), ...lost, ...(note ? [reminder(note)] : [])];
@@ -374,12 +383,21 @@ async function runStep(attempt, model, memory, messages, stepIndex) {
     const estimatedInputTokens = estimateTokens([instructions, messages, schemas]);
     if (estimatedInputTokens > ports.maxTokensPerStep)
         return attempt.finish("model_error");
-    const reserved = await whileActive(() => options.scriptum.reserveStep(options.context, { ...attempt.lease, stepIndex, estimatedInputTokens }), attempt.signal);
-    if (reserved === "aborted")
+    if (attempt.signal.aborted)
         return attempt.stopped();
-    if (!reserved.ok)
-        return refusal(reserved.error);
     const call = { answered: false, usage: null, durationMs: 0, unusableUsage: false, final: false, exposed: false, failure: null };
+    const reserving = retried(() => options.scriptum.reserveStep(options.context, { ...attempt.lease, stepIndex, estimatedInputTokens }), attempt.signal);
+    const reserved = await untilAborted(reserving, attempt.signal);
+    if (reserved === "aborted") {
+        // The answer takes longer than a worker can wait to stop: the step is given back when it arrives.
+        void reserving.then(late => late.ok ? unanswered(attempt, stepIndex, call) : null).catch(() => { });
+        return attempt.stopped();
+    }
+    if (!reserved.ok)
+        return attempt.signal.aborted && reserved.error.code === "unavailable" ? attempt.stopped() : refusal(reserved.error);
+    const keep = () => keepOutput(attempt, memory, messages);
+    if (attempt.signal.aborted)
+        return unanswered(attempt, stepIndex, call, keep);
     let unknownTool = false;
     const generated = await generateText({
         model: meteredModel(attempt, model, call, names => {
@@ -393,14 +411,14 @@ async function runStep(attempt, model, memory, messages, stepIndex) {
         async repairToolCall({ toolCall }) {
             if (unknownTool || !step.aliases.has(toolCall.toolName))
                 return null;
-            await step.rejectInput(toolCall.toolName, toolCall.toolCallId);
+            await step.rejectInput(toolCall.toolName, toolCall.toolCallId, attempt.signal);
             return { ...toolCall, input: "{}" };
         },
         // Prompts and answers belong to the host: no global integration or logger of the SDK receives them.
         telemetry: { isEnabled: false }, onWarning: () => { },
     }).catch(() => null);
     if (!call.answered)
-        return unanswered(attempt, stepIndex, call);
+        return unanswered(attempt, stepIndex, call, keep);
     const finishReason = call.unusableUsage ? "error" : call.final ? "stop" : generated ? finishReasonOf(generated.finishReason) : "other";
     if (generated)
         messages.push(...withoutUnanswered(generated.response.messages, step.unanswered));
@@ -417,6 +435,8 @@ async function runStep(attempt, model, memory, messages, stepIndex) {
         throw attempt.crash.error;
     if ("code" in run)
         return attempt.halted ?? refusal(run);
+    attempt.answeredStep = stepIndex;
+    attempt.unsavedOutput = false;
     if (run.state === "awaiting_approval")
         return { outcome: "awaiting_approval" };
     if (run.endReason)
@@ -443,16 +463,23 @@ async function runStep(attempt, model, memory, messages, stepIndex) {
             return endingOf(attempt, outcome);
         open.push({ toolCallId, toolName, reply: outcome.reply });
     }
-    if (open.length > 0)
+    if (open.length > 0) {
         messages.push(results(open));
+        attempt.unsavedOutput = true;
+    }
     return null;
+}
+/** Adds to the entry of the last answered step what tools returned after it, before this attempt leaves the run to the next one. */
+async function keepOutput(attempt, memory, messages) {
+    if (memory && attempt.unsavedOutput && attempt.answeredStep !== null)
+        await memory.save(attempt.answeredStep, { messages, done: false });
 }
 /**
  * Closes a step that the provider never answered, as the state table of spec 004 says. What it certainly refused is
  * settled with zero tokens, its real usage, which gives the reservation back; what may have been charged costs the
  * reserved value once.
  */
-async function unanswered(attempt, stepIndex, call) {
+async function unanswered(attempt, stepIndex, call, keep = async () => { }) {
     const { failure } = call;
     const { limits } = attempt.claim.snapshot;
     const failedAt = attempt.ports.now();
@@ -468,7 +495,11 @@ async function unanswered(attempt, stepIndex, call) {
         const run = await attempt.settle(stepIndex, call, "other").catch(error => { throw attempt.crash ? attempt.crash.error : error; });
         if (attempt.crash)
             throw attempt.crash.error;
-        return "endReason" in run && run.endReason ? over(run.endReason) : attempt.halted;
+        if ("endReason" in run && run.endReason)
+            return over(run.endReason);
+        if (!attempt.halted.endReason && !("code" in run))
+            await keep();
+        return attempt.halted;
     }
     const long = failure !== null && failure.retryAfterMs > MAX_WAIT_MS;
     const gaveUp = !failure || failure.kind === "permanent" || attempt.failures >= MAX_FAILURES || (long && attempt.claim.attempt >= limits.maxAttempts);
@@ -482,10 +513,17 @@ async function unanswered(attempt, stepIndex, call) {
     // Without a step left there is nothing to wait for: the next reservation ends the run.
     if (stepIndex + 1 >= limits.maxSteps)
         return null;
-    if (long)
+    if (long) {
+        await keep();
         return attempt.holdUntil(new Date(failedAt.getTime() + failure.retryAfterMs));
+    }
     await attempt.pause(attempt.waitMs(failure)).catch(() => { });
-    return attempt.halted ? attempt.stopped() : null;
+    if (!attempt.signal.aborted)
+        return null;
+    const ending = await attempt.stopped();
+    if (!ending.endReason)
+        await keep();
+    return ending;
 }
 async function execute(attempt) {
     const { options } = attempt;

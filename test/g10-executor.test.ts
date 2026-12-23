@@ -6,7 +6,7 @@ import {
   budget, createAgentsWorld, delegator, events, expectEnded, fixture, inStore, refusal, revokeExecution, runRow, terminalEvents, unitModel,
   type AgentsWorld, type Fixture, type Service,
 } from "./support/agents.ts"
-import { answer, ask, cancellations, execute, externalTool, hanging, ok, received, say, scripted } from "./support/executor.ts"
+import { answer, ask, cancellations, controlledTimers, execute, externalTool, hanging, ok, received, say, scripted } from "./support/executor.ts"
 import { content, unwrap } from "./support/world.ts"
 
 let w: AgentsWorld
@@ -177,11 +177,17 @@ const providerError = (statusCode: number | undefined, headers: Record<string, s
   ...(statusCode === undefined ? {} : { statusCode }),
 })
 
+/** Outages take no real time here: the waits themselves are tested in `g10-executor-states`. */
+async function inOutage<T>(work: (waits: number[]) => Promise<T>): Promise<T> {
+  const time = controlledTimers()
+  try { return await work(time.waits) } finally { expect(await time.restore()).toEqual([]) }
+}
+
 it.each([[429], [503], [529]])("G10: a %s error before an answer is repeated inside the same step", async status => {
   const f = await fixture(w)
   const runId = await f.start()
   const model = scripted(failing(providerError(status)), failing(providerError(status)), say())
-  expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "succeeded", steps: 1, usage: { inputTokens: 100, outputTokens: 50, costMicros: 200 } })
+  expect(await inOutage(() => execute(w, f, runId, { model }))).toMatchObject({ outcome: "succeeded", steps: 1, usage: { inputTokens: 100, outputTokens: 50, costMicros: 200 } })
   expect(model.doGenerateCalls).toHaveLength(3)
   expect(await steps(f, runId)).toMatchObject([{ inputTokens: 100, finishReason: "stop" }])
 })
@@ -192,7 +198,7 @@ it.each([[408, "request timeout"], [409, "conflict"], [500, "server error"], [50
     const f = await fixture(w)
     const runId = await f.start()
     const model = scripted(failing(providerError(status)), say())
-    expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "succeeded", endReason: "completed", steps: 2, usage: { inputTokens: 100, outputTokens: 50 } })
+    expect(await inOutage(() => execute(w, f, runId, { model }))).toMatchObject({ outcome: "succeeded", endReason: "completed", steps: 2, usage: { inputTokens: 100, outputTokens: 50 } })
     expect(model.doGenerateCalls).toHaveLength(2)
     const [failedStep, answered] = await steps(f, runId)
     expect(failedStep).toMatchObject({ stepIndex: 0, inputTokens: null, outputTokens: null, finishReason: "other", costMicros: failedStep!.reservedMicros })
@@ -217,16 +223,15 @@ it.each([[{ "retry-after-ms": "1250" }, 1_250], [{ "retry-after": "2" }, 2_000],
     const runId = await f.start()
     const headers = header === "http-date" ? { "retry-after": new Date(w.clock.current + expectedDelay).toUTCString() } : header
     const model = scripted(failing(providerError(429, headers)), say())
-    const timers = vi.spyOn(globalThis, "setTimeout")
-    try {
+    await inOutage(async waits => {
       expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "succeeded", steps: 1 })
-      expect(model.doGenerateCalls).toHaveLength(2)
-      expect(timers.mock.calls.some(([, ms]) => ms === expectedDelay)).toBe(true)
-    } finally { timers.mockRestore() }
+      expect(waits).toEqual([expectedDelay])
+    })
+    expect(model.doGenerateCalls).toHaveLength(2)
   },
 )
 
-it.each([["seconds", { "retry-after": "120" }], ["date", { "retry-after": "Sun, 10 May 2099 14:00:00 GMT" }], ["milliseconds", { "retry-after-ms": "120000" }]])(
+it.each([["seconds", { "retry-after": "120" }], ["date", { "retry-after": "Mon, 11 May 2026 12:00:00 GMT" }], ["milliseconds", { "retry-after-ms": "120000" }]])(
   "G10: retry-after above 60 s as %s stops the attempt instead of being ignored",
   async (_, headers) => {
     const f = await fixture(w)
@@ -241,7 +246,7 @@ it.each([["a refusal that never goes away", true, 3], ["a permanent error", fals
   const runId = await f.start()
   w.world.telemetry.length = 0
   const model = scripted(...Array(3).fill(failing(overloaded(retryable))))
-  const result = await execute(w, f, runId, { model })
+  const result = await inOutage(() => execute(w, f, runId, { model }))
   expect(result).toMatchObject({ outcome: "failed", code: "model_error", endReason: "worker_failed", steps: 1 })
   expect(model.doGenerateCalls).toHaveLength(expected)
   const [step] = await steps(f, runId)
@@ -531,8 +536,9 @@ it("round 1 item 6: a timeout above 2_147_483_647 ms does not fire a false deadl
 it("G10: running out of active time aborts the model and ends the run by deadline", async () => {
   const f = await fixture(w, { limits: { timeoutMs: 1_000 } })
   const runId = await f.start()
-  const model = scripted(hanging(() => w.clock.advance(1_000)))
-  expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "failed", endReason: "deadline", steps: 1 })
+  const time = controlledTimers()
+  const model = scripted(hanging(() => { w.clock.advance(1_000); time.advance(1_000) }))
+  try { expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "failed", endReason: "deadline", steps: 1 }) } finally { expect(await time.restore()).toEqual([]) }
   await expectEnded(w, f.org.id, runId, "failed", "deadline")
 })
 
@@ -541,6 +547,7 @@ it.each(["revocation", "lost lease", "cancellation without a notice"] as const)(
   const runId = await f.start()
   const arrived = Promise.withResolvers<void>()
   const model = scripted(hanging(arrived.resolve))
+  const time = controlledTimers()
   const running = execute(w, f, runId, { model })
   await arrived.promise
   if (cause === "revocation") await revokeExecution(w, f.org, delegator(f.org))
@@ -549,7 +556,9 @@ it.each(["revocation", "lost lease", "cancellation without a notice"] as const)(
     w.clock.advance(61_000)
     await f.claim(runId, { instance: 1 })
   }
+  time.advance(2_000)
   const result = await running
+  expect(await time.restore()).toEqual([])
   expect(model.doGenerateCalls).toHaveLength(1)
   if (cause === "revocation") {
     expect(result).toEqual({ outcome: "failed", endReason: "revoked", steps: 0 })
@@ -671,13 +680,15 @@ it("round 1 item 5: a pending tools.describe is aborted by the deadline without 
     const host = cancellations()
     const model = scripted(say())
     const reserve = vi.spyOn(agents.services[0]!, "reserveStep")
+    const time = controlledTimers()
     const running = execute(agents, f, runId, { model, cancellation: host.port })
     await entered
     expect(host.watching.size).toBe(1)
     let early: unknown
     try {
-      early = await Promise.race([running, new Promise(resolve => setTimeout(resolve, 1_500, "still-waiting"))])
-    } finally { pending.resolve() }
+      time.advance(1_000)
+      early = await Promise.race([running, new Promise(resolve => setTimeout(resolve, 500, "still-waiting"))])
+    } finally { pending.resolve(); await time.restore() }
     const result = early === "still-waiting" ? await running : early
     expect(early).toMatchObject({ outcome: "failed", steps: 0 })
     expect(result).toEqual(early)
@@ -719,6 +730,39 @@ it("G10: prompts, answers and warnings never reach the global integrations or th
   globalThis.AI_SDK_TELEMETRY_INTEGRATIONS = []
   expect(seen).toEqual([])
   for (const spy of logged) { expect(spy).not.toHaveBeenCalled(); spy.mockRestore() }
+})
+
+it("item 6: a call with broken arguments is registered under the stop signal of the worker", async () => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const shutdown = new AbortController()
+  const spy = vi.spyOn(one, "callRunTool").mockImplementation(async () => { shutdown.abort(); return { ok: false as const, error: { code: "unavailable" as const, message: "down", retryable: true } } })
+  try {
+    expect(await execute(w, f, runId, { model: scripted(ask(["broken", "read_task_variant", "{"])), signal: shutdown.signal })).toMatchObject({ outcome: "cancelled", steps: 1, usage: { costMicros: 200 } })
+    await new Promise(done => setTimeout(done, 700))
+    expect(spy.mock.calls).toMatchObject([[f.worker, { toolCallId: "broken", inputError: true }]])
+  } finally { spy.mockRestore() }
+})
+
+it("item 6: a model of the v2 specification makes the SDK warn once per attempt, with the provider and the model only", async () => {
+  const f = await fixture(w, { instructions: "PRIVATE-INSTRUCTIONS" })
+  const runId = await f.start()
+  const warned: unknown[] = []
+  const turns = [
+    { content: [{ type: "tool-call" as const, toolCallId: "r", toolName: "read_task_variant", input: '{"language":"pt-BR"}' }], finishReason: "tool-calls" as const },
+    { content: [{ type: "text" as const, text: "PRIVATE-ANSWER" }], finishReason: "stop" as const },
+  ]
+  const model: Exclude<ReturnType<LanguageModelResolver["languageModel"]>, string> = {
+    specificationVersion: "v2", provider: unitModel.provider, modelId: unitModel.modelId, supportedUrls: {},
+    doGenerate: async () => ({ ...turns.shift()!, usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 }, warnings: [] }),
+    doStream: async () => { throw new Error("Not used") },
+  }
+  globalThis.AI_SDK_LOG_WARNINGS = warning => { warned.push(warning) }
+  try {
+    expect(await execute(w, f, runId, { resolveModel: { languageModel: () => model } })).toMatchObject({ outcome: "succeeded", steps: 2, usage: { costMicros: 400 } })
+  } finally { globalThis.AI_SDK_LOG_WARNINGS = undefined }
+  expect(warned).toEqual([{ warnings: [expect.objectContaining({ type: "compatibility" })], provider: unitModel.provider, model: unitModel.modelId }])
+  expect(JSON.stringify(warned)).not.toContain("PRIVATE")
 })
 
 it("G10: a handler that ignores the cancellation does not hold the worker, and its late answer is not recorded", async () => {
