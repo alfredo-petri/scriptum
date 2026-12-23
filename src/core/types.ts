@@ -37,6 +37,8 @@ export interface ScriptumError {
   message: string
   retryable: boolean
   issues?: Issue[]
+  /** Closed conflict/access-denied reason (spec 004); absent for legacy errors. */
+  reason?: string
 }
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: ScriptumError }
@@ -540,6 +542,7 @@ export interface AgentsStoreTransaction extends StoreTransaction {
   getAgentProposal(organizationId: string, proposalId: string, lock: boolean): Promise<AgentProposalRecord | null>
   decideAgentProposal(organizationId: string, proposalId: string, state: ProposalState, decidedBy: string | null, acceptedRevisionId: string | null): Promise<void>
   staleDependentAgentProposals(organizationId: string, postId: string, language: string): Promise<string[]>
+  listAgentProposalsByRun(organizationId: string, runId: string): Promise<AgentProposalRecord[]>
   getRunMemory(organizationId: string, runId: string, lock: boolean): Promise<RunMemoryRecord | null>
   insertRunMemory(organizationId: string, runId: string): Promise<void>
   updateRunMemoryRequired(organizationId: string, runId: string, required: boolean): Promise<void>
@@ -553,7 +556,7 @@ export interface AgentsStoreTransaction extends StoreTransaction {
   updateBudgetPeriod(organizationId: string, id: number, patch: { limitMicros?: number | null; settledMicros?: number; reservedMicros?: number }): Promise<void>
   insertBudgetLedger(organizationId: string, entry: { agentId: string | null; period: string; runId: string | null; kind: "reserve" | "settle" | "release" | "debit"; amountMicros: number }): Promise<void>
   findRunByIntent(organizationId: string, delegatorId: string, intentId: string): Promise<RunRecord | null>
-  insertRun(organizationId: string, record: RunRecord): Promise<void>
+  insertRun(organizationId: string, record: RunRecord): Promise<boolean>
   getRun(organizationId: string, runId: string, lock: "read" | "share" | "update"): Promise<RunRecord | null>
   insertRetentionDecision(organizationId: string, decision: RetentionDecisionRecord): Promise<void>
   getRetentionDecision(organizationId: string, runId: string, lock: boolean): Promise<RetentionDecisionRecord | null>
@@ -564,7 +567,7 @@ export interface AgentsStoreTransaction extends StoreTransaction {
   listRetentionCandidates(organizationId: string, options: { cutoff: Date; after: { endedAt: string; id: string } | null; limit: number }): Promise<{ rows: RetentionCandidateRecord[]; hasMore: boolean }>
   updateRun(organizationId: string, runId: string, patch: RunPatch): Promise<boolean>
   incrementRunAttempt(organizationId: string, runId: string): Promise<number>
-  listRuns(organizationId: string, options: { limit: number; after: { createdAt: string; id: string } | null; agentId?: string | null; agentVersionId?: string | null; state?: string | null }): Promise<RunCursorRecord[]>
+  listRuns(organizationId: string, options: { limit: number; after: { createdAt: string; id: string } | null; agentId?: string | null; agentVersionId?: string | null; language?: string | null; state?: string | null; endReason?: string | null }): Promise<RunCursorRecord[]>
   listRunsForReap(after: { organizationId: string; runId: string } | null, limit: number): Promise<OrganizationRunRecord[]>
   markRunPurged(organizationId: string, runId: string, purgedAt: Date): Promise<void>
   clearRunApprovalArguments(organizationId: string, runId: string): Promise<void>
@@ -575,7 +578,7 @@ export interface AgentsStoreTransaction extends StoreTransaction {
   insertRunStep(organizationId: string, runId: string, record: RunStepRecord): Promise<boolean>
   getRunStep(organizationId: string, runId: string, stepIndex: number, lock?: boolean): Promise<RunStepRecord | null>
   listRunSteps(organizationId: string, runId: string, lock?: boolean): Promise<RunStepRecord[]>
-  settleRunStep(organizationId: string, runId: string, stepIndex: number, patch: { costMicros: number; inputTokens: number | null; outputTokens: number | null; durationMs: number; finishReason: string; settledAt: Date }): Promise<boolean>
+  settleRunStep(organizationId: string, runId: string, stepIndex: number, patch: { costMicros: number; inputTokens: number | null; outputTokens: number | null; durationMs: number | null; finishReason: string | null; settledAt: Date }): Promise<boolean>
   insertRunToolCall(organizationId: string, runId: string, record: Omit<RunToolCallRecord, "runId" | "createdAt" | "updatedAt">): Promise<boolean>
   getRunToolCall(organizationId: string, runId: string, toolCallId: string, lock?: boolean): Promise<RunToolCallRecord | null>
   listRunToolCalls(organizationId: string, runId: string, lock?: boolean): Promise<RunToolCallRecord[]>

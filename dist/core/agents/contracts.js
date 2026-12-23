@@ -8,7 +8,7 @@ export const AGENTS_STORE_PRIMITIVES = [
     "getBudgetScope", "insertBudgetScope", "updateBudgetScope", "getBudgetPeriod", "insertBudgetPeriod",
     "updateBudgetPeriod", "insertBudgetLedger", "findRunByIntent", "insertRun", "getRun",
     "insertRetentionDecision", "getRetentionDecision", "getRetentionDecisionById",
-    "confirmRetentionRemoval", "completeRetentionDecision", "listRunsForRetention", "listRetentionCandidates",
+    "listAgentProposalsByRun", "confirmRetentionRemoval", "completeRetentionDecision", "listRunsForRetention", "listRetentionCandidates",
     "updateRun", "incrementRunAttempt", "listRuns", "listRunsForReap", "markRunPurged", "clearRunApprovalArguments",
     "insertRunAttempt", "getRunAttempt", "listRunAttempts", "endRunAttempt",
     "insertRunStep", "getRunStep", "listRunSteps", "settleRunStep",

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { mediaKeyPattern } from "./blocks.js";
+import { MAX_PERIOD_MICROS, MAX_TOKENS_PER_STEP } from "./agents/constants.js";
 export const defaultLimits = {
     title: 300,
     slug: 200,
@@ -131,6 +132,91 @@ export function schemas(limits, languages) {
         activateAgentVersion: z.object({ agentId: id, agentVersionId: id, expectedCurrentVersionId: id.nullable() }).strict(),
         archiveAgent: z.object({ agentId: id, expectedCurrentVersionId: id.nullable() }).strict(),
         agentRef: z.object({ agentId: id }).strict(),
+        budgetSet: z.object({
+            agentId: id.nullable().optional(),
+            limitMicros: z.number().int().min(0).max(MAX_PERIOD_MICROS).nullable(),
+            expectedLimitMicros: z.number().int().min(0).max(MAX_PERIOD_MICROS).nullable(),
+        }).strict(),
+        budgetGet: z.object({
+            agentId: id.nullable().optional(),
+            period: z.string().regex(/^[0-9]{4}-(0[1-9]|1[0-2])$/).optional(),
+        }).strict(),
+        runTaskInput: z.object({
+            kind: z.enum(["revision", "translation"]),
+            postId: id,
+            targetLanguage: language,
+            sourceLanguage: language.optional(),
+            baseRevisionId: id.nullable().optional(),
+            sourceRevisionId: id.optional(),
+            targetBaseRevisionId: id.nullable().optional(),
+            readLanguages: z.array(language).optional(),
+            input: jsonObject.optional(),
+        }).strict(),
+        runTask: z.discriminatedUnion("kind", [
+            z.object({
+                kind: z.literal("revision"),
+                postId: id,
+                targetLanguage: language,
+                baseRevisionId: id.nullable(),
+                readLanguages: z.array(language).min(1).optional(),
+                input: jsonObject.optional(),
+            }).strict(),
+            z.object({
+                kind: z.literal("translation"),
+                postId: id,
+                sourceLanguage: language,
+                sourceRevisionId: id,
+                targetLanguage: language,
+                targetBaseRevisionId: id.nullable(),
+                input: jsonObject.optional(),
+            }).strict().refine(value => value.sourceLanguage !== value.targetLanguage, {
+                message: "Target language must differ from the source",
+                path: ["targetLanguage"],
+            }),
+        ]),
+        runLimits: z.object({
+            maxSteps: z.number().int().min(1).max(100).optional(),
+            maxOutputTokens: z.number().int().min(256).max(MAX_TOKENS_PER_STEP).optional(),
+            maxCostMicros: z.number().int().min(0).max(MAX_PERIOD_MICROS).optional(),
+            maxToolCalls: z.number().int().min(1).max(1_000).optional(),
+            maxAttempts: z.number().int().min(1).max(20).optional(),
+            timeoutMs: z.number().int().min(1_000).max(Number.MAX_SAFE_INTEGER).optional(),
+            maxRunAgeMs: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
+            approvalMs: z.number().int().min(60_000).max(31_536_000_000).optional(),
+            allowedSeconds: z.number().int().min(1).max(600).optional(),
+            leaseMs: z.number().int().min(10_000).max(600_000).optional(),
+        }).strict(),
+        startRun: z.object({
+            agentId: id,
+            agentVersionId: id.optional(),
+            intentId: z.string().min(1).max(200),
+            task: z.unknown(),
+            limits: z.unknown().optional(),
+        }).strict(),
+        runList: z.object({
+            cursor: z.string().min(1).max(4_096).nullable().optional(),
+            limit: z.number().int().min(1).max(limits.pageSize).default(20),
+            agentId: id.nullable().optional(),
+            agentVersionId: id.nullable().optional(),
+            language: language.optional(),
+            state: z.enum(["queued", "running", "awaiting_approval", "succeeded", "failed", "cancelled"]).optional(),
+            endReason: z.string().min(1).max(100).optional(),
+        }).strict(),
+        runRef: z.object({ runId: id }).strict(),
+        approvalDecision: z.object({ approvalId: id, decision: z.enum(["approved", "denied"]) }).strict(),
+        retentionBatch: z.object({
+            organizationId: z.string().min(1).max(200),
+            limit: z.number().int().min(1).max(limits.pageSize).default(Math.min(50, limits.pageSize)),
+            cursor: z.string().min(1).max(4_096).nullable().optional(),
+        }).strict(),
+        recoverRetention: z.object({
+            organizationId: z.string().min(1).max(200),
+            runId: id,
+        }).strict(),
+        reapRuns: z.object({
+            limit: z.number().int().min(1).max(limits.pageSize).default(Math.min(50, limits.pageSize)),
+            cursor: z.string().min(1).max(4_096).nullable().optional(),
+        }).strict(),
         agentVersionRef: z.object({ agentVersionId: id }).strict(),
         skillVersionRef: z.object({ skillVersionId: id }).strict(),
         agentList: z.object({ cursor: z.string().min(1).max(512).nullable().optional(), limit: z.number().int().min(1).max(limits.pageSize).default(limits.pageSize) }).strict(),
@@ -165,7 +251,7 @@ export function schemas(limits, languages) {
             usage: z.object({
                 inputTokens: z.number().int().nonnegative(),
                 outputTokens: z.number().int().nonnegative(),
-                costMicros: z.number().int().nonnegative(),
+                costMicros: z.number().int().nonnegative().max(MAX_PERIOD_MICROS),
                 durationMs: z.number().int().nonnegative(),
             }).strict(),
         }).strict(),

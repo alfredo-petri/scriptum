@@ -375,6 +375,12 @@ function agentsPrimitives(tx: Transaction): AgentsStoreTransaction {
       )).returning({ id: proposals.id })
       return rows.map(row => row.id)
     },
+    async listAgentProposalsByRun(organizationId, runId) {
+      const rows = await tx.select().from(proposals).where(and(
+        eq(proposals.organizationId, organizationId), eq(proposals.runId, runId),
+      )).orderBy(asc(proposals.id))
+      return rows.map(toAgentProposal)
+    },
     async getRunMemory(organizationId, runId, lock) {
       const query = tx.select().from(runMemory).where(and(eq(runMemory.organizationId, organizationId), eq(runMemory.runId, runId)))
       const [row] = await (lock ? query.for("update") : query)
@@ -442,7 +448,8 @@ function agentsPrimitives(tx: Transaction): AgentsStoreTransaction {
       return row ? toRun(row) : null
     },
     async insertRun(organizationId, record) {
-      await tx.insert(runs).values({ organizationId, ...record })
+      const rows = await tx.insert(runs).values({ organizationId, ...record }).onConflictDoNothing().returning({ id: runs.id })
+      return rows.length === 1
     },
     async getRun(organizationId, runId, lock) {
       const query = tx.select().from(runs).where(and(eq(runs.organizationId, organizationId), eq(runs.id, runId)))
@@ -530,6 +537,8 @@ function agentsPrimitives(tx: Transaction): AgentsStoreTransaction {
         eq(runs.organizationId, organizationId),
         options.agentId !== undefined && options.agentId !== null ? eq(runs.agentId, options.agentId) : undefined,
         options.agentVersionId !== undefined && options.agentVersionId !== null ? eq(runs.agentVersionId, options.agentVersionId) : undefined,
+        options.language !== undefined && options.language !== null ? eq(runs.targetLanguage, options.language) : undefined,
+        options.endReason !== undefined && options.endReason !== null ? eq(runs.endReason, options.endReason) : undefined,
         options.state !== undefined && options.state !== null ? eq(runs.state, options.state as RunRecord["state"]) : undefined,
         options.after ? sql`(${runs.createdAt}, ${runs.id}) > (${options.after.createdAt}::timestamptz, ${options.after.id}::uuid)` : undefined,
       )).orderBy(asc(runs.createdAt), asc(runs.id)).limit(options.limit)

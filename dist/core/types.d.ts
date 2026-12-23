@@ -28,6 +28,8 @@ export interface ScriptumError {
     message: string;
     retryable: boolean;
     issues?: Issue[];
+    /** Closed conflict/access-denied reason (spec 004); absent for legacy errors. */
+    reason?: string;
 }
 export type Result<T> = {
     ok: true;
@@ -539,6 +541,7 @@ export interface AgentsStoreTransaction extends StoreTransaction {
     getAgentProposal(organizationId: string, proposalId: string, lock: boolean): Promise<AgentProposalRecord | null>;
     decideAgentProposal(organizationId: string, proposalId: string, state: ProposalState, decidedBy: string | null, acceptedRevisionId: string | null): Promise<void>;
     staleDependentAgentProposals(organizationId: string, postId: string, language: string): Promise<string[]>;
+    listAgentProposalsByRun(organizationId: string, runId: string): Promise<AgentProposalRecord[]>;
     getRunMemory(organizationId: string, runId: string, lock: boolean): Promise<RunMemoryRecord | null>;
     insertRunMemory(organizationId: string, runId: string): Promise<void>;
     updateRunMemoryRequired(organizationId: string, runId: string, required: boolean): Promise<void>;
@@ -562,7 +565,7 @@ export interface AgentsStoreTransaction extends StoreTransaction {
         amountMicros: number;
     }): Promise<void>;
     findRunByIntent(organizationId: string, delegatorId: string, intentId: string): Promise<RunRecord | null>;
-    insertRun(organizationId: string, record: RunRecord): Promise<void>;
+    insertRun(organizationId: string, record: RunRecord): Promise<boolean>;
     getRun(organizationId: string, runId: string, lock: "read" | "share" | "update"): Promise<RunRecord | null>;
     insertRetentionDecision(organizationId: string, decision: RetentionDecisionRecord): Promise<void>;
     getRetentionDecision(organizationId: string, runId: string, lock: boolean): Promise<RetentionDecisionRecord | null>;
@@ -591,7 +594,9 @@ export interface AgentsStoreTransaction extends StoreTransaction {
         } | null;
         agentId?: string | null;
         agentVersionId?: string | null;
+        language?: string | null;
         state?: string | null;
+        endReason?: string | null;
     }): Promise<RunCursorRecord[]>;
     listRunsForReap(after: {
         organizationId: string;
@@ -610,8 +615,8 @@ export interface AgentsStoreTransaction extends StoreTransaction {
         costMicros: number;
         inputTokens: number | null;
         outputTokens: number | null;
-        durationMs: number;
-        finishReason: string;
+        durationMs: number | null;
+        finishReason: string | null;
         settledAt: Date;
     }): Promise<boolean>;
     insertRunToolCall(organizationId: string, runId: string, record: Omit<RunToolCallRecord, "runId" | "createdAt" | "updatedAt">): Promise<boolean>;

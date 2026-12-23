@@ -4,9 +4,29 @@ import { checkDefinition, checkDocument, DOCUMENT_FORMAT } from "./blocks.js";
 import { AGENTS_STORE, ANY_LANGUAGE } from "./types.js";
 import { AGENTS_STORE_PRIMITIVES } from "./agents/contracts.js";
 import { AgentsRetentionRequiredError, AgentsStoreRequiredError } from "./agents/errors.js";
-import { defaultLimits, digest, id, schemas, validateDocument, zodIssues } from "./validation.js";
+import { AGENT_DEFAULTS, INHERIT_LIMIT_KEYS, INSTANCE_ONLY_LIMIT_KEYS, MAX_PERIOD_MICROS, MAX_SAFE_BIGINT, safeNumberOrNull, toBigInt } from "./agents/constants.js";
+import { bytes as jsonBytes, defaultLimits, digest, id, schemas, validateDocument, zodIssues } from "./validation.js";
 import { packageVersion } from "./version.js";
 const AGENTS_KEYS = new Set(["enabled", "retention", "allowedAutonomy", "requireApproval", "memory", "models", "tools"]);
+const AUTHORING_TOOL_NAMES = new Set([
+    "create_post", "save_draft", "submit_for_review", "approve_revision", "publish_revision",
+    "schedule_publication", "cancel_schedule", "acknowledge_source", "unpublish", "restore_revision",
+    "request_translation", "regenerate_translation", "get_translation_job", "complete_translation",
+    "accept_proposal", "reject_proposal", "get_proposal", "get_variant", "list_variants",
+    "compare_revisions", "get_published", "list_published", "create_term", "localize_term",
+    "move_term", "archive_term", "list_terms", "register_media", "get_media_usage",
+    "create_skill", "create_skill_version", "create_agent", "create_agent_version", "activate_agent_version",
+    "archive_agent", "get_agent", "list_agents", "get_agent_version", "list_skills", "get_skill_version",
+    "set_budget", "get_budget", "start_run", "get_run", "list_runs", "cancel_run", "decide_approval",
+    "purge_run", "claim_run", "renew_lease", "reserve_step", "settle_step", "call_run_tool",
+    "record_tool_result", "finish_run", "register_memory_write",
+]);
+const isAuthoringToolName = (toolId) => {
+    if (AUTHORING_TOOL_NAMES.has(toolId))
+        return true;
+    const last = toolId.split(/[:/]/).pop();
+    return last !== undefined && AUTHORING_TOOL_NAMES.has(last);
+};
 const isFunction = (value) => typeof value === "function";
 const isRecord = (value) => typeof value === "object" && value !== null;
 function validAgentsStore(store) {
@@ -19,12 +39,6 @@ function validAgentsStore(store) {
         return null;
     return typeof store.transaction === "function" ? store : null;
 }
-const AGENT_DEFAULTS = {
-    maxSteps: 20, maxOutputTokens: 8_000, maxCostMicros: 1_000_000, maxToolCalls: 50, maxAttempts: 5,
-    timeoutMs: 600_000, maxRunAgeMs: 1_209_600_000, approvalMs: 604_800_000, allowedSeconds: 60, leaseMs: 60_000,
-    retentionDays: 30, maxTokensPerStep: 1_000_000, maxPriceMicrosPerMillion: 1_000_000_000,
-};
-const MAX_PERIOD_MICROS = 1_000_000_000_000_000;
 function validateOption(condition, message) {
     if (!condition)
         throw new Error(message);
@@ -99,12 +113,14 @@ const POLICY_ATTEMPTS = 3;
 /** Internal error type shared by service classification; not re-exported from the package entry. */
 export class Failure extends Error {
     error;
-    constructor(code, message, issues) {
+    constructor(code, message, issues, reason) {
         super(message);
-        this.error = { code, message, retryable: code === "unavailable", ...(issues ? { issues } : {}) };
+        this.error = { code, message, retryable: code === "unavailable", ...(issues ? { issues } : {}), ...(reason ? { reason } : {}) };
     }
 }
-const fail = (code, message, issues) => { throw new Failure(code, message, issues); };
+const fail = (code, message, issues, reason) => { throw new Failure(code, message, issues, reason); };
+const conflict = (reason, message = reason) => fail("conflict", message, undefined, reason);
+const accessDenied = (reason, message = reason) => fail("access_denied", message, undefined, reason);
 function isTransient(error) {
     for (let current = error; current; current = current.cause) {
         const code = current.code;
@@ -201,6 +217,53 @@ function decodeDueCursor(cursor) {
         return invalid();
     return { cutoff, after: { publishAt, id: rowId, organizationId } };
 }
+function encodeRunsCursor(organizationId, t, idValue) {
+    return encodeCursor({ v: 1, k: "runs", o: tenant(organizationId), t, id: idValue });
+}
+function decodeRunsCursor(organizationId, cursor) {
+    const body = decodeCursor(cursor);
+    if (body.v !== 1 || body.k !== "runs" || body.o !== tenant(organizationId) || typeof body.t !== "string" || !isRealUtcInstant(body.t)
+        || typeof body.id !== "string" || !id.safeParse(body.id).success) {
+        return fail("invalid_input", "The cursor does not belong to this listing", [{ path: "cursor", message: "Invalid cursor" }]);
+    }
+    return { createdAt: body.t, id: body.id };
+}
+function encodeRetentionCursor(organizationId, t, idValue) {
+    return encodeCursor({ v: 1, k: "retention", o: tenant(organizationId), t, id: idValue });
+}
+function decodeRetentionCursor(organizationId, cursor) {
+    const body = decodeCursor(cursor);
+    if (body.v !== 1 || body.k !== "retention" || body.o !== tenant(organizationId) || typeof body.t !== "string" || !isRealUtcInstant(body.t)
+        || typeof body.id !== "string" || !id.safeParse(body.id).success) {
+        return fail("invalid_input", "The cursor does not belong to this retention rotation", [{ path: "cursor", message: "Invalid cursor" }]);
+    }
+    return { endedAt: body.t, id: body.id };
+}
+function encodeReapCursor(organizationId, runId) {
+    return encodeCursor({ v: 1, k: "reapRuns", organizationId, runId });
+}
+function decodeReapCursor(cursor) {
+    const invalid = () => fail("invalid_input", "Unknown or malformed reapRuns cursor", [{ path: "cursor", message: "Pass back a cursor returned by Scriptum" }]);
+    if (!cursor.startsWith("c1."))
+        return invalid();
+    let body;
+    try {
+        const parsed = JSON.parse(Buffer.from(cursor.slice(3), "base64url").toString("utf8"));
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+            return invalid();
+        body = parsed;
+    }
+    catch {
+        return invalid();
+    }
+    if (Object.keys(body).sort().join(",") !== "k,organizationId,runId,v")
+        return invalid();
+    if (body.v !== 1 || body.k !== "reapRuns" || typeof body.organizationId !== "string"
+        || body.organizationId.length < 1 || body.organizationId.length > 200
+        || typeof body.runId !== "string" || !id.safeParse(body.runId).success)
+        return invalid();
+    return { organizationId: body.organizationId, runId: body.runId };
+}
 export function createScriptum(options) {
     const { store, policy, blocks, telemetry } = options;
     const agentsStore = validAgentsStore(store);
@@ -214,6 +277,7 @@ export function createScriptum(options) {
     const limits = { ...defaultLimits, ...options.limits };
     limits.termDepth = Number.isFinite(limits.termDepth) ? Math.min(3, limits.termDepth) : 3;
     const input = schemas(limits, options.languages);
+    const agentLimits = { ...AGENT_DEFAULTS, ...(options.limits ?? {}) };
     const checkpoint = async (name) => { await options.checkpoint?.(name); };
     /** Telemetry is best effort per event: a thrown error or rejected promise never changes a result. */
     const emitTelemetry = (event) => {
@@ -371,7 +435,13 @@ export function createScriptum(options) {
             meter.policyAttempts = attempt;
             const version = await store.transaction(tx => tx.readPolicyVersion(organizationId));
             for (const check of checks) {
-                const request = { organizationId, policyVersion: version, ...check };
+                const request = {
+                    organizationId, policyVersion: version, principal: check.principal, action: check.action, language: check.language,
+                    ...(check.postId !== undefined ? { postId: check.postId } : {}),
+                    ...(check.agentId !== undefined ? { agentId: check.agentId } : {}),
+                    ...(check.agentVersionId !== undefined ? { agentVersionId: check.agentVersionId } : {}),
+                    ...(check.runId !== undefined ? { runId: check.runId } : {}),
+                };
                 let allowed;
                 try {
                     allowed = await policy.authorize(request);
@@ -428,10 +498,21 @@ export function createScriptum(options) {
             fail("not_found", "Post not found");
     }
     /** Locks and updates rows, so it runs before the first event of the transaction (lock rule). */
-    const staleDependents = (tx, organizationId, postId, language) => tx.staleDependentProposals(organizationId, postId, language);
+    const staleDependents = (tx, organizationId, postId, language) => agentsStore
+        ? tx.staleDependentAgentProposals(organizationId, postId, language)
+        : tx.staleDependentProposals(organizationId, postId, language);
     async function staledEvents(tx, organizationId, postId, language, proposalIds) {
         for (const proposalId of proposalIds) {
-            await tx.insertEvent(organizationId, { type: "proposal.staled", postId, data: { proposalId, language } });
+            if (agentsStore) {
+                const record = await tx.getAgentProposal(organizationId, proposalId, false);
+                await tx.insertEvent(organizationId, {
+                    type: "proposal.staled", postId,
+                    data: { proposalId, language, kind: record?.kind ?? "translation", runId: record?.runId ?? null },
+                });
+            }
+            else {
+                await tx.insertEvent(organizationId, { type: "proposal.staled", postId, data: { proposalId, language } });
+            }
         }
     }
     async function transition(tx, ctx, ref, from, to) {
@@ -524,28 +605,51 @@ export function createScriptum(options) {
     async function findOperation(ctx, operationId) {
         return (await read(tx => tx.getOperation(ctx.organizationId, operationId, false))) ?? fail("not_found", "Operation not found");
     }
-    async function findProposal(ctx, proposalId) {
-        return (await read(tx => tx.getProposal(ctx.organizationId, proposalId, false))) ?? fail("not_found", "Proposal not found");
-    }
-    const proposalView = (proposal) => ({
-        proposalId: proposal.id,
-        kind: "translation",
-        operationId: proposal.operationId,
-        postId: proposal.postId,
-        sourceLanguage: proposal.sourceLanguage,
-        sourceRevisionId: proposal.sourceRevisionId,
-        targetLanguage: proposal.targetLanguage,
-        targetBaseRevisionId: proposal.targetBaseRevisionId,
-        agentVersion: proposal.agentVersion,
-        agentId: null,
-        agentVersionId: null,
-        runId: null,
-        state: proposal.state,
-        result: contentOf(proposal.result),
-        usage: proposal.usage,
-        decidedBy: proposal.decidedBy,
+    const legacyProposalToAgent = (proposal) => ({
+        id: proposal.id, kind: "translation", operationId: proposal.operationId, postId: proposal.postId,
+        sourceLanguage: proposal.sourceLanguage, sourceRevisionId: proposal.sourceRevisionId,
+        targetLanguage: proposal.targetLanguage, targetBaseRevisionId: proposal.targetBaseRevisionId,
+        agentVersion: proposal.agentVersion, agentId: null, agentVersionId: null, runId: null, toolCallId: null,
+        executorId: proposal.executorId, state: proposal.state, mediaKeys: proposal.mediaKeys,
+        result: proposal.result, usage: proposal.usage, decidedBy: proposal.decidedBy,
         acceptedRevisionId: proposal.acceptedRevisionId,
     });
+    async function getProposalRecord(tx, organizationId, proposalId, lock) {
+        if (agentsStore)
+            return tx.getAgentProposal(organizationId, proposalId, lock);
+        const legacy = await tx.getProposal(organizationId, proposalId, lock);
+        return legacy ? legacyProposalToAgent(legacy) : null;
+    }
+    async function findProposal(ctx, proposalId) {
+        const record = await read(async (tx) => {
+            if (agentsStore)
+                return tx.getAgentProposal(ctx.organizationId, proposalId, false);
+            const legacy = await tx.getProposal(ctx.organizationId, proposalId, false);
+            return legacy ? legacyProposalToAgent(legacy) : null;
+        });
+        return record ?? fail("not_found", "Proposal not found");
+    }
+    const proposalView = (proposal) => {
+        const result = contentOf(proposal.result);
+        if (proposal.kind === "translation") {
+            return {
+                proposalId: proposal.id, kind: "translation", operationId: proposal.operationId,
+                postId: proposal.postId, sourceLanguage: proposal.sourceLanguage,
+                sourceRevisionId: proposal.sourceRevisionId, targetLanguage: proposal.targetLanguage,
+                targetBaseRevisionId: proposal.targetBaseRevisionId, agentVersion: proposal.agentVersion,
+                agentId: proposal.agentId, agentVersionId: proposal.agentVersionId, runId: proposal.runId,
+                state: proposal.state, result, usage: proposal.usage, decidedBy: proposal.decidedBy,
+                acceptedRevisionId: proposal.acceptedRevisionId,
+            };
+        }
+        return {
+            proposalId: proposal.id, kind: "revision", postId: proposal.postId,
+            targetLanguage: proposal.targetLanguage, targetBaseRevisionId: proposal.targetBaseRevisionId,
+            agentVersion: proposal.agentVersion, agentId: proposal.agentId, agentVersionId: proposal.agentVersionId,
+            runId: proposal.runId, state: proposal.state, result, usage: proposal.usage,
+            decidedBy: proposal.decidedBy, acceptedRevisionId: proposal.acceptedRevisionId,
+        };
+    };
     const seoOf = (seo) => ({ ...seo, noindex: seo?.noindex ?? false });
     const now = () => options.clock?.now() ?? new Date();
     async function publishable(tx, org, data) {
@@ -722,6 +826,519 @@ export function createScriptum(options) {
             });
             await staledEvents(tx, org, data.postId, data.language, staled);
             return { revisionId, mediaKeys };
+        });
+    }
+    const periodOf = (date) => date.toISOString().slice(0, 7);
+    const validPeriod = (period) => {
+        if (!/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(period))
+            return false;
+        const year = Number(period.slice(0, 4));
+        return year >= 1 && year <= 9999;
+    };
+    const budgetInt = (value, path, allowNull) => {
+        if (value === null || value === undefined) {
+            if (allowNull)
+                return null;
+            return fail("invalid_input", "Budget total is missing", [{ path, message: "Expected a safe integer" }]);
+        }
+        const converted = safeNumberOrNull(value);
+        if (converted === null)
+            return fail("invalid_input", "Budget value is outside the safe integer range", [{ path, message: "Out of safe range" }]);
+        return converted;
+    };
+    const budgetView = (agentId, period, limitMicros, settledMicros, reservedMicros) => ({
+        agentId,
+        period,
+        limitMicros: budgetInt(limitMicros, "limitMicros", true),
+        settledMicros: budgetInt(settledMicros, "settledMicros", false),
+        reservedMicros: budgetInt(reservedMicros, "reservedMicros", false),
+    });
+    function parsePrefixed(schema, value, prefix) {
+        const parsed = schema.safeParse(value);
+        if (!parsed.success) {
+            fail("invalid_input", "Invalid input", zodIssues(parsed.error).map(issue => ({
+                path: prefix ? (issue.path ? `${prefix}.${issue.path}` : prefix) : issue.path,
+                message: issue.message,
+            })));
+        }
+        return parsed.data;
+    }
+    function runIdFields(run) {
+        return { agentId: run.agentId, agentVersionId: run.agentVersionId, runId: run.id };
+    }
+    function runScope(run) {
+        return {
+            taskKind: run.taskKind, postId: run.postId, sourceLanguage: run.sourceLanguage,
+            targetLanguage: run.targetLanguage, readLanguages: run.readLanguages,
+        };
+    }
+    function taskReadChecks(principal, scope, ids = {}) {
+        if (scope.taskKind === "revision") {
+            return scope.readLanguages.map(language => ({
+                principal, action: "revision.read", language, postId: scope.postId, ...ids,
+            }));
+        }
+        return [
+            { principal, action: "source.read", language: scope.sourceLanguage, postId: scope.postId, ...ids },
+            { principal, action: "revision.read", language: scope.targetLanguage, postId: scope.postId, ...ids },
+        ];
+    }
+    function startRunChecks(principal, scope, ids) {
+        if (scope.taskKind === "revision") {
+            return [
+                { principal, action: "agent.run", language: scope.targetLanguage, postId: scope.postId, ...ids },
+                { principal, action: "revision.edit", language: scope.targetLanguage, postId: scope.postId, ...ids },
+                ...taskReadChecks(principal, scope, ids),
+            ];
+        }
+        return [
+            { principal, action: "agent.run", language: scope.targetLanguage, postId: scope.postId, ...ids },
+            { principal, action: "translation.request", language: scope.targetLanguage, postId: scope.postId, ...ids },
+            { principal, action: "source.read", language: scope.sourceLanguage, postId: scope.postId, ...ids },
+        ];
+    }
+    function normalizeTaskInfo(rawTask) {
+        const parsed = parsePrefixed(input.runTask, rawTask, "task");
+        if (jsonBytes(parsed) > 16_384)
+            fail("invalid_input", "Task input is too large", [{ path: "task", message: "Task input is limited to 16 KiB" }]);
+        if (parsed.kind === "revision") {
+            const readLanguages = [...(parsed.readLanguages ?? [parsed.targetLanguage])];
+            if (new Set(readLanguages).size !== readLanguages.length || !readLanguages.includes(parsed.targetLanguage)) {
+                fail("invalid_input", "Invalid task read languages", [{ path: "task.readLanguages", message: "Use unique enabled languages including the target" }]);
+            }
+            return {
+                taskInput: parsed,
+                scope: { taskKind: "revision", postId: parsed.postId, sourceLanguage: null, targetLanguage: parsed.targetLanguage, readLanguages },
+            };
+        }
+        return {
+            taskInput: parsed,
+            scope: {
+                taskKind: "translation", postId: parsed.postId, sourceLanguage: parsed.sourceLanguage,
+                targetLanguage: parsed.targetLanguage, readLanguages: [parsed.sourceLanguage, parsed.targetLanguage],
+            },
+        };
+    }
+    function resolveRunLimits(versionLimits, overrideRaw) {
+        const base = {};
+        const defaults = AGENT_DEFAULTS;
+        for (const key of INHERIT_LIMIT_KEYS) {
+            const value = versionLimits[key];
+            base[key] = typeof value === "number" && Number.isSafeInteger(value) ? value : defaults[key];
+        }
+        if (overrideRaw !== undefined) {
+            if (typeof overrideRaw !== "object" || overrideRaw === null || Array.isArray(overrideRaw)) {
+                fail("invalid_input", "Invalid limits", [{ path: "limits", message: "Expected an object" }]);
+            }
+            for (const key of Object.keys(overrideRaw)) {
+                if (!INHERIT_LIMIT_KEYS.includes(key)) {
+                    fail("invalid_input", `Limits.${key} is not accepted on a run`, [{ path: `limits.${key}`, message: "Not inheritable" }]);
+                }
+            }
+            const override = parsePrefixed(input.runLimits, overrideRaw, "limits");
+            for (const [key, value] of Object.entries(override)) {
+                if (value === undefined)
+                    continue;
+                if (value > base[key])
+                    fail("invalid_input", `Limits.${key} exceeds the version limit`, [{ path: `limits.${key}`, message: "Value exceeds the agent version limit" }]);
+                base[key] = value;
+            }
+        }
+        if (base.maxOutputTokens > agentLimits.maxTokensPerStep) {
+            fail("invalid_input", "Limits.maxOutputTokens exceeds the instance ceiling", [{ path: "limits.maxOutputTokens", message: "Exceeds maxTokensPerStep" }]);
+        }
+        if (base.maxRunAgeMs < base.timeoutMs || base.maxRunAgeMs < base.approvalMs) {
+            fail("invalid_input", "Limits.maxRunAgeMs must be at least timeoutMs and approvalMs", [{ path: "limits.maxRunAgeMs", message: "Too small" }]);
+        }
+        return base;
+    }
+    function runAggregates(steps) {
+        let inputTokens = 0;
+        let outputTokens = 0;
+        let hasUsage = false;
+        let cost = 0n;
+        let costUnsafe = false;
+        for (const step of steps) {
+            if (step.inputTokens !== null || step.outputTokens !== null) {
+                hasUsage = true;
+                inputTokens += step.inputTokens ?? 0;
+                outputTokens += step.outputTokens ?? 0;
+            }
+            if (step.costMicros !== null) {
+                const safe = safeNumberOrNull(step.costMicros);
+                if (safe === null)
+                    costUnsafe = true;
+                else
+                    cost += BigInt(safe);
+            }
+        }
+        return {
+            usage: hasUsage ? { inputTokens, outputTokens } : null,
+            costMicros: costUnsafe || cost > MAX_SAFE_BIGINT ? null : Number(cost),
+        };
+    }
+    function stepView(step) {
+        const hasTokens = step.inputTokens !== null || step.outputTokens !== null;
+        return {
+            stepIndex: step.stepIndex,
+            attempt: step.attempt,
+            reservedMicros: safeNumberOrNull(step.reservedMicros) ?? 0,
+            costMicros: step.costMicros === null ? null : safeNumberOrNull(step.costMicros),
+            usage: hasTokens ? { inputTokens: step.inputTokens ?? 0, outputTokens: step.outputTokens ?? 0 } : null,
+            durationMs: step.durationMs === null ? null : safeNumberOrNull(step.durationMs),
+            finishReason: step.finishReason,
+            settledAt: step.settledAt,
+        };
+    }
+    function attemptView(attempt) {
+        return {
+            attempt: attempt.attempt,
+            executorId: attempt.executorId,
+            claimedAt: attempt.claimedAt,
+            leaseExpiresAt: attempt.leaseExpiresAt,
+            doneAt: attempt.endedAt,
+            endReason: attempt.endReason,
+        };
+    }
+    async function validateTaskForRun(tx, org, scope, taskInput) {
+        await lockPost(tx, org, scope.postId, "share");
+        const task = taskInput;
+        const check = async (revisionId, language, path) => {
+            if (revisionId === null || revisionId === undefined)
+                return;
+            const revision = await tx.getRevision(org, String(revisionId));
+            if (!revision || revision.postId !== scope.postId || revision.language !== language) {
+                fail("invalid_input", "Invalid task revision", [{ path, message: "Revision does not belong to the post and language" }]);
+            }
+        };
+        if (scope.taskKind === "revision") {
+            await check(task.baseRevisionId, scope.targetLanguage, "task.baseRevisionId");
+        }
+        else {
+            await check(task.sourceRevisionId, scope.sourceLanguage, "task.sourceRevisionId");
+            await check(task.targetBaseRevisionId, scope.targetLanguage, "task.targetBaseRevisionId");
+        }
+    }
+    const isFinalRunState = (state) => state === "succeeded" || state === "failed" || state === "cancelled";
+    const retentionLeaseMs = () => Math.min(agentLimits.leaseMs, 60_000);
+    const newAttemptExpiry = (nowDate) => new Date(nowDate.getTime() + retentionLeaseMs());
+    async function claimRetentionAttempt(atx, org, runId, decisionId, nowDate) {
+        const current = await atx.getCurrentRetentionAttempt(org, runId, true);
+        if (current && current.attemptExpiresAt.getTime() > nowDate.getTime())
+            return { kind: "active", attempt: current };
+        if (current)
+            await atx.supersedeRetentionAttempt(org, current.attemptId, nowDate);
+        const token = randomUUID();
+        const attemptNumber = (await atx.getLatestRetentionAttemptNumber(org, runId)) + 1;
+        const attempt = {
+            attemptId: randomUUID(), runId, decisionId, attempt: attemptNumber, tokenHash: digest(token),
+            claimedAt: nowDate, attemptExpiresAt: newAttemptExpiry(nowDate), supersededAt: null, doneAt: null,
+        };
+        await atx.insertRetentionAttempt(org, attempt);
+        return { kind: "attempt", attempt, token };
+    }
+    async function prepareRetention(atx, org, run, optionsForDecision) {
+        const existing = await atx.getRetentionDecision(org, run.id, false);
+        if (existing) {
+            const decision = (await atx.getRetentionDecision(org, run.id, true));
+            if (decision.state === "completed")
+                return { kind: "completed", decision };
+            const claimed = await claimRetentionAttempt(atx, org, run.id, decision.decisionId, optionsForDecision.nowDate);
+            if (claimed.kind === "active")
+                return { kind: "active", decision, attempt: claimed.attempt };
+            return { kind: "attempt", decision, attempt: claimed.attempt, token: claimed.token };
+        }
+        const memory = await atx.getRunMemory(org, run.id, true);
+        let removeRequired = false;
+        let fenceEpoch = null;
+        if (memory?.required) {
+            removeRequired = true;
+            fenceEpoch = await atx.sealRunMemory(org, run.id);
+        }
+        const decision = {
+            decisionId: randomUUID(), runId: run.id, trigger: optionsForDecision.trigger,
+            actorId: optionsForDecision.actorId, policyVersion: optionsForDecision.policyVersion,
+            decidedAt: optionsForDecision.nowDate, removeRequired, fenceEpoch,
+            removeConfirmedAt: null, state: "authorized", completedAt: null,
+        };
+        await atx.insertRetentionDecision(org, decision);
+        const claimed = await claimRetentionAttempt(atx, org, run.id, decision.decisionId, optionsForDecision.nowDate);
+        if (claimed.kind === "active")
+            return { kind: "active", decision, attempt: claimed.attempt };
+        return { kind: "attempt", decision, attempt: claimed.attempt, token: claimed.token };
+    }
+    async function removeRetentionMemory(org, runId, decision) {
+        if (!decision.removeRequired || decision.removeConfirmedAt !== null)
+            return true;
+        if (decision.fenceEpoch === null)
+            return false;
+        const memory = options.agents?.memory;
+        if (!memory)
+            return false;
+        try {
+            await memory.remove({ organizationId: org, runId, fenceEpoch: decision.fenceEpoch });
+            return true;
+        }
+        catch {
+            return false;
+        }
+    }
+    async function confirmRetentionStep(org, runId, decisionId, token) {
+        return store.transaction(async (tx) => {
+            const atx = tx;
+            const run = await atx.getRun(org, runId, "update");
+            if (!run)
+                return "superseded";
+            const decision = await atx.getRetentionDecision(org, runId, true);
+            if (!decision || decision.decisionId !== decisionId || decision.state !== "authorized")
+                return "superseded";
+            const current = await atx.getCurrentRetentionAttempt(org, runId, true);
+            if (!current || current.tokenHash !== digest(token) || current.decisionId !== decisionId)
+                return "superseded";
+            if (!decision.removeRequired || decision.removeConfirmedAt !== null)
+                return "not-needed";
+            await atx.confirmRetentionRemoval(org, decisionId);
+            return "confirmed";
+        });
+    }
+    async function finalizeRetentionStep(org, runId, decisionId, token, nowDate) {
+        return store.transaction(async (tx) => {
+            const atx = tx;
+            const run = await atx.getRun(org, runId, "update");
+            if (!run)
+                return "superseded";
+            if (run.purgedAt !== null)
+                return "alreadyPurged";
+            const decision = await atx.getRetentionDecision(org, runId, true);
+            if (!decision || decision.decisionId !== decisionId)
+                return "superseded";
+            if (decision.state === "completed")
+                return "alreadyPurged";
+            if (decision.removeRequired && decision.removeConfirmedAt === null)
+                return "superseded";
+            if (!isFinalRunState(run.state))
+                return "superseded";
+            const current = await atx.getCurrentRetentionAttempt(org, runId, true);
+            if (!current || current.tokenHash !== digest(token) || current.decisionId !== decisionId)
+                return "superseded";
+            await atx.listRunApprovals(org, runId, true);
+            await atx.clearRunApprovalArguments(org, runId);
+            await atx.markRunPurged(org, runId, nowDate);
+            await atx.completeRetentionAttempt(org, current.attemptId, nowDate);
+            await atx.completeRetentionDecision(org, decisionId);
+            await tx.insertEvent(org, { type: "run.purged", postId: null, data: { runId } });
+            return "purged";
+        });
+    }
+    async function runRetentionAfterAttempt(org, runId, decision, token, nowDate) {
+        if (decision.removeRequired && decision.removeConfirmedAt === null) {
+            const removed = await removeRetentionMemory(org, runId, decision);
+            if (!removed)
+                return "unavailable";
+            const confirmed = await confirmRetentionStep(org, runId, decision.decisionId, token);
+            if (confirmed === "superseded")
+                return "superseded";
+        }
+        const finalized = await finalizeRetentionStep(org, runId, decision.decisionId, token, nowDate);
+        return finalized;
+    }
+    async function settleOrphanSteps(tx, org, run, steps, nowDate) {
+        if (steps.length === 0)
+            return;
+        const atx = tx;
+        const periods = [...new Set(steps.map(step => periodOf(step.createdAt)))].sort();
+        await atx.lockBudgetScope(org, run.agentId);
+        const agentPeriods = new Map();
+        for (const period of periods) {
+            const row = await atx.getBudgetPeriod(org, run.agentId, period, true);
+            if (row)
+                agentPeriods.set(period, row);
+        }
+        await atx.lockBudgetScope(org, null);
+        const orgPeriods = new Map();
+        for (const period of periods) {
+            const row = await atx.getBudgetPeriod(org, null, period, true);
+            if (row)
+                orgPeriods.set(period, row);
+        }
+        const apply = async (map, agentId, period, reserved) => {
+            const row = map.get(period);
+            if (!row)
+                return;
+            const reservedMicros = budgetInt(row.reservedMicros, "reservedMicros", false);
+            const settledMicros = budgetInt(row.settledMicros, "settledMicros", false);
+            const releaseAmount = Math.min(reservedMicros, reserved);
+            const total = BigInt(settledMicros) + BigInt(reserved);
+            if (total > BigInt(MAX_PERIOD_MICROS) || total > MAX_SAFE_BIGINT)
+                return fail("unavailable", "The budget period total overflowed");
+            await atx.updateBudgetPeriod(org, row.id, { reservedMicros: reservedMicros - releaseAmount, settledMicros: Number(total) });
+            if (releaseAmount > 0)
+                await atx.insertBudgetLedger(org, { agentId, period, runId: run.id, kind: "release", amountMicros: -releaseAmount });
+            await atx.insertBudgetLedger(org, { agentId, period, runId: run.id, kind: "settle", amountMicros: reserved });
+            map.set(period, { ...row, reservedMicros: reservedMicros - releaseAmount, settledMicros: Number(total) });
+        };
+        for (const step of steps) {
+            const reserved = budgetInt(step.reservedMicros, "reservedMicros", false);
+            const settled = await atx.settleRunStep(org, run.id, step.stepIndex, {
+                costMicros: reserved, inputTokens: null, outputTokens: null, durationMs: null, finishReason: null, settledAt: nowDate,
+            });
+            if (!settled)
+                continue;
+            const period = periodOf(step.createdAt);
+            await apply(agentPeriods, run.agentId, period, reserved);
+            await apply(orgPeriods, null, period, reserved);
+        }
+    }
+    function activeMsAt(run, at) {
+        const extra = run.state === "running" && run.activeSince !== null
+            ? Math.max(0, at.getTime() - run.activeSince.getTime())
+            : 0;
+        return run.activeMs + extra;
+    }
+    async function cancelPendingWithCalls(atx, org, runId) {
+        const pending = (await atx.listRunApprovals(org, runId, true)).filter(approval => approval.state === "pending");
+        for (const approval of pending) {
+            await atx.updateRunToolCall(org, runId, approval.toolCallId, { situation: "cancelled" });
+        }
+        return atx.cancelPendingApprovals(org, runId);
+    }
+    async function processRetentionItem(org, runId, nowDate) {
+        const prepared = await store.transaction(async (tx) => {
+            const atx = tx;
+            await atx.lockPolicyVersion(org); // shared lock only for global ordering (exception iv)
+            const policyVersion = await tx.readPolicyVersion(org);
+            const run = await atx.getRun(org, runId, "update");
+            if (!run || !isFinalRunState(run.state) || run.purgedAt !== null)
+                return { kind: "skipped" };
+            const existing = await atx.getRetentionDecision(org, runId, false);
+            if (existing) {
+                if (existing.state === "completed")
+                    return { kind: "skipped" };
+                const result = await prepareRetention(atx, org, run, { trigger: "automatic", actorId: null, policyVersion, nowDate });
+                return { kind: "prepared", result };
+            }
+            if (!run.endedAt || run.endedAt.getTime() + agentLimits.retentionDays * 86_400_000 > nowDate.getTime()) {
+                return { kind: "skipped" };
+            }
+            const result = await prepareRetention(atx, org, run, { trigger: "automatic", actorId: null, policyVersion, nowDate });
+            return { kind: "prepared", result };
+        });
+        if (prepared.kind === "skipped")
+            return "skipped";
+        if (prepared.result.kind === "completed")
+            return "skipped";
+        if (prepared.result.decision.removeRequired && prepared.result.decision.removeConfirmedAt === null && !options.agents?.memory) {
+            return "unavailable"; // never deferred by an absent host memory port
+        }
+        if (prepared.result.kind === "active")
+            return "deferred";
+        const outcome = await runRetentionAfterAttempt(org, runId, prepared.result.decision, prepared.result.token, nowDate);
+        if (outcome === "purged")
+            return "purged";
+        if (outcome === "alreadyPurged")
+            return "skipped";
+        return "unavailable";
+    }
+    async function reapRunItem(org, candidate, nowDate) {
+        return store.transaction(async (tx) => {
+            const atx = tx;
+            await atx.lockPolicyVersion(org); // shared lock only for global ordering (exception vii)
+            const agent = await atx.lockAgent(org, candidate.agentId, "share");
+            const run = await atx.getRun(org, candidate.id, "update");
+            if (!run || isFinalRunState(run.state))
+                return "skipped";
+            const approvals = await atx.listRunApprovals(org, run.id, true);
+            const steps = await atx.listRunSteps(org, run.id, true);
+            const limits = run.limits;
+            const maxAgeMs = typeof limits.maxRunAgeMs === "number" ? limits.maxRunAgeMs : agentLimits.maxRunAgeMs;
+            const timeoutMs = typeof limits.timeoutMs === "number" ? limits.timeoutMs : agentLimits.timeoutMs;
+            const maxAttempts = typeof limits.maxAttempts === "number" ? limits.maxAttempts : agentLimits.maxAttempts;
+            const activeMs = activeMsAt(run, nowDate);
+            const maxAgeExpired = nowDate.getTime() - run.createdAt.getTime() >= maxAgeMs;
+            const deadlineExpired = activeMs >= timeoutMs;
+            const terminalReason = maxAgeExpired ? "max_age" : deadlineExpired ? "deadline" : null;
+            const archived = agent?.state === "archived";
+            const leaseExpired = run.state === "running"
+                && (run.leaseExpiresAt === null || run.leaseExpiresAt.getTime() <= nowDate.getTime());
+            const openSteps = steps.filter(step => step.settledAt === null);
+            const orphanSteps = openSteps.filter(step => leaseExpired || run.state !== "running" || step.attempt !== run.currentAttempt);
+            const terminate = async (reason) => {
+                const pending = approvals.filter(approval => approval.state === "pending");
+                for (const approval of pending) {
+                    await atx.updateRunToolCall(org, run.id, approval.toolCallId, { situation: "cancelled" });
+                }
+                await atx.cancelPendingApprovals(org, run.id);
+                if (run.currentAttempt > 0)
+                    await atx.endRunAttempt(org, run.id, run.currentAttempt, nowDate, reason);
+                await settleOrphanSteps(tx, org, run, openSteps, nowDate);
+                await atx.updateRun(org, run.id, {
+                    state: "failed", endReason: reason, endedAt: nowDate, activeMs, activeSince: null,
+                    leaseHash: null, leaseExpiresAt: null,
+                });
+                await tx.insertEvent(org, { type: "run.failed", postId: null, data: { runId: run.id, endReason: reason } });
+            };
+            if (terminalReason !== null) {
+                await terminate(terminalReason);
+                return "processed";
+            }
+            if (archived && (run.state === "queued" || run.state === "awaiting_approval")) {
+                await terminate("agent_archived");
+                return "processed";
+            }
+            const events = [];
+            const pending = approvals.filter(approval => approval.state === "pending");
+            const expiring = pending.filter(approval => approval.expiresAt !== null && approval.expiresAt.getTime() <= nowDate.getTime());
+            for (const approval of expiring) {
+                await atx.decideApproval(org, approval.id, "expired", null, nowDate);
+                await atx.updateRunToolCall(org, run.id, approval.toolCallId, { situation: "expired" });
+                events.push({ type: "approval.expired", data: { approvalId: approval.id, runId: run.id } });
+            }
+            const remainingPending = pending.filter(approval => !expiring.includes(approval));
+            let changed = expiring.length > 0;
+            if (leaseExpired) {
+                if (openSteps.length > 0)
+                    await settleOrphanSteps(tx, org, run, openSteps, nowDate);
+                if (run.currentAttempt >= maxAttempts) {
+                    for (const approval of remainingPending) {
+                        await atx.updateRunToolCall(org, run.id, approval.toolCallId, { situation: "cancelled" });
+                    }
+                    await atx.cancelPendingApprovals(org, run.id);
+                    if (run.currentAttempt > 0)
+                        await atx.endRunAttempt(org, run.id, run.currentAttempt, nowDate, "attempts_exhausted");
+                    await atx.updateRun(org, run.id, {
+                        state: "failed", endReason: "attempts_exhausted", endedAt: nowDate, activeMs, activeSince: null,
+                        leaseHash: null, leaseExpiresAt: null,
+                    });
+                    events.push({ type: "run.failed", data: { runId: run.id, endReason: "attempts_exhausted" } });
+                    for (const event of events)
+                        await tx.insertEvent(org, { type: event.type, postId: null, data: event.data });
+                    return "processed";
+                }
+                if (run.currentAttempt > 0)
+                    await atx.endRunAttempt(org, run.id, run.currentAttempt, nowDate, null);
+                const target = remainingPending.length > 0 ? "awaiting_approval" : "queued";
+                await atx.updateRun(org, run.id, {
+                    state: target, endReason: null, activeMs, activeSince: null, leaseHash: null, leaseExpiresAt: null,
+                });
+                events.push(target === "awaiting_approval"
+                    ? { type: "run.awaiting_approval", data: { runId: run.id } }
+                    : { type: "run.queued", data: { runId: run.id } });
+                for (const event of events)
+                    await tx.insertEvent(org, { type: event.type, postId: null, data: event.data });
+                return "processed";
+            }
+            if (orphanSteps.length > 0) {
+                await settleOrphanSteps(tx, org, run, orphanSteps, nowDate);
+                changed = true;
+            }
+            if (run.state === "awaiting_approval" && remainingPending.length === 0) {
+                await atx.updateRun(org, run.id, { state: "queued", endReason: null, leaseHash: null, leaseExpiresAt: null });
+                events.push({ type: "run.queued", data: { runId: run.id } });
+                changed = true;
+            }
+            for (const event of events)
+                await tx.insertEvent(org, { type: event.type, postId: null, data: event.data });
+            return changed ? "processed" : "skipped";
         });
     }
     return {
@@ -1010,6 +1627,24 @@ export function createScriptum(options) {
                     fail("invalid_input", "The result exceeds the limits frozen in the request", issues);
                 const mediaKeys = await verifyMedia(tx, org, checked);
                 await lockPost(tx, org, operation.postId, "share");
+                // The organization budget is locked after the post and before taxonomy (spec 004, Q09).
+                const atx = tx;
+                const budgetScope = await atx.lockBudgetScope(org, null);
+                if (budgetScope) {
+                    const period = periodOf(now());
+                    let budgetPeriod = await atx.getBudgetPeriod(org, null, period, true);
+                    if (!budgetPeriod)
+                        budgetPeriod = await atx.insertBudgetPeriod(org, null, period, budgetScope.limitMicros);
+                    const settled = budgetInt(budgetPeriod.settledMicros, "settledMicros", false);
+                    const reserved = budgetInt(budgetPeriod.reservedMicros, "reservedMicros", false);
+                    const total = BigInt(settled) + BigInt(usage.costMicros);
+                    if (total > BigInt(MAX_PERIOD_MICROS) || total > MAX_SAFE_BIGINT) {
+                        fail("invalid_input", "The budget period total is outside the supported range", [{ path: "usage.costMicros", message: "Period total overflow" }]);
+                    }
+                    await atx.updateBudgetPeriod(org, budgetPeriod.id, { settledMicros: Number(total) });
+                    await atx.insertBudgetLedger(org, { agentId: null, period, runId: null, kind: "debit", amountMicros: usage.costMicros });
+                    void reserved;
+                }
                 await verifyTerms(tx, org, data.result.terms);
                 const current = (await currentRevisionId(tx, org, operation.postId, operation.sourceLanguage)) === operation.sourceRevisionId
                     && (await currentRevisionId(tx, org, operation.postId, operation.targetLanguage)) === operation.targetBaseRevisionId;
@@ -1055,34 +1690,45 @@ export function createScriptum(options) {
             const checks = [
                 { principal: actor(ctx), action: "proposal.decide", language: known.targetLanguage, postId: known.postId },
                 { principal: actor(ctx), action: "revision.edit", language: known.targetLanguage, postId: known.postId },
-                { principal: actor(ctx), action: "source.read", language: known.sourceLanguage, postId: known.postId },
             ];
+            if (known.kind === "translation") {
+                checks.push({ principal: actor(ctx), action: "source.read", language: known.sourceLanguage, postId: known.postId });
+            }
             const checked = await validateStored(ctx, meter, checks, known.result);
             return authorized(ctx, meter, checks, async (tx) => {
                 await lockPost(tx, org, known.postId, "update");
-                const proposal = (await tx.getProposal(org, proposalId, true));
+                const proposal = (await getProposalRecord(tx, org, proposalId, true)) ?? fail("not_found", "Proposal not found");
                 if (proposal.state === "stale")
-                    fail("stale", "The proposal is stale; request a new translation");
+                    fail("stale", "The proposal is stale");
                 if (proposal.state !== "pending")
                     fail("conflict", `The proposal was already ${proposal.state}`);
-                const basesCurrent = (await currentRevisionId(tx, org, proposal.postId, proposal.sourceLanguage)) === proposal.sourceRevisionId
-                    && (await currentRevisionId(tx, org, proposal.postId, proposal.targetLanguage)) === proposal.targetBaseRevisionId;
+                const basesCurrent = proposal.kind === "translation"
+                    ? (await currentRevisionId(tx, org, proposal.postId, proposal.sourceLanguage)) === proposal.sourceRevisionId
+                        && (await currentRevisionId(tx, org, proposal.postId, proposal.targetLanguage)) === proposal.targetBaseRevisionId
+                    : (await currentRevisionId(tx, org, proposal.postId, proposal.targetLanguage)) === proposal.targetBaseRevisionId;
                 if (!basesCurrent)
-                    fail("stale", "The proposal is stale; request a new translation");
+                    fail("stale", "The proposal is stale");
                 await verifyTerms(tx, org, proposal.result.terms);
                 const revisionId = randomUUID();
                 await tx.insertRevision(org, {
                     id: revisionId, postId: proposal.postId, language: proposal.targetLanguage, state: "draft",
                     parentRevisionId: proposal.targetBaseRevisionId, authorId: ctx.actor.id, ...contentOf(proposal.result),
-                    translatedFromLanguage: proposal.sourceLanguage, translatedFromRevisionId: proposal.sourceRevisionId,
+                    translatedFromLanguage: proposal.kind === "translation" ? proposal.sourceLanguage : null,
+                    translatedFromRevisionId: proposal.kind === "translation" ? proposal.sourceRevisionId : null,
                     proposalId: proposal.id, documentFormat: checked.format, restoredFromRevisionId: null,
                 });
                 const mediaKeys = await attachMedia(tx, org, revisionId, checked);
                 await tx.setCurrentRevision(org, proposal.postId, proposal.targetLanguage, revisionId);
                 await tx.insertTransition(org, { revisionId, from: null, to: "draft", actorId: ctx.actor.id });
-                await tx.decideProposal(org, proposalId, "accepted", ctx.actor.id, revisionId);
+                if (agentsStore)
+                    await tx.decideAgentProposal(org, proposalId, "accepted", ctx.actor.id, revisionId);
+                else
+                    await tx.decideProposal(org, proposalId, "accepted", ctx.actor.id, revisionId);
                 const staled = await staleDependents(tx, org, proposal.postId, proposal.targetLanguage);
-                await tx.insertEvent(org, { type: "proposal.accepted", postId: proposal.postId, data: { proposalId, revisionId } });
+                await tx.insertEvent(org, {
+                    type: "proposal.accepted", postId: proposal.postId,
+                    data: { proposalId, revisionId, kind: proposal.kind, runId: proposal.runId },
+                });
                 await tx.insertEvent(org, {
                     type: "revision.saved", postId: proposal.postId, data: { revisionId, language: proposal.targetLanguage },
                 });
@@ -1098,13 +1744,19 @@ export function createScriptum(options) {
             const check = { principal: actor(ctx), action: "proposal.decide", language: known.targetLanguage, postId: known.postId };
             return authorized(ctx, meter, [check], async (tx) => {
                 await lockPost(tx, org, known.postId, "update");
-                const proposal = (await tx.getProposal(org, proposalId, true));
+                const proposal = (await getProposalRecord(tx, org, proposalId, true)) ?? fail("not_found", "Proposal not found");
                 if (proposal.state === "stale")
                     fail("stale", "The proposal is already stale");
                 if (proposal.state !== "pending")
                     fail("conflict", `The proposal was already ${proposal.state}`);
-                await tx.decideProposal(org, proposalId, "rejected", ctx.actor.id, null);
-                await tx.insertEvent(org, { type: "proposal.rejected", postId: proposal.postId, data: { proposalId } });
+                if (agentsStore)
+                    await tx.decideAgentProposal(org, proposalId, "rejected", ctx.actor.id, null);
+                else
+                    await tx.decideProposal(org, proposalId, "rejected", ctx.actor.id, null);
+                await tx.insertEvent(org, {
+                    type: "proposal.rejected", postId: proposal.postId,
+                    data: { proposalId, kind: proposal.kind, runId: proposal.runId },
+                });
                 return { proposalId };
             });
         }),
@@ -1113,7 +1765,10 @@ export function createScriptum(options) {
             undelegated(ctx);
             const known = await findProposal(ctx, proposalId);
             const check = { principal: actor(ctx), action: "proposal.read", language: known.targetLanguage, postId: known.postId };
-            return authorized(ctx, meter, [check], async (tx) => proposalView((await tx.getProposal(ctx.organizationId, proposalId, false))));
+            return authorized(ctx, meter, [check], async (tx) => {
+                const record = (await getProposalRecord(tx, ctx.organizationId, proposalId, false)) ?? fail("not_found", "Proposal not found");
+                return proposalView(record);
+            });
         }),
         getVariant: (ctx, raw) => command("getVariant", ctx, async (meter) => {
             const data = parse(input.variantRef, raw);
@@ -1767,7 +2422,7 @@ export function createScriptum(options) {
                     }
                     if (!described)
                         return fail("invalid_input", "Unknown tool", [{ path: "tools", message: `Unknown ${toolId}` }]);
-                    if (described.authoring === true)
+                    if (described.authoring === true || isAuthoringToolName(toolId))
                         fail("invalid_input", "Authoring tools cannot be registered for a run");
                     if (described.source === "mcp" && described.effect === "read")
                         fail("invalid_input", "MCP tools must be external");
@@ -1807,6 +2462,8 @@ export function createScriptum(options) {
             return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.manage", language: ANY_LANGUAGE }], async (tx) => {
                 const atx = tx;
                 const agent = (await atx.lockAgent(org, data.agentId, "update")) ?? fail("not_found", "Agent not found");
+                if (agent.state === "archived")
+                    conflict("agent_archived", "Agent is archived");
                 if (agent.currentVersionId !== data.expectedCurrentVersionId)
                     fail("conflict", "The current version changed since it was read");
                 const version = (await atx.getAgentVersion(org, data.agentVersionId)) ?? fail("not_found", "Agent version not found");
@@ -1896,47 +2553,435 @@ export function createScriptum(options) {
                 return { skillVersionId: version.id, skillId: version.skillId, number: version.number, instructions: version.instructions, requiredTools: version.requiredTools, createdAt: version.createdAt };
             });
         }),
-        setBudget: (ctx, raw) => command("setBudget", ctx, async () => {
+        setBudget: (ctx, raw) => command("setBudget", ctx, async (meter) => {
             if (!agentsEnabled)
                 fail("access_denied", "Automation is disabled");
-            void raw;
-            return fail("unavailable", "Automation command is not available in this milestone");
+            const data = parse(input.budgetSet, raw);
+            human(ctx);
+            const org = ctx.organizationId;
+            const agentId = data.agentId ?? null;
+            const period = periodOf(now());
+            const check = {
+                principal: actor(ctx), action: "budget.manage", language: ANY_LANGUAGE,
+                ...(agentId !== null ? { agentId } : {}),
+            };
+            return authorized(ctx, meter, [check], async (tx) => {
+                const atx = tx;
+                if (agentId !== null) {
+                    const known = await atx.lockAgent(org, agentId, "share");
+                    if (!known)
+                        fail("not_found", "Agent not found");
+                }
+                const scope = await atx.lockBudgetScope(org, agentId);
+                const expected = scope?.limitMicros ?? null;
+                if (expected !== data.expectedLimitMicros)
+                    conflict("The budget changed since it was read", "The budget changed since it was read");
+                const limitMicros = data.limitMicros;
+                if (scope === null)
+                    await atx.insertBudgetScope(org, agentId, limitMicros);
+                else
+                    await atx.updateBudgetScope(org, agentId, limitMicros);
+                let periodRow = await atx.getBudgetPeriod(org, agentId, period, true);
+                if (periodRow === null) {
+                    periodRow = await atx.insertBudgetPeriod(org, agentId, period, limitMicros);
+                }
+                else {
+                    budgetInt(periodRow.settledMicros, "settledMicros", false);
+                    budgetInt(periodRow.reservedMicros, "reservedMicros", false);
+                    await atx.updateBudgetPeriod(org, periodRow.id, { limitMicros });
+                    periodRow = { ...periodRow, limitMicros };
+                }
+                const view = budgetView(agentId, period, limitMicros, periodRow.settledMicros, periodRow.reservedMicros);
+                await tx.insertEvent(org, { type: "budget.updated", postId: null, data: { agentId, period, limitMicros } });
+                return view;
+            });
         }),
-        getBudget: (ctx, raw) => command("getBudget", ctx, async () => {
+        getBudget: (ctx, raw) => command("getBudget", ctx, async (meter) => {
             if (!agentsEnabled)
                 fail("access_denied", "Automation is disabled");
-            void raw;
-            return fail("unavailable", "Automation command is not available in this milestone");
+            const data = parse(input.budgetGet, raw);
+            human(ctx);
+            const org = ctx.organizationId;
+            const agentId = data.agentId ?? null;
+            const period = data.period ?? periodOf(now());
+            if (!validPeriod(period))
+                fail("invalid_input", "Invalid budget period", [{ path: "period", message: "Use YYYY-MM in UTC" }]);
+            const check = {
+                principal: actor(ctx), action: "budget.read", language: ANY_LANGUAGE,
+                ...(agentId !== null ? { agentId } : {}),
+            };
+            return authorized(ctx, meter, [check], async (tx) => {
+                const atx = tx;
+                if (agentId !== null) {
+                    const known = await atx.getAgent(org, agentId);
+                    if (!known)
+                        fail("not_found", "Agent not found");
+                }
+                const scope = await atx.getBudgetScope(org, agentId, false);
+                const periodRow = await atx.getBudgetPeriod(org, agentId, period, false);
+                if (periodRow)
+                    return budgetView(agentId, period, periodRow.limitMicros, periodRow.settledMicros, periodRow.reservedMicros);
+                return budgetView(agentId, period, scope?.limitMicros ?? null, 0, 0);
+            });
         }),
-        startRun: (ctx, raw) => command("startRun", ctx, async () => {
+        startRun: (ctx, raw) => command("startRun", ctx, async (meter) => {
             if (!agentsEnabled)
                 fail("access_denied", "Automation is disabled");
-            void raw;
-            return fail("unavailable", "Automation command is not available in this milestone");
+            const data = parse(input.startRun, raw);
+            human(ctx);
+            const org = ctx.organizationId;
+            const { taskInput, scope } = normalizeTaskInfo(data.task);
+            const payloadHash = digest({
+                agentId: data.agentId,
+                ...(Object.hasOwn(data, "agentVersionId") ? { agentVersionId: data.agentVersionId } : {}),
+                task: data.task,
+                ...(Object.hasOwn(data, "limits") ? { limits: data.limits } : {}),
+            });
+            const ids = {
+                agentId: data.agentId,
+                ...(data.agentVersionId !== undefined ? { agentVersionId: data.agentVersionId } : {}),
+            };
+            const checks = startRunChecks(actor(ctx), scope, ids);
+            return authorized(ctx, meter, checks, async (tx) => {
+                const atx = tx;
+                const existing = await atx.findRunByIntent(org, ctx.actor.id, data.intentId);
+                if (existing) {
+                    if (existing.intentPayloadHash !== payloadHash)
+                        fail("key_conflict", "The same intent was used with a different payload");
+                    return { runId: existing.id, state: existing.state, agentId: existing.agentId, agentVersionId: existing.agentVersionId };
+                }
+                await validateTaskForRun(tx, org, scope, taskInput);
+                const agent = (await atx.lockAgent(org, data.agentId, "share")) ?? fail("not_found", "Agent not found");
+                if (agent.state === "archived")
+                    return conflict("agent_archived", "Agent is archived");
+                const versionId = data.agentVersionId ?? agent.currentVersionId;
+                if (!versionId)
+                    return conflict("Agent has no current version", "Agent has no current version");
+                const version = await atx.getAgentVersion(org, versionId);
+                if (!version || version.agentId !== data.agentId)
+                    return fail("not_found", "Agent version not found");
+                if (!version.outputs.includes(scope.taskKind)) {
+                    return conflict("Agent version does not output this task kind", "Agent version does not output this task kind");
+                }
+                const versionModel = version.model;
+                const capability = versionModel.capability;
+                if (typeof capability !== "string" || capability.length === 0) {
+                    return fail("invalid_input", "Agent version has no model capability");
+                }
+                const models = options.agents?.models;
+                let described = null;
+                try {
+                    described = models ? await models.describe({ organizationId: org, capability }) : null;
+                }
+                catch {
+                    return fail("unavailable", "The model registry could not answer; retry");
+                }
+                if (!described)
+                    return fail("invalid_input", "Unknown model capability", [{ path: "model.capability", message: "Not registered" }]);
+                const { maxOutputTokens, pricing } = described;
+                if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 256 || maxOutputTokens > agentLimits.maxTokensPerStep) {
+                    return fail("invalid_input", "Model maxOutputTokens is outside the instance ceiling", [{ path: "model.capability", message: "Out of range" }]);
+                }
+                if (!Number.isSafeInteger(pricing?.inputMicrosPerMillion) || !Number.isSafeInteger(pricing?.outputMicrosPerMillion)
+                    || pricing.inputMicrosPerMillion < 0 || pricing.outputMicrosPerMillion < 0
+                    || pricing.inputMicrosPerMillion > agentLimits.maxPriceMicrosPerMillion
+                    || pricing.outputMicrosPerMillion > agentLimits.maxPriceMicrosPerMillion) {
+                    return fail("invalid_input", "Model pricing is outside the instance ceiling", [{ path: "model.capability", message: "Pricing out of range" }]);
+                }
+                const frozenCapability = {
+                    capability, provider: described.provider, modelId: described.modelId,
+                    maxOutputTokens, pricing: { inputMicrosPerMillion: pricing.inputMicrosPerMillion, outputMicrosPerMillion: pricing.outputMicrosPerMillion },
+                };
+                const skills = [];
+                for (const skillVersionId of version.skillVersionIds) {
+                    const skill = (await atx.getSkillVersion(org, skillVersionId)) ?? fail("unavailable", "A frozen skill version is missing");
+                    // Runs keep shared references only; instructions stay only in the version catalog (R10).
+                    skills.push({ skillVersionId: skill.id, skillId: skill.skillId, number: skill.number });
+                }
+                const fixedTools = [];
+                const toolDescriptors = [];
+                for (const tool of version.tools) {
+                    const record = tool;
+                    if (typeof record.toolId !== "string")
+                        continue;
+                    if (record.source === "scriptum")
+                        fixedTools.push(record.toolId);
+                    else
+                        toolDescriptors.push(tool);
+                }
+                const runLimits = resolveRunLimits(version.limits, data.limits);
+                const budgetScope = await atx.getBudgetScope(org, null, false);
+                if (!budgetScope || budgetScope.limitMicros === null) {
+                    return conflict("budget_unconfigured", "The organization budget is not configured");
+                }
+                const runId = randomUUID();
+                const createdAt = now();
+                const run = {
+                    id: runId, intentId: data.intentId, intentPayloadHash: payloadHash, delegatorId: ctx.actor.id,
+                    delegationId: null, agentId: data.agentId, agentVersionId: versionId, agentVersion: String(version.number),
+                    capability: frozenCapability, limits: runLimits, skills, fixedTools, toolDescriptors,
+                    state: "queued", endReason: null, currentAttempt: 0, taskKind: scope.taskKind, postId: scope.postId,
+                    sourceLanguage: scope.sourceLanguage, targetLanguage: scope.targetLanguage, readLanguages: scope.readLanguages,
+                    taskInput, createdAt, startedAt: null, endedAt: null, purgedAt: null, activeMs: 0, activeSince: null,
+                    leaseHash: null, leaseExpiresAt: null,
+                };
+                if (!(await atx.insertRun(org, run))) {
+                    const raced = await atx.findRunByIntent(org, ctx.actor.id, data.intentId);
+                    if (!raced || raced.intentPayloadHash !== payloadHash)
+                        return fail("key_conflict", "The same intent was used with a different payload");
+                    return { runId: raced.id, state: raced.state, agentId: raced.agentId, agentVersionId: raced.agentVersionId };
+                }
+                await atx.insertRunMemory(org, runId);
+                await tx.insertEvent(org, {
+                    type: "run.queued", postId: null, data: { runId, agentId: data.agentId, agentVersionId: versionId },
+                });
+                return { runId, state: "queued", agentId: data.agentId, agentVersionId: versionId };
+            });
         }),
-        getRun: (ctx, raw) => command("getRun", ctx, async () => {
+        getRun: (ctx, raw) => command("getRun", ctx, async (meter) => {
             if (!agentsEnabled)
                 fail("access_denied", "Automation is disabled");
-            void raw;
-            return fail("unavailable", "Automation command is not available in this milestone");
+            const { runId } = parse(input.runRef, raw);
+            human(ctx);
+            const org = ctx.organizationId;
+            const known = await read(tx => tx.getRun(org, runId, "read"));
+            if (!known)
+                fail("not_found", "Run not found");
+            const check = {
+                principal: actor(ctx), action: "run.read", language: known.targetLanguage, postId: known.postId, ...runIdFields(known),
+            };
+            const detail = await authorized(ctx, meter, [check], async (tx) => {
+                const atx = tx;
+                const run = await atx.getRun(org, runId, "read");
+                if (!run)
+                    fail("not_found", "Run not found");
+                const attempts = await atx.listRunAttempts(org, runId);
+                const steps = await atx.listRunSteps(org, runId);
+                const toolCalls = await atx.listRunToolCalls(org, runId);
+                const approvals = await atx.listRunApprovals(org, runId);
+                const proposals = await atx.listAgentProposalsByRun(org, runId);
+                return { run: run, attempts, steps, toolCalls, approvals, proposals };
+            });
+            const { run, attempts, steps, toolCalls, approvals, proposals } = detail;
+            const scope = runScope(run);
+            const ids = runIdFields(run);
+            const taskDecisions = await decide(ctx, taskReadChecks(actor(ctx), scope, ids));
+            const canTask = taskDecisions.every(Boolean);
+            let canProposalRead = false;
+            if (proposals.length > 0) {
+                const result = await decide(ctx, [{
+                        principal: actor(ctx), action: "proposal.read", language: run.targetLanguage, postId: run.postId, ...ids,
+                    }]);
+                canProposalRead = result[0] === true;
+            }
+            const taskVisible = canTask && run.purgedAt === null;
+            const approvalById = new Map(approvals.map(approval => [approval.toolCallId, approval.id]));
+            const aggregates = runAggregates(steps);
+            const approvalViews = approvals.map(approval => ({
+                approvalId: approval.id,
+                toolCallId: approval.toolCallId,
+                tool: approval.tool,
+                effect: approval.effect,
+                state: approval.state,
+                actionable: approval.state === "pending" && run.state === "awaiting_approval",
+                arguments: taskVisible ? approval.arguments : null,
+                hidden: !taskVisible,
+                decidedBy: approval.decidedBy,
+                decidedAt: approval.decidedAt,
+            }));
+            const proposalViews = proposals.map(proposal => {
+                const base = { proposalId: proposal.id, kind: proposal.kind, state: proposal.state };
+                if (!canProposalRead)
+                    return base;
+                base.decidedBy = proposal.decidedBy;
+                if (canTask)
+                    base.result = proposal.result;
+                return base;
+            });
+            const viewArguments = taskVisible && approvalViews.length > 0
+                ? Object.fromEntries(approvalViews.map(approval => [approval.approvalId, approval.arguments]))
+                : null;
+            return {
+                runId: run.id,
+                state: run.state,
+                endReason: run.endReason,
+                createdAt: run.createdAt,
+                startedAt: run.startedAt,
+                endedAt: run.endedAt,
+                purgedAt: run.purgedAt,
+                agentId: run.agentId,
+                agentVersionId: run.agentVersionId,
+                agentVersion: run.agentVersion,
+                capability: run.capability,
+                limits: run.limits,
+                attempts: attempts.map(attemptView),
+                steps: steps.map(stepView),
+                usage: aggregates.usage,
+                costMicros: aggregates.costMicros,
+                toolCalls: toolCalls.map(call => ({
+                    toolCallId: call.toolCallId,
+                    tool: call.tool,
+                    argsHash: call.argsHash,
+                    situation: call.situation,
+                    status: call.status,
+                    bytes: call.bytes,
+                    approvalId: approvalById.get(call.toolCallId) ?? null,
+                })),
+                approvals: approvalViews,
+                proposals: proposalViews,
+                taskInput: taskVisible ? run.taskInput : null,
+                arguments: viewArguments,
+                hidden: !taskVisible,
+            };
         }),
-        listRuns: (ctx, raw) => command("listRuns", ctx, async () => {
+        listRuns: (ctx, raw) => command("listRuns", ctx, async (meter) => {
             if (!agentsEnabled)
                 fail("access_denied", "Automation is disabled");
-            void raw;
-            return fail("unavailable", "Automation command is not available in this milestone");
+            const data = parse(input.runList, raw);
+            human(ctx);
+            const org = ctx.organizationId;
+            const decoded = data.cursor ? decodeRunsCursor(org, data.cursor) : null;
+            const rows = await read(tx => tx.listRuns(org, {
+                limit: data.limit + 1,
+                after: decoded ? { createdAt: decoded.createdAt, id: decoded.id } : null,
+                agentId: data.agentId ?? null,
+                agentVersionId: data.agentVersionId ?? null,
+                language: data.language ?? null,
+                state: data.state ?? null,
+                endReason: data.endReason ?? null,
+            }));
+            const examined = rows.slice(0, data.limit);
+            const hasMore = rows.length > data.limit;
+            const last = examined.at(-1);
+            const nextCursor = hasMore && last ? encodeRunsCursor(org, last.runKey, last.id) : null;
+            const allowed = await decide(ctx, examined.map(run => ({
+                principal: actor(ctx), action: "run.read", language: run.targetLanguage, postId: run.postId, ...runIdFields(run),
+            })));
+            const visible = examined.filter((_, index) => allowed[index]);
+            const summaries = await read(async (tx) => {
+                const atx = tx;
+                const items = [];
+                for (const run of visible) {
+                    const runSteps = await atx.listRunSteps(org, run.id);
+                    const aggregates = runAggregates(runSteps);
+                    const [runAttempts, runCalls, runApprovals, runProposals] = await Promise.all([
+                        atx.listRunAttempts(org, run.id),
+                        atx.listRunToolCalls(org, run.id),
+                        atx.listRunApprovals(org, run.id),
+                        atx.listAgentProposalsByRun(org, run.id),
+                    ]);
+                    items.push({
+                        runId: run.id,
+                        state: run.state,
+                        endReason: run.endReason,
+                        purgedAt: run.purgedAt,
+                        agentId: run.agentId,
+                        agentVersionId: run.agentVersionId,
+                        agentVersion: run.agentVersion,
+                        usage: aggregates.usage,
+                        costMicros: aggregates.costMicros,
+                        counters: {
+                            attempts: runAttempts.length,
+                            steps: runSteps.length,
+                            toolCalls: runCalls.length,
+                            approvals: runApprovals.length,
+                            proposals: runProposals.length,
+                        },
+                    });
+                }
+                return items;
+            });
+            return { items: summaries, cursor: nextCursor };
         }),
-        cancelRun: (ctx, raw) => command("cancelRun", ctx, async () => {
+        cancelRun: (ctx, raw) => command("cancelRun", ctx, async (meter) => {
             if (!agentsEnabled)
                 fail("access_denied", "Automation is disabled");
-            void raw;
-            return fail("unavailable", "Automation command is not available in this milestone");
+            const { runId } = parse(input.runRef, raw);
+            human(ctx);
+            const org = ctx.organizationId;
+            const known = await read(tx => tx.getRun(org, runId, "read"));
+            if (!known)
+                fail("not_found", "Run not found");
+            const check = {
+                principal: actor(ctx), action: "run.cancel", language: known.targetLanguage, postId: known.postId, ...runIdFields(known),
+            };
+            return authorized(ctx, meter, [check], async (tx) => {
+                const atx = tx;
+                const run = await atx.getRun(org, runId, "update");
+                if (!run)
+                    fail("not_found", "Run not found");
+                if (run.state === "succeeded" || run.state === "failed" || run.state === "cancelled") {
+                    conflict(run.endReason ?? "cancelled", "The run is already final");
+                }
+                const cancelledAt = now();
+                await cancelPendingWithCalls(atx, org, runId);
+                if (run.currentAttempt > 0)
+                    await atx.endRunAttempt(org, runId, run.currentAttempt, cancelledAt, "cancelled");
+                const extraActive = run.state === "running" && run.activeSince !== null
+                    ? Math.max(0, cancelledAt.getTime() - run.activeSince.getTime())
+                    : 0;
+                await atx.updateRun(org, runId, {
+                    state: "cancelled", endReason: "cancelled", endedAt: cancelledAt,
+                    activeMs: run.activeMs + extraActive, activeSince: null, leaseHash: null, leaseExpiresAt: null,
+                });
+                await tx.insertEvent(org, { type: "run.cancelled", postId: null, data: { runId } });
+                return { runId, state: "cancelled" };
+            });
         }),
-        decideApproval: (ctx, raw) => command("decideApproval", ctx, async () => {
+        decideApproval: (ctx, raw) => command("decideApproval", ctx, async (meter) => {
             if (!agentsEnabled)
                 fail("access_denied", "Automation is disabled");
-            void raw;
-            return fail("unavailable", "Automation command is not available in this milestone");
+            const data = parse(input.approvalDecision, raw);
+            human(ctx);
+            const org = ctx.organizationId;
+            const known = await read(async (tx) => {
+                const atx = tx;
+                const approval = await atx.getApproval(org, data.approvalId, false);
+                if (!approval)
+                    return null;
+                const run = await atx.getRun(org, approval.runId, "read");
+                return run ? { approval, run } : null;
+            });
+            if (!known)
+                fail("not_found", "Approval not found");
+            const { approval: knownApproval, run: knownRun } = known;
+            const scope = runScope(knownRun);
+            const ids = runIdFields(knownRun);
+            const checks = [
+                { principal: actor(ctx), action: "run.approve", language: knownRun.targetLanguage, postId: knownRun.postId, ...ids },
+                ...taskReadChecks(actor(ctx), scope, ids),
+            ];
+            return authorized(ctx, meter, checks, async (tx) => {
+                const atx = tx;
+                const run = await atx.getRun(org, knownRun.id, "update");
+                if (!run)
+                    fail("not_found", "Run not found");
+                const approval = await atx.getApproval(org, data.approvalId, true);
+                if (!approval || approval.runId !== run.id)
+                    fail("not_found", "Approval not found");
+                if (approval.state !== "pending")
+                    conflict("The approval is no longer pending", "The approval is no longer pending");
+                if (run.state === "succeeded" || run.state === "failed" || run.state === "cancelled") {
+                    conflict(run.endReason ?? "cancelled", "The run is already final");
+                }
+                if (run.state !== "awaiting_approval") {
+                    conflict("not_awaiting_approval", "The run is not awaiting approval");
+                }
+                const decidedAt = now();
+                await atx.decideApproval(org, data.approvalId, data.decision, ctx.actor.id, decidedAt);
+                await atx.updateRunToolCall(org, run.id, approval.toolCallId, { situation: data.decision === "approved" ? "approved" : "denied" });
+                await tx.insertEvent(org, {
+                    type: "approval.decided", postId: null, data: { approvalId: data.approvalId, runId: run.id, state: data.decision },
+                });
+                const remaining = await atx.listRunApprovals(org, run.id);
+                if (!remaining.some(item => item.state === "pending")) {
+                    await atx.updateRun(org, run.id, { state: "queued", endReason: null, leaseHash: null, leaseExpiresAt: null });
+                    await tx.insertEvent(org, {
+                        type: "run.queued", postId: null, data: { runId: run.id, agentId: run.agentId, agentVersionId: run.agentVersionId },
+                    });
+                }
+                return { approvalId: data.approvalId, state: data.decision };
+            });
         }),
         claimRun: (ctx, raw) => command("claimRun", ctx, async () => {
             if (!agentsEnabled)
@@ -1986,29 +3031,254 @@ export function createScriptum(options) {
             void raw;
             return fail("unavailable", "Automation command is not available in this milestone");
         }),
-        purgeRun: (ctx, raw) => command("purgeRun", ctx, async () => {
+        purgeRun: (ctx, raw) => command("purgeRun", ctx, async (meter) => {
+            const { runId } = parse(input.runRef, raw);
+            human(ctx);
             if (!agentsStore)
                 return fail("unavailable", "This store does not support AgentsStore");
-            void raw;
-            return fail("unavailable", "Retention command is not available in this milestone");
+            const org = ctx.organizationId;
+            const known = await read(tx => tx.getRun(org, runId, "read"));
+            if (!known)
+                return fail("not_found", "Run not found");
+            const scope = runScope(known);
+            const ids = runIdFields(known);
+            const checks = [
+                { principal: actor(ctx), action: "run.purge", language: known.targetLanguage, postId: known.postId, ...ids },
+                ...taskReadChecks(actor(ctx), scope, ids),
+            ];
+            const prepared = await authorized(ctx, meter, checks, async (tx) => {
+                const atx = tx;
+                const run = await atx.getRun(org, runId, "update");
+                if (!run)
+                    return fail("not_found", "Run not found");
+                if (run.purgedAt !== null)
+                    return { kind: "alreadyPurged" };
+                if (!isFinalRunState(run.state))
+                    return fail("conflict", "Run is not final");
+                const policyVersion = await tx.readPolicyVersion(org);
+                const result = await prepareRetention(atx, org, run, { trigger: "manual", actorId: ctx.actor.id, policyVersion, nowDate: now() });
+                if (result.kind === "completed")
+                    return { kind: "alreadyPurged" };
+                if (result.kind === "active") {
+                    if (result.decision.removeRequired && result.decision.removeConfirmedAt === null && !options.agents?.memory) {
+                        return fail("unavailable", "The host memory port is required to purge this run");
+                    }
+                    return conflict("claim", "A retention attempt is already active");
+                }
+                return { kind: "attempt", decision: result.decision, token: result.token };
+            });
+            if (prepared.kind === "alreadyPurged")
+                return { runId, purged: true, alreadyPurged: true };
+            const outcome = await runRetentionAfterAttempt(org, runId, prepared.decision, prepared.token, now());
+            if (outcome === "purged")
+                return { runId, purged: true, alreadyPurged: false };
+            if (outcome === "alreadyPurged")
+                return { runId, purged: true, alreadyPurged: true };
+            if (outcome === "unavailable")
+                return fail("unavailable", "The memory removal could not be confirmed; retry");
+            return fail("conflict", "The retention attempt was superseded");
         }),
         runDataRetention: async (raw) => {
-            void raw;
+            const started = performance.now();
+            const finishInvocation = (outcome) => {
+                emitTelemetry({
+                    command: "runDataRetention", outcome,
+                    durationMs: Math.round(performance.now() - started), policyAttempts: 0, packageVersion,
+                });
+            };
             if (!agentsStore)
                 return { ok: false, error: new Failure("unavailable", "This store does not support AgentsStore").error };
-            return { ok: false, error: new Failure("unavailable", "Retention command is not available in this milestone").error };
+            try {
+                let data;
+                try {
+                    data = parse(input.retentionBatch, raw);
+                }
+                catch (error) {
+                    if (error instanceof Failure) {
+                        finishInvocation(error.error.code);
+                        return { ok: false, error: error.error };
+                    }
+                    throw error;
+                }
+                const org = data.organizationId;
+                const decoded = data.cursor ? decodeRetentionCursor(org, data.cursor) : null;
+                const cutoff = new Date(now().getTime() - agentLimits.retentionDays * 86_400_000);
+                let candidates;
+                try {
+                    candidates = await read(tx => tx.listRetentionCandidates(org, {
+                        cutoff, after: decoded ? { endedAt: decoded.endedAt, id: decoded.id } : null, limit: data.limit,
+                    }));
+                }
+                catch (error) {
+                    if (error instanceof Failure && (error.error.code === "invalid_input" || error.error.code === "unavailable")) {
+                        finishInvocation(error.error.code);
+                        return { ok: false, error: error.error };
+                    }
+                    if (isTransient(error)) {
+                        finishInvocation("unavailable");
+                        return { ok: false, error: new Failure("unavailable", "Cannot list runs for retention").error };
+                    }
+                    finishInvocation("internal_error");
+                    throw error;
+                }
+                const report = { purged: 0, deferred: 0, skipped: 0, unavailable: 0, internal_error: 0 };
+                for (const row of candidates.rows) {
+                    const itemStarted = performance.now();
+                    let outcome = "skipped";
+                    try {
+                        outcome = await processRetentionItem(org, row.id, now());
+                    }
+                    catch (error) {
+                        outcome = isTransientError(error) ? "unavailable" : "internal_error";
+                    }
+                    report[outcome] += 1;
+                    emitTelemetry({
+                        command: "runDataRetention.item",
+                        outcome: outcome === "internal_error" ? "internal_error" : outcome === "unavailable" ? "unavailable" : "ok",
+                        durationMs: Math.round(performance.now() - itemStarted),
+                        policyAttempts: 0,
+                        packageVersion,
+                    });
+                }
+                const last = candidates.rows.at(-1);
+                const cursor = candidates.hasMore && last ? encodeRetentionCursor(org, last.retentionKey, last.id) : null;
+                finishInvocation("ok");
+                return { ok: true, value: { ...report, cursor } };
+            }
+            catch (error) {
+                if (error instanceof Failure) {
+                    finishInvocation(error.error.code);
+                    return { ok: false, error: error.error };
+                }
+                if (isTransient(error)) {
+                    finishInvocation("unavailable");
+                    return { ok: false, error: new Failure("unavailable", "Retention could not be completed; retry").error };
+                }
+                finishInvocation("internal_error");
+                throw error;
+            }
         },
         recoverRetention: async (raw) => {
-            void raw;
             if (!agentsStore)
                 return { ok: false, error: new Failure("unavailable", "This store does not support AgentsStore").error };
-            return { ok: false, error: new Failure("unavailable", "Retention command is not available in this milestone").error };
+            try {
+                const data = parse(input.recoverRetention, raw);
+                const org = data.organizationId;
+                const nowDate = now();
+                const prepared = await store.transaction(async (tx) => {
+                    const atx = tx;
+                    const run = await atx.getRun(org, data.runId, "update");
+                    if (!run)
+                        return { kind: "not_found" };
+                    const decision = await atx.getRetentionDecision(org, data.runId, true);
+                    if (!decision)
+                        return { kind: "not_found" };
+                    if (decision.state === "completed" || run.purgedAt !== null)
+                        return { kind: "alreadyPurged" };
+                    const claimed = await claimRetentionAttempt(atx, org, data.runId, decision.decisionId, nowDate);
+                    if (claimed.kind === "active")
+                        return { kind: "active" };
+                    return { kind: "attempt", decision, token: claimed.token };
+                });
+                if (prepared.kind === "not_found")
+                    return fail("not_found", "Retention decision not found");
+                if (prepared.kind === "alreadyPurged")
+                    return { ok: true, value: { runId: data.runId, purged: true, alreadyPurged: true } };
+                if (prepared.kind === "active")
+                    return fail("unavailable", "An active retention attempt exists; retry later");
+                const outcome = await runRetentionAfterAttempt(org, data.runId, prepared.decision, prepared.token, now());
+                if (outcome === "purged")
+                    return { ok: true, value: { runId: data.runId, purged: true, alreadyPurged: false } };
+                if (outcome === "alreadyPurged")
+                    return { ok: true, value: { runId: data.runId, purged: true, alreadyPurged: true } };
+                return fail("unavailable", "Retention could not be completed; retry");
+            }
+            catch (error) {
+                if (error instanceof Failure)
+                    return { ok: false, error: error.error };
+                if (isTransient(error))
+                    return { ok: false, error: new Failure("unavailable", "Retention could not be completed; retry").error };
+                throw error;
+            }
         },
         reapRuns: async (raw) => {
-            void raw;
+            const started = performance.now();
+            const finishInvocation = (outcome) => {
+                emitTelemetry({
+                    command: "reapRuns", outcome,
+                    durationMs: Math.round(performance.now() - started), policyAttempts: 0, packageVersion,
+                });
+            };
             if (!agentsStore)
                 return { ok: false, error: new Failure("unavailable", "This store does not support AgentsStore").error };
-            return { ok: false, error: new Failure("unavailable", "reapRuns is not available in this milestone").error };
+            try {
+                let data;
+                try {
+                    data = parse(input.reapRuns, raw);
+                }
+                catch (error) {
+                    if (error instanceof Failure) {
+                        finishInvocation(error.error.code);
+                        return { ok: false, error: error.error };
+                    }
+                    throw error;
+                }
+                const decoded = data.cursor ? decodeReapCursor(data.cursor) : null;
+                let candidates;
+                try {
+                    candidates = await read(tx => tx.listRunsForReap(decoded ? { organizationId: decoded.organizationId, runId: decoded.runId } : null, data.limit + 1));
+                }
+                catch (error) {
+                    if (error instanceof Failure && (error.error.code === "invalid_input" || error.error.code === "unavailable")) {
+                        finishInvocation(error.error.code);
+                        return { ok: false, error: error.error };
+                    }
+                    if (isTransient(error)) {
+                        finishInvocation("unavailable");
+                        return { ok: false, error: new Failure("unavailable", "Cannot list runs for reap").error };
+                    }
+                    finishInvocation("internal_error");
+                    throw error;
+                }
+                const examined = candidates.slice(0, data.limit);
+                const hasMore = candidates.length > data.limit;
+                const counts = { examined: 0, processed: 0, skipped: 0, unavailable: 0, internal_error: 0 };
+                for (const row of examined) {
+                    const itemStarted = performance.now();
+                    let outcome = "skipped";
+                    try {
+                        outcome = await reapRunItem(row.organizationId, { id: row.id, agentId: row.agentId }, now());
+                    }
+                    catch (error) {
+                        outcome = isTransientError(error) ? "unavailable" : "internal_error";
+                    }
+                    counts.examined += 1;
+                    counts[outcome] += 1;
+                    emitTelemetry({
+                        command: "reapRuns.item",
+                        outcome: outcome === "internal_error" ? "internal_error" : outcome === "unavailable" ? "unavailable" : "ok",
+                        durationMs: Math.round(performance.now() - itemStarted),
+                        policyAttempts: 0,
+                        packageVersion,
+                    });
+                }
+                const last = examined.at(-1);
+                const cursor = hasMore && last ? encodeReapCursor(last.organizationId, last.id) : null;
+                finishInvocation("ok");
+                return { ok: true, value: { runs: counts, cursor } };
+            }
+            catch (error) {
+                if (error instanceof Failure) {
+                    finishInvocation(error.error.code);
+                    return { ok: false, error: error.error };
+                }
+                if (isTransient(error)) {
+                    finishInvocation("unavailable");
+                    return { ok: false, error: new Failure("unavailable", "reapRuns could not be completed; retry").error };
+                }
+                finishInvocation("internal_error");
+                throw error;
+            }
         },
         advancePolicyVersion: organizationId => store.transaction(tx => tx.advancePolicyVersion(organizationId)),
     };

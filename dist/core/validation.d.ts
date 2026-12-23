@@ -161,6 +161,103 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
     agentRef: z.ZodObject<{
         agentId: z.ZodUUID;
     }, z.core.$strict>;
+    budgetSet: z.ZodObject<{
+        agentId: z.ZodOptional<z.ZodNullable<z.ZodUUID>>;
+        limitMicros: z.ZodNullable<z.ZodNumber>;
+        expectedLimitMicros: z.ZodNullable<z.ZodNumber>;
+    }, z.core.$strict>;
+    budgetGet: z.ZodObject<{
+        agentId: z.ZodOptional<z.ZodNullable<z.ZodUUID>>;
+        period: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>;
+    runTaskInput: z.ZodObject<{
+        kind: z.ZodEnum<{
+            translation: "translation";
+            revision: "revision";
+        }>;
+        postId: z.ZodUUID;
+        targetLanguage: z.ZodString;
+        sourceLanguage: z.ZodOptional<z.ZodString>;
+        baseRevisionId: z.ZodOptional<z.ZodNullable<z.ZodUUID>>;
+        sourceRevisionId: z.ZodOptional<z.ZodUUID>;
+        targetBaseRevisionId: z.ZodOptional<z.ZodNullable<z.ZodUUID>>;
+        readLanguages: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
+    }, z.core.$strict>;
+    runTask: z.ZodDiscriminatedUnion<[z.ZodObject<{
+        kind: z.ZodLiteral<"revision">;
+        postId: z.ZodUUID;
+        targetLanguage: z.ZodString;
+        baseRevisionId: z.ZodNullable<z.ZodUUID>;
+        readLanguages: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
+    }, z.core.$strict>, z.ZodObject<{
+        kind: z.ZodLiteral<"translation">;
+        postId: z.ZodUUID;
+        sourceLanguage: z.ZodString;
+        sourceRevisionId: z.ZodUUID;
+        targetLanguage: z.ZodString;
+        targetBaseRevisionId: z.ZodNullable<z.ZodUUID>;
+        input: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
+    }, z.core.$strict>], "kind">;
+    runLimits: z.ZodObject<{
+        maxSteps: z.ZodOptional<z.ZodNumber>;
+        maxOutputTokens: z.ZodOptional<z.ZodNumber>;
+        maxCostMicros: z.ZodOptional<z.ZodNumber>;
+        maxToolCalls: z.ZodOptional<z.ZodNumber>;
+        maxAttempts: z.ZodOptional<z.ZodNumber>;
+        timeoutMs: z.ZodOptional<z.ZodNumber>;
+        maxRunAgeMs: z.ZodOptional<z.ZodNumber>;
+        approvalMs: z.ZodOptional<z.ZodNumber>;
+        allowedSeconds: z.ZodOptional<z.ZodNumber>;
+        leaseMs: z.ZodOptional<z.ZodNumber>;
+    }, z.core.$strict>;
+    startRun: z.ZodObject<{
+        agentId: z.ZodUUID;
+        agentVersionId: z.ZodOptional<z.ZodUUID>;
+        intentId: z.ZodString;
+        task: z.ZodUnknown;
+        limits: z.ZodOptional<z.ZodUnknown>;
+    }, z.core.$strict>;
+    runList: z.ZodObject<{
+        cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        limit: z.ZodDefault<z.ZodNumber>;
+        agentId: z.ZodOptional<z.ZodNullable<z.ZodUUID>>;
+        agentVersionId: z.ZodOptional<z.ZodNullable<z.ZodUUID>>;
+        language: z.ZodOptional<z.ZodString>;
+        state: z.ZodOptional<z.ZodEnum<{
+            cancelled: "cancelled";
+            failed: "failed";
+            queued: "queued";
+            running: "running";
+            awaiting_approval: "awaiting_approval";
+            succeeded: "succeeded";
+        }>>;
+        endReason: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>;
+    runRef: z.ZodObject<{
+        runId: z.ZodUUID;
+    }, z.core.$strict>;
+    approvalDecision: z.ZodObject<{
+        approvalId: z.ZodUUID;
+        decision: z.ZodEnum<{
+            approved: "approved";
+            denied: "denied";
+        }>;
+    }, z.core.$strict>;
+    retentionBatch: z.ZodObject<{
+        organizationId: z.ZodString;
+        limit: z.ZodDefault<z.ZodNumber>;
+        cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    }, z.core.$strict>;
+    recoverRetention: z.ZodObject<{
+        organizationId: z.ZodString;
+        runId: z.ZodUUID;
+    }, z.core.$strict>;
+    reapRuns: z.ZodObject<{
+        limit: z.ZodDefault<z.ZodNumber>;
+        cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    }, z.core.$strict>;
     agentVersionRef: z.ZodObject<{
         agentVersionId: z.ZodUUID;
     }, z.core.$strict>;

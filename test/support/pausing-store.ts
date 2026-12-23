@@ -13,6 +13,7 @@ export function pausingStore(
   onLockAfterEvent: (method: string) => void = () => {},
 ): Store {
   return {
+    ...store,
     transaction: work => store.transaction(tx => work(watch(wrap(tx, pause), onLockAfterEvent))),
   }
 }
@@ -20,7 +21,7 @@ export function pausingStore(
 /** Methods that never lock or write rows. Anything else after the first event breaks the lock rule. */
 const lockFree = (method: string, args: unknown[]) =>
   method === "insertEvent" || method.startsWith("list") || method.startsWith("find") || method === "readPolicyVersion"
-  || (method.startsWith("get") && !((method === "getOperation" || method === "getProposal") && args[2] === true))
+  || (method.startsWith("get") && !((method === "getOperation" || method === "getProposal" || method === "getAgentProposal") && args[2] === true))
 
 /** Reports calls that may take locks after the transaction appended its first event (spec 003, lock rule). */
 function watch(tx: StoreTransaction, report: (method: string) => void): StoreTransaction {

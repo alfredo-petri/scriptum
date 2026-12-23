@@ -168,7 +168,7 @@ export interface Scriptum {
 /** Internal error type shared by service classification; not re-exported from the package entry. */
 export declare class Failure extends Error {
     readonly error: ScriptumError;
-    constructor(code: ErrorCode, message: string, issues?: Issue[]);
+    constructor(code: ErrorCode, message: string, issues?: Issue[], reason?: string);
 }
 export declare function createScriptum(options: ScriptumOptions): Scriptum & DueRunner & AgentsRunner;
 export {};
