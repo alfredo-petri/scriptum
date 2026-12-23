@@ -31,6 +31,12 @@ export declare const results: (answers: Answer[]) => ToolModelMessage;
 export declare const restoredCall: (toolCallId: string, toolName: string, input: JsonObject) => ModelMessage;
 /** Response of a step without the placeholder of the calls that have no answer yet. */
 export declare function withoutUnanswered(messages: ModelMessage[], unanswered: ReadonlySet<string>): ModelMessage[];
-/** What earlier attempts did and this conversation does not show: outcomes only, never arguments or content. */
-export declare function progressNote(progress: Progress, shown: ReadonlySet<string>, name: (tool: string) => string): string | null;
+/**
+ * What earlier attempts did and this conversation does not show: outcomes only, never arguments or content. Only effects,
+ * proposals and refusals bind the model; a read may be repeated, and a call without a result is not something done.
+ */
+export declare function progressNote(progress: Progress, shown: ReadonlySet<string>, tool: {
+    name(id: string): string;
+    isRead(id: string): boolean;
+}): string | null;
 export {};

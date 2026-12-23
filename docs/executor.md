@@ -96,7 +96,7 @@ With [`agents.memory`](agents.md#conversation-memory) the executor resumes the e
 
 If your worker stops while a tool is running, the executor still tries to save the conversation before settlement. An interrupted call with no confirmed result stays unanswered. On resumption the next worker asks Scriptum again before retrying it with the same `idempotencyKey`.
 
-Without memory, or if the storage fails or lost the entry, the run restarts from its task and a summary of what was already done. Approved calls keep their arguments and results; other earlier text and outputs are gone. Effects, proposals and costs are never repeated.
+Without memory, or if the storage fails or lost the entry, the run restarts from its task and a summary of what was already done. Approved calls keep their arguments and results; other earlier text and outputs are gone. The summary tells the model not to repeat effects, proposals and calls that a person refused; it may read again, and calls without a recorded result are not listed as done. Effects, proposals and costs are never repeated.
 
 ## Your own loop
 

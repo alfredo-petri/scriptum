@@ -341,7 +341,8 @@ async function resume(attempt, memory) {
             open.push({ toolCallId, toolName, reply: { error: "not_executed" } });
     }
     const shown = new Set([...asked.keys(), ...progress.toolCalls.flatMap(call => call.situation === "approved" ? [call.toolCallId] : [])]);
-    const note = progressNote(progress, shown, name);
+    const reads = new Set(["read_task_variant", ...snapshot.toolDescriptors.flatMap(({ toolId, effect }) => effect === "read" ? [toolId] : [])]);
+    const note = progressNote(progress, shown, { name, isRead: id => reads.has(id) });
     if (!saved)
         return [briefing(claim, note), ...lost];
     return [...messages, ...(open.length > 0 ? [results(open)] : []), ...lost, ...(note ? [reminder(note)] : [])];
