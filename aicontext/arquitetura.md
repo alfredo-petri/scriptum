@@ -41,7 +41,7 @@ Escolhas onde a spec era omissa: [registro da implementação](../specs/004-agen
 **0.7.0 ([spec 005](../specs/005-community.md), S4):** comunidade em `src/core/community/`, um módulo por assunto. SQL só no adapter (`src/postgres/community.ts`), pela capacidade `CommunityStore`; stores 0.4 a 0.6 seguem válidos sem ela.
 
 - **Travas:** barreira de comentaristas → política → post → … → taxonomia → contribuidores → discussão → pendentes do autor → comentário → contador de eventos. `createComment` decide a política fora de transação, em três fases. O vigia de `test/support/pausing-store.ts` confere a ordem combinada; `staleDependentProposals` é a exceção declarada.
-- **Eliminação:** `erasure.ts` trata contribuidores em transação separada das linhas anônimas, para que nada as ligue ao nome público. A `0005` recusa `DELETE` em comentários, decisões e denúncias.
+- **Eliminação:** `erasure.ts` trata contribuidores em transação separada das linhas anônimas e sem evento, para que nada as ligue ao nome público. O que sobra no próprio PostgreSQL está em [rastros físicos](../specs/005-community.md#rastros-físicos-da-eliminação). A `0005` recusa `DELETE` em comentários, decisões e denúncias.
 - **Consultas:** índices e rotas fixas têm prova por EXPLAIN em `test/m12-query-plans.test.ts`. Em listas de seleção o Drizzle tira o nome da tabela: subconsultas correlacionadas usam `outer()`, e `OFFSET 0` impede planos por hash.
 - **MCP de autoria:** as 17 ferramentas só com `community: true` e a marca interna de `capability.ts`.
 

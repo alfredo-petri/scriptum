@@ -25,6 +25,7 @@ Apply `0005_community.sql` before deploying 0.7.0. It adds tables only: contribu
 
 1. **Come from 0.5.0 or 0.6.0.** A database with history is refused if `0004` and `0005` are both pending: upgrade 0.4.x to 0.5.0 first, with its own `migrate` call. An empty database gets every file in one call.
 2. **Back up and call `migrate(pool)`** from the 0.7.0 tag. Instances on 0.5.0 and 0.6.0 may stay online. The migration locks `scriptum_posts` first and then publications, revisions, proposals and media, so publishing and other writes wait until it commits. If it cannot get a lock within `lockTimeoutMs` (5 seconds by default) it rolls everything back; call it again. Retry a write that fails on a lock timeout.
+   **Plan the pause by the number of publications**, because it adds one closed discussion for each. On a busy shared server it took about 3 seconds with 100,000 publications and 30 seconds with 1 million, and writes waited all that time. Public reads go on. Raise your own `lock_timeout` and `statement_timeout` for that window, or expect retries.
 3. **Replace every instance**, and only then set `community: { credits: { enabled: true } }`: older instances refuse `credits`, and would drop them from the next draft.
 4. **Open discussions where you want them.** The migration closes the discussion of everything already published, so no old page starts to accept comments. New publications follow `threadDefault`. Use `setCommentThread` to open the old ones.
 
@@ -35,7 +36,7 @@ An older instance that calls `migrate(pool)` on start-up is refused once `0005` 
 - **Contention.** Comments write events, and [all writes of an organization share one event counter](#event-counter-contention). Under heavy comment traffic, watch the p95 of `saveDraft`. Comments on one post do not wait for each other, but they wait for an edit or a publication of that post, and it waits for them.
 - **Contributors** have one advisory lock per organization: exclusive for every change of a contributor and for `eraseCommenter`, shared for writes and publications with credits.
 - **Large contributors.** Renaming or erasing someone credited in thousands of publications writes one event per page, in one transaction. Do it outside peak hours.
-- **Erasure.** Run `eraseCommenter` in a loop from a job, after [stopping the person](community.md#a-commenter). Rows are kept anonymous; the database refuses to delete comments, decisions and reports.
+- **Erasure.** Run `eraseCommenter` in a loop from a job, after [stopping the person](community.md#a-commenter), then `VACUUM (ANALYZE)` the tables that it lists. Rows are kept anonymous; the database refuses to delete comments, decisions and reports.
 - **Timeouts.** Since 0.7.0, a `lock_timeout` or `statement_timeout` that you set on the pool returns a retryable `unavailable` in every command. Before, it was thrown.
 
 ### Upgrading to 0.6.0

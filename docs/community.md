@@ -80,7 +80,7 @@ A revision may carry `credits: [{ contributorId, role }]`, in display order, up 
 - `getPublished` returns `credits` with the current `name`, `slug` and `bio`. Erased contributors are left out. The field is absent while the community is off.
 - `listPublished(ctx, { language, contributor })` lists what credits someone.
 - `compareRevisions` reports `credits` last when the ordered lists differ.
-- A translator reads `source.credits` in `getTranslationJob` and copies it into its result. It already leaves out what would be refused; if a credit expires meanwhile, read the job again. Runs get the same from `read_task_variant`. Nobody is credited automatically: not the agent, its owner or who accepted.
+- A translator reads `source.credits` in `getTranslationJob` and copies it into its result. It already leaves out what would be refused; if a credit expires meanwhile, read the job again. Runs get the same from `read_task_variant`, and `propose_revision` and `propose_translation` offer `credits` to the model only while credits are on. Nobody is credited automatically: not the agent, its owner or who accepted.
 
 ## Comments
 
@@ -156,15 +156,26 @@ Each call handles up to 100 rows (or a lower `eraseBatch`); omit `limit` unless 
 
 **What stays.** Comments and reports remain as anonymous rows, so replies keep their context and moderation keeps its history. Erased for good: text, display name, request ID and its hash, the link to the person, and the notes of decisions on their comments. A comment with visible replies shows only the removed marker.
 
-The person is also unlinked from contributors (`actorId` and who created them). The public name, slug and bio stay: use `eraseContributor` to remove those. An editing form opened before is stale and gets `conflict`.
+The person is also unlinked from contributors (`actorId` and who created them). The public name, slug and bio stay: use `eraseContributor` to remove those. An editing form opened before is stale and gets `conflict`. No event says that a contributor was unlinked: in the log, it would sit next to the erased comments and tell who wrote them. Nothing public changes, so no cache needs it.
 
-**What it does not cover.** The opaque actor ID stays in the editorial audit trail (who saved, approved, published, scheduled or moderated). Use actor IDs without personal data and delete the person from your own mapping. Backups, your logs and cursors that you stored are yours to expire. Rows erased by one call share an instant, which shows that they were erased together, not by whom.
+**Then clean PostgreSQL.** The planner statistics keep copies of names and texts until the tables are analyzed again, and old row versions stay until they are vacuumed. Once `remaining` is `0`, run:
+
+```sql
+VACUUM (ANALYZE) scriptum_comments, scriptum_comment_decisions, scriptum_comment_reports, scriptum_contributors;
+```
+
+**What it does not cover.** The opaque actor ID stays in the editorial audit trail (who saved, approved, published, scheduled or moderated). Use actor IDs without personal data and delete the person from your own mapping. Backups, replicas, the write-ahead log and your own logs are yours to expire.
+
+**What direct access to the database can still show.** No command returns any of this, but someone with SQL access could infer it:
+
+- Comments erased by one call share an instant, and their `comment.removed` events are next to each other. That shows that one person wrote them, not who.
+- PostgreSQL stamps each row version with a transaction number (`xmin`), and `VACUUM` does not remove it. A contributor unlinked by the same erasure has a number close to the one of the comments, until somebody edits that contributor again. Comparing them can suggest a link to its public name. Restrict direct access to these tables.
 
 If you authorize the person again, they start from nothing: an old `requestId` creates a new comment.
 
 ### A contributor
 
-`eraseContributor` needs a person with `contributor.manage` and `confirm: true`. It erases name, slug, bios, avatar and links, and takes the contributor out of every page. The ID stays on old revisions, outside public reads, and the slug is free again.
+`eraseContributor` needs a person with `contributor.manage` and `confirm: true`. It erases name, slug, bios, avatar and links, and takes the contributor out of every page. The ID stays on old revisions, outside public reads, and the slug is free again. Then run `VACUUM (ANALYZE) scriptum_contributors, scriptum_contributor_bios`. PostgreSQL keeps the statistics of a table that became empty: if it was the only bio, they go away when a later bio is analyzed.
 
 ### The avatar file
 

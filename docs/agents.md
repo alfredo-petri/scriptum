@@ -53,7 +53,7 @@ The ID is what the approver sees, so an MCP descriptor whose `server` differs fr
 
 `read` means no effect **and** no data leaving your host: anything that reaches the network is `external`. Tool input schemas use a subset of JSON Schema 2020-12 with an object at the root (`type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, numeric, length and size bounds); unknown properties are refused unless `additionalProperties` allows them.
 
-**Never register authoring tools as run tools.** Tools from `createAuthoringTools` carry `authoring: true`; keep that field when you wrap or rename them. Scriptum refuses them with `invalid_input`. The same rule covers any other tool that could publish, approve or decide.
+**Never register authoring tools as run tools.** Tools from `createAuthoringTools` carry `authoring: true`; keep that field when you wrap or rename them. Scriptum refuses them with `invalid_input`, and also any tool with the name of one, even from another MCP server; register that one [under another ID](releases.md#070). The same rule covers any other tool that could publish, approve or decide.
 
 If a tool description, schema, effect or server changes on the host, runs that froze the old one end with `tool_changed`. Create a new version to accept the change.
 

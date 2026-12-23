@@ -16,6 +16,7 @@ Adds [contributors, credits, comments and moderation](community.md), and the era
 **Behavior to review**
 
 - `getPublished` adds `credits`, and `getMediaUsage` adds `contributors` and `contributorsVisible`. Both are optional in the types. `getMediaUsage` now also asks for `contributor.read`; a policy that throws on it only hides the contributors.
+- **17 more tool names are reserved.** A new agent version refuses a host or MCP tool whose name, after the last `:` or `/`, is one of the [community tools](reference.md#authoring-mcp-tools). For example, `mcp:github/list_comments` and `host:create_comment` are now `invalid_input` (path `tools`). Versions that already have such a tool keep running. For a new version, register the tool in your `agents.tools` port under another ID, such as `mcp:github/issue_comments`, and call the real tool from your handler.
 - `getTranslationJob` always returns `source.credits`, empty while credits are off.
 - `RevisionComparison` has a new field value, `"credits"`: handle it in an exhaustive `switch`.
 - A PostgreSQL `lock_timeout` or `statement_timeout` now returns a retryable `unavailable` from every command. Before, it was thrown.

@@ -320,7 +320,7 @@ Every definition carries `authoring: true`. Keep it when you wrap a tool, and ne
 
 ## Custom stores
 
-A store of your own needs only the primitives of the features you use. The optional ones are marked: `AGENTS_STORE` for agents and `COMMUNITY_STORE` for the community. The mark is `{ version: 1, primitives }`, and `primitives` must hold exactly the names that `CommunityStoreTransaction` adds. With any other version or list, the store counts as one without the community. `lockCommenter`, `lockContributors` and `lockPending` must be transaction locks, and `insertEvents` must number its events without gaps.
+A store of your own needs only the primitives of the features you use. The optional ones are marked: `AGENTS_STORE` for agents and `COMMUNITY_STORE` for the community. The mark is `{ version: 1, primitives }`, and `primitives` must hold exactly the names that `CommunityStoreTransaction` adds. With any other version or list, the store counts as one without the community. `lockCommenter`, `lockContributors` and `lockPending` must be transaction locks, and `insertEvents` must number its events without gaps. `eraseCommenterContributors` answers only how many rows it changed.
 
 ## Taxonomy
 
