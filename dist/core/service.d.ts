@@ -1,11 +1,23 @@
 import { type BlocksDefinition } from "./blocks.ts";
 import type { Store } from "./store.ts";
-import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, ErrorCode, Issue, Limits, OperationView, PolicyPort, ProposalView, ListEventsInput, ListPublishedInput, EventPage, CompareInput, MediaStoragePort, MediaUsage, AcknowledgeInput, RestoreInput, RevisionComparison, VariantSummary, MediaView, PublishedLookup, PublishedPage, PublishedView, CreateTermInput, EditorialTermView, ListTermsInput, LocalizeTermInput, TermView, ClockPort, DueReport, DueRunner, ScheduleInput, UnpublishInput, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, ScriptumError, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
+import type { BlockSchema, CompletionInput, CompletionView, Context, CreatePostInput, ErrorCode, Issue, Limits, OperationView, PolicyPort, ProposalView, ListEventsInput, ListPublishedInput, EventPage, CompareInput, MediaStoragePort, MediaUsage, AcknowledgeInput, RestoreInput, RevisionComparison, VariantSummary, MediaView, PublishedLookup, PublishedPage, PublishedView, CreateTermInput, EditorialTermView, ListTermsInput, LocalizeTermInput, TermView, ClockPort, DueReport, DueRunner, ScheduleInput, AgentsRunner, ModelRegistryPort, ToolRegistryPort, RunMemoryPort, UnpublishInput, PublishInput, RegenerationRequest, Result, RevisionRef, RevisionState, SaveDraftInput, ScriptumError, TelemetryPort, TranslationJob, TranslationRequest, VariantView } from "./types.ts";
 /**
  * Named points where tests may pause or inject faults. Do not use in production.
  * @deprecated Since 0.3.0; wrap the `Store` port instead. Removed in a later minor release.
  */
 export type Checkpoint = "authorized" | "policy.locked" | "operation.before-insert" | "proposal.inserted";
+interface AgentsOptions {
+    enabled?: boolean;
+    retention?: boolean;
+    allowedAutonomy?: ("supervised" | "propose")[];
+    requireApproval?: {
+        tools?: string[];
+        effects?: ("propose" | "external")[];
+    };
+    memory?: RunMemoryPort;
+    models?: ModelRegistryPort;
+    tools?: ToolRegistryPort;
+}
 export interface ScriptumOptions {
     store: Store;
     policy: PolicyPort;
@@ -31,6 +43,8 @@ export interface ScriptumOptions {
     limits?: Partial<Limits>;
     /** @deprecated Since 0.3.0; wrap the `Store` port to pause or inject faults in tests. */
     checkpoint?: (name: Checkpoint) => void | Promise<void>;
+    /** Optional S3a Automation configuration (validated before any command). */
+    agents?: AgentsOptions;
 }
 export interface Scriptum {
     /** `mediaKeys`: registered keys used by the new revision (document and SEO), sorted. */
@@ -156,4 +170,5 @@ export declare class Failure extends Error {
     readonly error: ScriptumError;
     constructor(code: ErrorCode, message: string, issues?: Issue[]);
 }
-export declare function createScriptum(options: ScriptumOptions): Scriptum & DueRunner;
+export declare function createScriptum(options: ScriptumOptions): Scriptum & DueRunner & AgentsRunner;
+export {};

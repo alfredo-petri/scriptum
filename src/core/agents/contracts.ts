@@ -1,0 +1,154 @@
+import type { Content, JsonObject, ProposalState, TranslationUsage } from "../types.ts"
+
+/** Internal persistence records of the Automation context. Only AgentProposalRecord is re-exported publicly. */
+export interface AgentProposalRecord {
+  id: string
+  kind: "translation" | "revision"
+  operationId: string | null
+  postId: string
+  sourceLanguage: string | null
+  sourceRevisionId: string | null
+  targetLanguage: string
+  targetBaseRevisionId: string | null
+  agentVersion: string
+  agentId: string | null
+  agentVersionId: string | null
+  runId: string | null
+  toolCallId: string | null
+  executorId: string
+  state: ProposalState
+  mediaKeys: string[] | null
+  result: Content
+  usage: TranslationUsage | null
+  decidedBy: string | null
+  acceptedRevisionId: string | null
+}
+
+export interface SkillRecord {
+  id: string
+  key: string
+  name: string
+  description: string
+  createdBy: string
+  createdAt: Date
+}
+
+export interface SkillVersionRecord {
+  id: string
+  skillId: string
+  number: number
+  instructions: string
+  requiredTools: string[]
+  createdBy: string
+  createdAt: Date
+}
+
+export interface AgentRecord {
+  id: string
+  key: string
+  name: string
+  description: string
+  state: "active" | "archived"
+  currentVersionId: string | null
+  createdBy: string
+  createdAt: Date
+}
+
+export interface AgentVersionRecord {
+  id: string
+  agentId: string
+  number: number
+  instructions: string
+  model: JsonObject
+  tools: JsonObject[]
+  autonomy: "supervised" | "propose"
+  outputs: string[]
+  limits: JsonObject
+  skillVersionIds: string[]
+  createdBy: string
+  createdAt: Date
+}
+
+export interface RunRecord {
+  id: string
+  intentId: string
+  intentPayloadHash: string
+  delegatorId: string
+  delegationId: string | null
+  agentId: string
+  agentVersionId: string
+  agentVersion: string
+  capability: JsonObject
+  limits: JsonObject
+  skills: JsonObject[]
+  fixedTools: string[]
+  toolDescriptors: JsonObject[]
+  state: "queued" | "running" | "awaiting_approval" | "succeeded" | "failed" | "cancelled"
+  endReason: string | null
+  currentAttempt: number
+  taskKind: "revision" | "translation"
+  postId: string
+  sourceLanguage: string | null
+  targetLanguage: string
+  readLanguages: string[]
+  taskInput: JsonObject | null
+  createdAt: Date
+  startedAt: Date | null
+  endedAt: Date | null
+  purgedAt: Date | null
+  activeMs: number
+  activeSince: Date | null
+  leaseHash: string | null
+  leaseExpiresAt: Date | null
+}
+
+export interface RunMemoryRecord {
+  required: boolean
+  epoch: number
+  sealedAt: Date | null
+  updatedAt: Date
+}
+
+export interface BudgetScopeRecord {
+  id: number
+  agentId: string | null
+  limitMicros: number | null
+  updatedAt: Date
+}
+
+export interface BudgetPeriodRecord {
+  id: number
+  agentId: string | null
+  period: string
+  limitMicros: number | null
+  settledMicros: number
+  reservedMicros: number
+  updatedAt: Date
+}
+
+export interface RetentionDecisionRecord {
+  decisionId: string
+  runId: string
+  trigger: "manual" | "automatic"
+  actorId: string | null
+  policyVersion: number | null
+  decidedAt: Date
+  removeRequired: boolean
+  fenceEpoch: number | null
+  removeConfirmedAt: Date | null
+  state: "authorized" | "completed"
+  completedAt: Date | null
+}
+
+export const AGENTS_STORE_PRIMITIVES = [
+  "insertSkill", "getSkill", "findSkillByKey", "listSkills", "lockSkill", "insertSkillVersion",
+  "getSkillVersion", "getLatestSkillVersionNumber", "getSkillVersionByNumber", "insertAgent", "getAgent",
+  "findAgentByKey", "listAgents", "lockAgent", "insertAgentVersion", "getAgentVersion",
+  "getLatestAgentVersionNumber", "setAgentCurrentVersion", "archiveAgent", "insertAgentProposal",
+  "getAgentProposal", "decideAgentProposal", "staleDependentAgentProposals", "getRunMemory",
+  "insertRunMemory", "updateRunMemoryRequired", "incrementRunMemoryEpoch", "sealRunMemory",
+  "getBudgetScope", "insertBudgetScope", "updateBudgetScope", "getBudgetPeriod", "insertBudgetPeriod",
+  "updateBudgetPeriod", "insertBudgetLedger", "findRunByIntent", "insertRun", "getRun",
+  "insertRetentionDecision", "getRetentionDecision", "getRetentionDecisionById",
+  "confirmRetentionRemoval", "completeRetentionDecision", "listRunsForRetention",
+] as const

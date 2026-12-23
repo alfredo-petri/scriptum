@@ -5963,7 +5963,7 @@ export declare const proposals: import("drizzle-orm/pg-core").PgTableWithColumns
             tableName: "scriptum_proposals";
             dataType: "string";
             columnType: "PgText";
-            data: "stale" | "pending" | "accepted" | "rejected";
+            data: "pending" | "accepted" | "rejected" | "stale";
             driverParam: string;
             notNull: true;
             hasDefault: false;
@@ -11320,7 +11320,7 @@ export declare const tables: {
                 tableName: "scriptum_proposals";
                 dataType: "string";
                 columnType: "PgText";
-                data: "stale" | "pending" | "accepted" | "rejected";
+                data: "pending" | "accepted" | "rejected" | "stale";
                 driverParam: string;
                 notNull: true;
                 hasDefault: false;

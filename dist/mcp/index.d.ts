@@ -28,8 +28,20 @@ export interface AuthoringToolsOptions {
     languages: string[];
     limits?: Partial<Limits>;
 }
+/** Additive descriptor of 0.5.0: every exported authoring tool carries the public authoring mark. */
+export interface AuthoringToolDescriptor extends AuthoringTool {
+    authoring: true;
+}
+/** Explicit S3a opt-in; schedules are not part of 0.5.0. */
+export type AgentAuthoringToolsOptions = AuthoringToolsOptions & {
+    agents: true;
+    schedules?: false;
+};
 /**
  * Definitions of the authoring tools over the editorial commands. Host-only calls (`listEvents`,
  * `runDuePublications`, `advancePolicyVersion`, `migrate`) are not tools: they have no user context.
  */
-export declare function createAuthoringTools(scriptum: Scriptum, options: AuthoringToolsOptions): AuthoringTool[];
+export declare function createAuthoringTools(scriptum: Scriptum, options: AuthoringToolsOptions & {
+    agents?: never;
+    schedules?: never;
+}): AuthoringToolDescriptor[];

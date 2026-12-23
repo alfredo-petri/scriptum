@@ -26,23 +26,32 @@ export interface AuthoringToolsOptions {
   limits?: Partial<Limits>
 }
 
+/** Additive descriptor of 0.5.0: every exported authoring tool carries the public authoring mark. */
+export interface AuthoringToolDescriptor extends AuthoringTool {
+  authoring: true
+}
+
+/** Explicit S3a opt-in; schedules are not part of 0.5.0. */
+export type AgentAuthoringToolsOptions = AuthoringToolsOptions & { agents: true; schedules?: false }
+
 type Kind = "read" | "write" | "idempotent-write"
 
 /**
  * Definitions of the authoring tools over the editorial commands. Host-only calls (`listEvents`,
  * `runDuePublications`, `advancePolicyVersion`, `migrate`) are not tools: they have no user context.
  */
-export function createAuthoringTools(scriptum: Scriptum, options: AuthoringToolsOptions): AuthoringTool[] {
+export function createAuthoringTools(scriptum: Scriptum, options: AuthoringToolsOptions & { agents?: never; schedules?: never }): AuthoringToolDescriptor[] {
   const input = schemas({ ...defaultLimits, ...options.limits }, options.languages)
   const tool = <A>(
     name: string, title: string, description: string, schema: z.ZodType, kind: Kind,
     run: (context: Context, args: A) => Promise<Result<unknown>>,
-  ): AuthoringTool => ({
+  ): AuthoringToolDescriptor => ({
     name,
     title,
     description,
     inputSchema: { ...z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }), type: "object" } as ToolInputSchema,
     annotations: { readOnlyHint: kind === "read", destructiveHint: name === "unpublish", idempotentHint: kind !== "write", openWorldHint: false },
+    authoring: true,
     // The service validates `args`; the cast only hands them over.
     call: (context, args) => run(context, args as A),
   })

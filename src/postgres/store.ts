@@ -1,8 +1,16 @@
 import { and, asc, desc, eq, gt, inArray, lt, lte, or, sql } from "drizzle-orm"
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres"
 import type pg from "pg"
+import { AGENTS_STORE, type AgentsStore, type AgentsStoreTransaction } from "../core/types.ts"
+import { AGENTS_STORE_PRIMITIVES, type AgentProposalRecord, type AgentRecord, type AgentVersionRecord, type BudgetPeriodRecord, type BudgetScopeRecord, type RetentionDecisionRecord, type RunMemoryRecord, type RunRecord, type SkillRecord, type SkillVersionRecord } from "../core/agents/contracts.ts"
 import type { MediaRecord, OperationRecord, ProposalRecord, PublicationRecord, RevisionRecord, Store, StoreTransaction } from "../core/store.ts"
 import {
+  agentVersionSkills,
+  agentVersions,
+  agents,
+  budgets,
+  budgetPeriods,
+  budgetLedger,
   eventPositions,
   events,
   media,
@@ -12,10 +20,16 @@ import {
   proposals,
   publicationHistory,
   publications,
+  retentionDecisions,
   revisionMedia,
   revisionTerms,
   revisions,
+  runMemory,
+  runToolCalls,
+  runs,
   schedules,
+  skillVersions,
+  skills,
   termLocalizations,
   terms,
   transitions,
@@ -124,6 +138,309 @@ const toProposal = (row: typeof proposals.$inferSelect): ProposalRecord => ({
   decidedBy: row.decidedBy,
   acceptedRevisionId: row.acceptedRevisionId,
 })
+
+
+const AGENTS_PRIMITIVES = AGENTS_STORE_PRIMITIVES
+
+const toAgentProposal = (row: typeof proposals.$inferSelect): AgentProposalRecord => ({
+  id: row.id,
+  kind: row.kind as AgentProposalRecord["kind"],
+  operationId: row.operationId,
+  postId: row.postId,
+  sourceLanguage: row.sourceLanguage,
+  sourceRevisionId: row.sourceRevisionId,
+  targetLanguage: row.targetLanguage,
+  targetBaseRevisionId: row.targetBaseRevisionId,
+  agentVersion: row.agentVersion,
+  agentId: row.agentId,
+  agentVersionId: row.agentVersionId,
+  runId: row.runId,
+  toolCallId: row.toolCallId,
+  executorId: row.executorId,
+  state: row.state,
+  mediaKeys: row.mediaKeys,
+  result: row.result,
+  usage: row.usage,
+  decidedBy: row.decidedBy,
+  acceptedRevisionId: row.acceptedRevisionId,
+})
+
+const toSkill = (row: typeof skills.$inferSelect): SkillRecord => ({
+  id: row.id, key: row.key, name: row.name, description: row.description, createdBy: row.createdBy, createdAt: row.createdAt,
+})
+const toSkillVersion = (row: typeof skillVersions.$inferSelect): SkillVersionRecord => ({
+  id: row.id, skillId: row.skillId, number: row.number, instructions: row.instructions,
+  requiredTools: row.requiredTools as string[], createdBy: row.createdBy, createdAt: row.createdAt,
+})
+const toAgent = (row: typeof agents.$inferSelect): AgentRecord => ({
+  id: row.id, key: row.key, name: row.name, description: row.description, state: row.state,
+  currentVersionId: row.currentVersionId, createdBy: row.createdBy, createdAt: row.createdAt,
+})
+const toAgentVersion = (row: typeof agentVersions.$inferSelect, skillVersionIds: string[]): AgentVersionRecord => ({
+  id: row.id, agentId: row.agentId, number: row.number, instructions: row.instructions,
+  model: row.model as Record<string, never>, tools: row.tools as Record<string, never>[],
+  autonomy: row.autonomy as AgentVersionRecord["autonomy"], outputs: row.outputs as string[],
+  limits: row.limits as Record<string, never>, skillVersionIds, createdBy: row.createdBy, createdAt: row.createdAt,
+})
+const toRunMemory = (row: typeof runMemory.$inferSelect): RunMemoryRecord => ({
+  required: row.required, epoch: row.epoch, sealedAt: row.sealedAt, updatedAt: row.updatedAt,
+})
+const toBudgetScope = (row: typeof budgets.$inferSelect): BudgetScopeRecord => ({
+  id: row.id, agentId: row.agentId, limitMicros: row.limitMicros, updatedAt: row.updatedAt,
+})
+const toBudgetPeriod = (row: typeof budgetPeriods.$inferSelect): BudgetPeriodRecord => ({
+  id: row.id, agentId: row.agentId, period: row.period, limitMicros: row.limitMicros,
+  settledMicros: row.settledMicros, reservedMicros: row.reservedMicros, updatedAt: row.updatedAt,
+})
+const toRun = (row: typeof runs.$inferSelect): RunRecord => ({
+  id: row.id, intentId: row.intentId, intentPayloadHash: row.intentPayloadHash, delegatorId: row.delegatorId,
+  delegationId: row.delegationId, agentId: row.agentId, agentVersionId: row.agentVersionId, agentVersion: row.agentVersion,
+  capability: row.capability as Record<string, never>, limits: row.limits as Record<string, never>,
+  skills: row.skills as Record<string, never>[], fixedTools: row.fixedTools as string[],
+  toolDescriptors: row.toolDescriptors as Record<string, never>[], state: row.state, endReason: row.endReason,
+  currentAttempt: row.currentAttempt, taskKind: row.taskKind, postId: row.postId,
+  sourceLanguage: row.sourceLanguage, targetLanguage: row.targetLanguage, readLanguages: row.readLanguages,
+  taskInput: row.taskInput as Record<string, never> | null, createdAt: row.createdAt, startedAt: row.startedAt,
+  endedAt: row.endedAt, purgedAt: row.purgedAt, activeMs: row.activeMs, activeSince: row.activeSince,
+  leaseHash: row.leaseHash, leaseExpiresAt: row.leaseExpiresAt,
+})
+const toRetentionDecision = (row: typeof retentionDecisions.$inferSelect): RetentionDecisionRecord => ({
+  decisionId: row.decisionId, runId: row.runId, trigger: row.trigger as RetentionDecisionRecord["trigger"],
+  actorId: row.actorId, policyVersion: row.policyVersion, decidedAt: row.decidedAt, removeRequired: row.removeRequired,
+  fenceEpoch: row.fenceEpoch, removeConfirmedAt: row.removeConfirmedAt, state: row.state, completedAt: row.completedAt,
+})
+
+function agentsPrimitives(tx: Transaction): AgentsStoreTransaction {
+  const scopeWhere = (organizationId: string, agentId: string | null) => and(
+    eq(budgets.organizationId, organizationId),
+    agentId === null ? sql`${budgets.agentId} IS NULL` : eq(budgets.agentId, agentId),
+  )
+  return {
+    ...transactionPrimitives(tx),
+    async insertSkill(organizationId, record) {
+      await tx.insert(skills).values({ organizationId, ...record })
+    },
+    async getSkill(organizationId, id) {
+      const [row] = await tx.select().from(skills).where(and(eq(skills.organizationId, organizationId), eq(skills.id, id)))
+      return row ? toSkill(row) : null
+    },
+    async findSkillByKey(organizationId, key) {
+      const [row] = await tx.select().from(skills).where(and(eq(skills.organizationId, organizationId), eq(skills.key, key)))
+      return row ? toSkill(row) : null
+    },
+    async listSkills(organizationId) {
+      const rows = await tx.select().from(skills).where(eq(skills.organizationId, organizationId)).orderBy(asc(skills.key), asc(skills.id))
+      return rows.map(toSkill)
+    },
+    async lockSkill(organizationId, id) {
+      const [row] = await tx.select().from(skills).where(and(eq(skills.organizationId, organizationId), eq(skills.id, id))).for("update")
+      return row ? toSkill(row) : null
+    },
+    async insertSkillVersion(organizationId, record) {
+      await tx.insert(skillVersions).values({ organizationId, ...record })
+    },
+    async getSkillVersion(organizationId, id) {
+      const [row] = await tx.select().from(skillVersions).where(and(eq(skillVersions.organizationId, organizationId), eq(skillVersions.id, id)))
+      return row ? toSkillVersion(row) : null
+    },
+    async getLatestSkillVersionNumber(organizationId, skillId) {
+      const [row] = await tx.select({ n: sql<number>`coalesce(max(${skillVersions.number}), 0)::int` }).from(skillVersions)
+        .where(and(eq(skillVersions.organizationId, organizationId), eq(skillVersions.skillId, skillId)))
+      return row?.n ?? 0
+    },
+    async getSkillVersionByNumber(organizationId, skillId, number) {
+      const [row] = await tx.select().from(skillVersions).where(and(
+        eq(skillVersions.organizationId, organizationId), eq(skillVersions.skillId, skillId), eq(skillVersions.number, number)))
+      return row ? toSkillVersion(row) : null
+    },
+    async insertAgent(organizationId, record) {
+      await tx.insert(agents).values({ organizationId, ...record })
+    },
+    async getAgent(organizationId, id) {
+      const [row] = await tx.select().from(agents).where(and(eq(agents.organizationId, organizationId), eq(agents.id, id)))
+      return row ? toAgent(row) : null
+    },
+    async findAgentByKey(organizationId, key) {
+      const [row] = await tx.select().from(agents).where(and(eq(agents.organizationId, organizationId), eq(agents.key, key)))
+      return row ? toAgent(row) : null
+    },
+    async listAgents(organizationId) {
+      const rows = await tx.select().from(agents).where(eq(agents.organizationId, organizationId)).orderBy(asc(agents.key), asc(agents.id))
+      return rows.map(toAgent)
+    },
+    async lockAgent(organizationId, id, mode) {
+      const rows = await tx.select().from(agents).where(and(eq(agents.organizationId, organizationId), eq(agents.id, id)))
+        .for(mode === "update" ? "update" : "share")
+      return rows[0] ? toAgent(rows[0]) : null
+    },
+    async insertAgentVersion(organizationId, record) {
+      await tx.insert(agentVersions).values({
+        organizationId, id: record.id, agentId: record.agentId, number: record.number, instructions: record.instructions,
+        model: record.model, tools: record.tools, autonomy: record.autonomy, outputs: record.outputs,
+        limits: record.limits, createdBy: record.createdBy, createdAt: record.createdAt,
+      })
+      if (record.skillVersionIds.length > 0) {
+        await tx.insert(agentVersionSkills).values(record.skillVersionIds.map((skillVersionId, ordinal) => ({
+          organizationId, agentVersionId: record.id, skillVersionId, ordinal,
+        })))
+      }
+    },
+    async getAgentVersion(organizationId, id) {
+      const [row] = await tx.select().from(agentVersions).where(and(eq(agentVersions.organizationId, organizationId), eq(agentVersions.id, id)))
+      if (!row) return null
+      const links = await tx.select({ skillVersionId: agentVersionSkills.skillVersionId }).from(agentVersionSkills)
+        .where(and(eq(agentVersionSkills.organizationId, organizationId), eq(agentVersionSkills.agentVersionId, id)))
+        .orderBy(asc(agentVersionSkills.ordinal))
+      return toAgentVersion(row, links.map(link => link.skillVersionId))
+    },
+    async getLatestAgentVersionNumber(organizationId, agentId) {
+      const [row] = await tx.select({ n: sql<number>`coalesce(max(${agentVersions.number}), 0)::int` }).from(agentVersions)
+        .where(and(eq(agentVersions.organizationId, organizationId), eq(agentVersions.agentId, agentId)))
+      return row?.n ?? 0
+    },
+    async setAgentCurrentVersion(organizationId, agentId, versionId) {
+      await tx.update(agents).set({ currentVersionId: versionId }).where(and(eq(agents.organizationId, organizationId), eq(agents.id, agentId)))
+    },
+    async archiveAgent(organizationId, agentId) {
+      const rows = await tx.update(agents).set({ state: "archived" })
+        .where(and(eq(agents.organizationId, organizationId), eq(agents.id, agentId), eq(agents.state, "active")))
+        .returning({ id: agents.id })
+      return rows.length === 1
+    },
+    async insertAgentProposal(organizationId, proposal) {
+      await tx.insert(proposals).values({
+        organizationId, id: proposal.id, kind: proposal.kind, operationId: proposal.operationId, postId: proposal.postId,
+        sourceLanguage: proposal.sourceLanguage, sourceRevisionId: proposal.sourceRevisionId,
+        targetLanguage: proposal.targetLanguage, targetBaseRevisionId: proposal.targetBaseRevisionId,
+        agentVersion: proposal.agentVersion, executorId: proposal.executorId, agentId: proposal.agentId,
+        agentVersionId: proposal.agentVersionId, runId: proposal.runId, toolCallId: proposal.toolCallId,
+        state: proposal.state, mediaKeys: proposal.mediaKeys, result: proposal.result, usage: proposal.usage,
+        decidedBy: proposal.decidedBy, acceptedRevisionId: proposal.acceptedRevisionId,
+      })
+    },
+    async getAgentProposal(organizationId, proposalId, lock) {
+      const query = tx.select().from(proposals).where(and(eq(proposals.organizationId, organizationId), eq(proposals.id, proposalId)))
+      const [row] = await (lock ? query.for("update") : query)
+      return row ? toAgentProposal(row) : null
+    },
+    async decideAgentProposal(organizationId, proposalId, state, decidedBy, acceptedRevisionId) {
+      await tx.update(proposals).set({
+        state, decidedBy, acceptedRevisionId, decidedAt: decidedBy ? sql`clock_timestamp()` : null,
+      }).where(and(eq(proposals.organizationId, organizationId), eq(proposals.id, proposalId)))
+    },
+    async staleDependentAgentProposals(organizationId, postId, language) {
+      const rows = await tx.update(proposals).set({ state: "stale" }).where(and(
+        eq(proposals.organizationId, organizationId), eq(proposals.postId, postId), eq(proposals.state, "pending"),
+        or(eq(proposals.sourceLanguage, language), eq(proposals.targetLanguage, language)),
+      )).returning({ id: proposals.id })
+      return rows.map(row => row.id)
+    },
+    async getRunMemory(organizationId, runId, lock) {
+      const query = tx.select().from(runMemory).where(and(eq(runMemory.organizationId, organizationId), eq(runMemory.runId, runId)))
+      const [row] = await (lock ? query.for("update") : query)
+      return row ? toRunMemory(row) : null
+    },
+    async insertRunMemory(organizationId, runId) {
+      await tx.insert(runMemory).values({ organizationId, runId }).onConflictDoNothing()
+    },
+    async updateRunMemoryRequired(organizationId, runId, required) {
+      await tx.update(runMemory).set({ required, updatedAt: sql`clock_timestamp()` })
+        .where(and(eq(runMemory.organizationId, organizationId), eq(runMemory.runId, runId)))
+    },
+    async incrementRunMemoryEpoch(organizationId, runId) {
+      const [row] = await tx.update(runMemory).set({ epoch: sql`${runMemory.epoch} + 1`, updatedAt: sql`clock_timestamp()` })
+        .where(and(eq(runMemory.organizationId, organizationId), eq(runMemory.runId, runId)))
+        .returning({ epoch: runMemory.epoch })
+      if (!row) throw new Error("Run memory row is missing")
+      return row.epoch
+    },
+    async sealRunMemory(organizationId, runId) {
+      const [row] = await tx.update(runMemory).set({
+        epoch: sql`${runMemory.epoch} + 1`, sealedAt: sql`coalesce(${runMemory.sealedAt}, clock_timestamp())`, updatedAt: sql`clock_timestamp()`,
+      }).where(and(eq(runMemory.organizationId, organizationId), eq(runMemory.runId, runId))).returning({ epoch: runMemory.epoch })
+      if (!row) throw new Error("Run memory row is missing")
+      return row.epoch
+    },
+    async getBudgetScope(organizationId, agentId, lock) {
+      const query = tx.select().from(budgets).where(scopeWhere(organizationId, agentId))
+      const [row] = await (lock ? query.for("update") : query)
+      return row ? toBudgetScope(row) : null
+    },
+    async insertBudgetScope(organizationId, agentId, limitMicros) {
+      const [row] = await tx.insert(budgets).values({ organizationId, agentId, limitMicros }).returning()
+      return toBudgetScope(row!)
+    },
+    async updateBudgetScope(organizationId, agentId, limitMicros) {
+      await tx.update(budgets).set({ limitMicros, updatedAt: sql`clock_timestamp()` }).where(scopeWhere(organizationId, agentId))
+    },
+    async getBudgetPeriod(organizationId, agentId, period, lock) {
+      const query = tx.select().from(budgetPeriods).where(and(
+        eq(budgetPeriods.organizationId, organizationId), eq(budgetPeriods.period, period),
+        agentId === null ? sql`${budgetPeriods.agentId} IS NULL` : eq(budgetPeriods.agentId, agentId),
+      ))
+      const [row] = await (lock ? query.for("update") : query)
+      return row ? toBudgetPeriod(row) : null
+    },
+    async insertBudgetPeriod(organizationId, agentId, period, limitMicros) {
+      const [row] = await tx.insert(budgetPeriods).values({ organizationId, agentId, period, limitMicros }).returning()
+      return toBudgetPeriod(row!)
+    },
+    async updateBudgetPeriod(organizationId, id, patch) {
+      await tx.update(budgetPeriods).set({
+        ...(patch.limitMicros !== undefined ? { limitMicros: patch.limitMicros } : {}),
+        ...(patch.settledMicros !== undefined ? { settledMicros: patch.settledMicros } : {}),
+        ...(patch.reservedMicros !== undefined ? { reservedMicros: patch.reservedMicros } : {}),
+        updatedAt: sql`clock_timestamp()`,
+      }).where(and(eq(budgetPeriods.organizationId, organizationId), eq(budgetPeriods.id, id)))
+    },
+    async insertBudgetLedger(organizationId, entry) {
+      await tx.insert(budgetLedger).values({ organizationId, ...entry })
+    },
+    async findRunByIntent(organizationId, delegatorId, intentId) {
+      const [row] = await tx.select().from(runs).where(and(
+        eq(runs.organizationId, organizationId), eq(runs.delegatorId, delegatorId), eq(runs.intentId, intentId)))
+      return row ? toRun(row) : null
+    },
+    async insertRun(organizationId, record) {
+      await tx.insert(runs).values({ organizationId, ...record })
+    },
+    async getRun(organizationId, runId, lock) {
+      const query = tx.select().from(runs).where(and(eq(runs.organizationId, organizationId), eq(runs.id, runId)))
+      const [row] = await (lock === "read" ? query : query.for(lock))
+      return row ? toRun(row) : null
+    },
+    async insertRetentionDecision(organizationId, decision) {
+      await tx.insert(retentionDecisions).values({ organizationId, ...decision })
+    },
+    async getRetentionDecision(organizationId, runId, lock) {
+      const query = tx.select().from(retentionDecisions).where(and(
+        eq(retentionDecisions.organizationId, organizationId), eq(retentionDecisions.runId, runId)))
+      const [row] = await (lock ? query.for("update") : query)
+      return row ? toRetentionDecision(row) : null
+    },
+    async getRetentionDecisionById(organizationId, decisionId, lock) {
+      const query = tx.select().from(retentionDecisions).where(and(
+        eq(retentionDecisions.organizationId, organizationId), eq(retentionDecisions.decisionId, decisionId)))
+      const [row] = await (lock ? query.for("update") : query)
+      return row ? toRetentionDecision(row) : null
+    },
+    async confirmRetentionRemoval(organizationId, decisionId) {
+      await tx.update(retentionDecisions).set({ removeConfirmedAt: sql`clock_timestamp()` })
+        .where(and(eq(retentionDecisions.organizationId, organizationId), eq(retentionDecisions.decisionId, decisionId)))
+    },
+    async completeRetentionDecision(organizationId, decisionId) {
+      await tx.update(retentionDecisions).set({ state: "completed", completedAt: sql`clock_timestamp()` })
+        .where(and(eq(retentionDecisions.organizationId, organizationId), eq(retentionDecisions.decisionId, decisionId)))
+    },
+    async listRunsForRetention(organizationId, limit) {
+      const rows = await tx.select().from(runs).where(and(
+        eq(runs.organizationId, organizationId), inArray(runs.state, ["succeeded", "failed", "cancelled"]),
+        sql`${runs.purgedAt} IS NULL`,
+      )).orderBy(asc(runs.endedAt), asc(runs.id)).limit(limit)
+      return rows.map(toRun)
+    },
+  }
+}
 
 function transactionPrimitives(tx: Transaction): StoreTransaction {
   return {
@@ -504,9 +821,11 @@ function transactionPrimitives(tx: Transaction): StoreTransaction {
   }
 }
 
-export function createPostgresStore(options: PostgresStoreOptions): Store {
+export function createPostgresStore(options: PostgresStoreOptions): Store & AgentsStore {
   const db: Database = drizzle({ client: options.pool })
-  return {
-    transaction: work => db.transaction(tx => work(transactionPrimitives(tx))),
+  const store: Store & AgentsStore = {
+    transaction: work => db.transaction(tx => work(agentsPrimitives(tx))),
+    [AGENTS_STORE]: { version: 1, primitives: AGENTS_PRIMITIVES },
   }
+  return store
 }

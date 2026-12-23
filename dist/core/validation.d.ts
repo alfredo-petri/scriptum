@@ -115,6 +115,66 @@ export declare function schemas(limits: Limits, languages: readonly string[]): {
             cursor: z.ZodNullable<z.ZodString>;
         }, z.core.$strict>;
     }, z.core.$strict>;
+    skill: z.ZodObject<{
+        key: z.ZodString;
+        name: z.ZodString;
+    }, z.core.$strict>;
+    skillVersion: z.ZodObject<{
+        skillId: z.ZodUUID;
+        expectedLatestNumber: z.ZodNumber;
+        instructions: z.ZodString;
+        requiredTools: z.ZodDefault<z.ZodArray<z.ZodString>>;
+    }, z.core.$strict>;
+    agent: z.ZodObject<{
+        key: z.ZodString;
+        name: z.ZodString;
+        description: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>;
+    agentVersion: z.ZodObject<{
+        agentId: z.ZodUUID;
+        expectedLatestNumber: z.ZodNumber;
+        instructions: z.ZodString;
+        skillVersionIds: z.ZodDefault<z.ZodArray<z.ZodUUID>>;
+        model: z.ZodObject<{
+            capability: z.ZodString;
+        }, z.core.$strict>;
+        tools: z.ZodDefault<z.ZodArray<z.ZodString>>;
+        autonomy: z.ZodEnum<{
+            supervised: "supervised";
+            propose: "propose";
+        }>;
+        outputs: z.ZodDefault<z.ZodArray<z.ZodEnum<{
+            translation: "translation";
+            revision: "revision";
+        }>>>;
+        limits: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodType<JsonValue, unknown, z.core.$ZodTypeInternals<JsonValue, unknown>>>>;
+    }, z.core.$strict>;
+    activateAgentVersion: z.ZodObject<{
+        agentId: z.ZodUUID;
+        agentVersionId: z.ZodUUID;
+        expectedCurrentVersionId: z.ZodNullable<z.ZodUUID>;
+    }, z.core.$strict>;
+    archiveAgent: z.ZodObject<{
+        agentId: z.ZodUUID;
+        expectedCurrentVersionId: z.ZodNullable<z.ZodUUID>;
+    }, z.core.$strict>;
+    agentRef: z.ZodObject<{
+        agentId: z.ZodUUID;
+    }, z.core.$strict>;
+    agentVersionRef: z.ZodObject<{
+        agentVersionId: z.ZodUUID;
+    }, z.core.$strict>;
+    skillVersionRef: z.ZodObject<{
+        skillVersionId: z.ZodUUID;
+    }, z.core.$strict>;
+    agentList: z.ZodObject<{
+        cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        limit: z.ZodDefault<z.ZodNumber>;
+    }, z.core.$strict>;
+    skillList: z.ZodObject<{
+        cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        limit: z.ZodDefault<z.ZodNumber>;
+    }, z.core.$strict>;
     publish: z.ZodObject<{
         postId: z.ZodUUID;
         language: z.ZodString;

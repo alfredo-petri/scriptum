@@ -44,6 +44,7 @@ import type {
   TermKind,
   TermView,
   ClockPort, DueReport, DueOutcome, DueItemReport, DueItemResult, DueCursorPosition, DuePage, DueDetailedReport, DueRunner, DueUtcInstant, ScheduleInput,
+  AgentsRunner, AgentsStore, AgentsStoreTransaction, ModelRegistryPort, ToolRegistryPort, RunMemoryPort,
   UnpublishInput,
   PublishInput,
   RegenerationRequest,
@@ -59,7 +60,9 @@ import type {
   TranslationUsage,
   VariantView,
 } from "./types.ts"
-import { ANY_LANGUAGE } from "./types.ts"
+import { AGENTS_STORE, ANY_LANGUAGE } from "./types.ts"
+import { AGENTS_STORE_PRIMITIVES, type AgentProposalRecord, type AgentVersionRecord, type AgentRecord, type BudgetPeriodRecord, type SkillRecord, type SkillVersionRecord } from "./agents/contracts.ts"
+import { AgentsRetentionRequiredError, AgentsStoreRequiredError } from "./agents/errors.ts"
 import { defaultLimits, digest, id, schemas, validateDocument, zodIssues } from "./validation.ts"
 import { packageVersion } from "./version.ts"
 
@@ -68,6 +71,101 @@ import { packageVersion } from "./version.ts"
  * @deprecated Since 0.3.0; wrap the `Store` port instead. Removed in a later minor release.
  */
 export type Checkpoint = "authorized" | "policy.locked" | "operation.before-insert" | "proposal.inserted"
+
+interface AgentsOptions {
+  enabled?: boolean
+  retention?: boolean
+  allowedAutonomy?: ("supervised" | "propose")[]
+  requireApproval?: { tools?: string[]; effects?: ("propose" | "external")[] }
+  memory?: RunMemoryPort
+  models?: ModelRegistryPort
+  tools?: ToolRegistryPort
+}
+
+const AGENTS_KEYS = new Set(["enabled", "retention", "allowedAutonomy", "requireApproval", "memory", "models", "tools"])
+const isFunction = (value: unknown): value is (...args: never[]) => unknown => typeof value === "function"
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
+
+function validAgentsStore(store: Store): AgentsStore | null {
+  const marker = (store as Partial<AgentsStore>)[AGENTS_STORE]
+  if (!isRecord(marker) || marker.version !== 1 || !Array.isArray(marker.primitives)) return null
+  if (!AGENTS_STORE_PRIMITIVES.every(name => marker.primitives.includes(name))) return null
+  if (marker.primitives.length !== AGENTS_STORE_PRIMITIVES.length) return null
+  return typeof (store as AgentsStore).transaction === "function" ? store as AgentsStore : null
+}
+
+const AGENT_DEFAULTS = {
+  maxSteps: 20, maxOutputTokens: 8_000, maxCostMicros: 1_000_000, maxToolCalls: 50, maxAttempts: 5,
+  timeoutMs: 600_000, maxRunAgeMs: 1_209_600_000, approvalMs: 604_800_000, allowedSeconds: 60, leaseMs: 60_000,
+  retentionDays: 30, maxTokensPerStep: 1_000_000, maxPriceMicrosPerMillion: 1_000_000_000,
+} as const
+const MAX_PERIOD_MICROS = 1_000_000_000_000_000
+
+function validateOption(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message)
+}
+
+function validateAgentsOptions(options: ScriptumOptions, hasStore: boolean) {
+  const agents = options.agents
+  if (agents !== undefined && !isRecord(agents)) throw new Error("agents must be an object")
+  const raw = (agents ?? {}) as Record<string, unknown>
+  for (const key of Object.keys(raw)) validateOption(AGENTS_KEYS.has(key), `Unknown agents option: ${key}`)
+  validateOption(raw.enabled === undefined || typeof raw.enabled === "boolean", "agents.enabled must be a boolean")
+  validateOption(raw.retention === undefined || typeof raw.retention === "boolean", "agents.retention must be a boolean")
+  const enabled = raw.enabled === true
+  if (enabled) {
+    validateOption(isRecord(raw.models) && isFunction(raw.models.describe), "agents.models.describe is required when agents are enabled")
+    validateOption(isRecord(raw.tools) && isFunction(raw.tools.describe), "agents.tools.describe is required when agents are enabled")
+  }
+  if (raw.models !== undefined) validateOption(isRecord(raw.models) && isFunction(raw.models.describe), "agents.models must provide describe")
+  if (raw.tools !== undefined) validateOption(isRecord(raw.tools) && isFunction(raw.tools.describe), "agents.tools must provide describe")
+  if (raw.memory !== undefined) {
+    const memory = raw.memory
+    validateOption(isRecord(memory) && isFunction(memory.fence) && isFunction(memory.load) && isFunction(memory.save) && isFunction(memory.remove),
+      "agents.memory must provide fence, load, save and remove")
+  }
+  if (raw.allowedAutonomy !== undefined) {
+    const autonomy = raw.allowedAutonomy
+    validateOption(Array.isArray(autonomy) && autonomy.length > 0 && autonomy.every(value => value === "supervised" || value === "propose"),
+      "agents.allowedAutonomy must be a non-empty subset of supervised and propose")
+  }
+  if (raw.requireApproval !== undefined) {
+    const approval = raw.requireApproval
+    validateOption(isRecord(approval), "agents.requireApproval must be an object")
+    for (const key of Object.keys(approval)) validateOption(key === "tools" || key === "effects", `Unknown requireApproval option: ${key}`)
+    if (approval.tools !== undefined) {
+      validateOption(Array.isArray(approval.tools) && approval.tools.length <= 32 && new Set(approval.tools).size === approval.tools.length
+        && approval.tools.every(tool => typeof tool === "string" && tool.length >= 1 && tool.length <= 200), "agents.requireApproval.tools must have at most 32 unique tool IDs")
+    }
+    if (approval.effects !== undefined) {
+      validateOption(Array.isArray(approval.effects) && approval.effects.every(effect => effect === "propose" || effect === "external")
+        && new Set(approval.effects).size === approval.effects.length, "agents.requireApproval.effects must be a subset of propose and external")
+    }
+  }
+  const retention = raw.retention ?? hasStore
+  if (!hasStore && (enabled || raw.retention === true)) throw new AgentsStoreRequiredError()
+  if (hasStore && raw.retention === false) throw new AgentsRetentionRequiredError()
+  void retention
+  const suppliedLimits = options.limits ?? {}
+  const limits = { ...AGENT_DEFAULTS, ...suppliedLimits }
+  const int = (value: unknown, min: number, max: number, name: string) => {
+    validateOption(Number.isSafeInteger(value) && (value as number) >= min && (value as number) <= max, `Invalid limits.${name}`)
+  }
+  int(limits.maxSteps, 1, 100, "maxSteps")
+  int(limits.maxTokensPerStep, 256, 1_000_000_000, "maxTokensPerStep")
+  int(limits.maxPriceMicrosPerMillion, 0, 4_000_000_000, "maxPriceMicrosPerMillion")
+  int(limits.maxOutputTokens, 256, limits.maxTokensPerStep, "maxOutputTokens")
+  int(limits.maxCostMicros, 0, MAX_PERIOD_MICROS, "maxCostMicros")
+  int(limits.maxToolCalls, 1, 1_000, "maxToolCalls")
+  int(limits.maxAttempts, 1, 20, "maxAttempts")
+  int(limits.timeoutMs, 1_000, Number.MAX_SAFE_INTEGER, "timeoutMs")
+  int(limits.approvalMs, 60_000, 31_536_000_000, "approvalMs")
+  int(limits.allowedSeconds, 1, 600, "allowedSeconds")
+  int(limits.leaseMs, 10_000, 600_000, "leaseMs")
+  int(limits.retentionDays, 1, 3_650, "retentionDays")
+  int(limits.maxRunAgeMs, 1, Number.MAX_SAFE_INTEGER, "maxRunAgeMs")
+  validateOption(limits.maxRunAgeMs >= limits.timeoutMs && limits.maxRunAgeMs >= limits.approvalMs, "limits.maxRunAgeMs must be at least timeoutMs and approvalMs")
+}
 
 export interface ScriptumOptions {
   store: Store
@@ -94,6 +192,8 @@ export interface ScriptumOptions {
   limits?: Partial<Limits>
   /** @deprecated Since 0.3.0; wrap the `Store` port to pause or inject faults in tests. */
   checkpoint?: (name: Checkpoint) => void | Promise<void>
+  /** Optional S3a Automation configuration (validated before any command). */
+  agents?: AgentsOptions
 }
 
 export interface Scriptum {
@@ -269,8 +369,11 @@ function decodeDueCursor(cursor: string): { cutoff: DueUtcInstant; after: DueCur
   return { cutoff, after: { publishAt, id: rowId, organizationId } }
 }
 
-export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner {
+export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner & AgentsRunner {
   const { store, policy, blocks, telemetry } = options
+  const agentsStore = validAgentsStore(store)
+  validateAgentsOptions(options, agentsStore !== null)
+  const agentsEnabled = options.agents?.enabled === true
   const registry = options.content
   if (!registry && !blocks) throw new Error("createScriptum needs a block registry (`content`) or a `blocks` schema")
   if (registry) checkDefinition(registry)
@@ -598,6 +701,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner {
 
   const proposalView = (proposal: ProposalRecord): ProposalView => ({
     proposalId: proposal.id,
+    kind: "translation",
     operationId: proposal.operationId,
     postId: proposal.postId,
     sourceLanguage: proposal.sourceLanguage,
@@ -605,6 +709,9 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner {
     targetLanguage: proposal.targetLanguage,
     targetBaseRevisionId: proposal.targetBaseRevisionId,
     agentVersion: proposal.agentVersion,
+    agentId: null,
+    agentVersionId: null,
+    runId: null,
     state: proposal.state,
     result: contentOf(proposal.result),
     usage: proposal.usage,
@@ -1650,6 +1757,338 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner {
         finishInvocation("internal_error")
         throw error
       }
+    },
+
+    createSkill: (ctx, raw) => command("createSkill", ctx, async meter => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      const data = parse(input.skill, raw)
+      human(ctx)
+      const org = ctx.organizationId
+      return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.manage", language: ANY_LANGUAGE }], async tx => {
+        const atx = tx as AgentsStoreTransaction
+        if (await atx.findSkillByKey(org, data.key)) fail("conflict", "A skill with this key already exists")
+        const skillId = randomUUID()
+        await atx.insertSkill(org, { id: skillId, key: data.key, name: data.name, description: "", createdBy: ctx.actor.id, createdAt: now() })
+        await tx.insertEvent(org, { type: "skill.created", postId: null, data: { skillId } })
+        return { skillId }
+      })
+    }),
+    createSkillVersion: (ctx, raw) => command("createSkillVersion", ctx, async meter => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      const data = parse(input.skillVersion, raw)
+      human(ctx)
+      const org = ctx.organizationId
+      return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.manage", language: ANY_LANGUAGE }], async tx => {
+        const atx = tx as AgentsStoreTransaction
+        const skill = await atx.lockSkill(org, data.skillId)
+        if (!skill) fail("not_found", "Skill not found")
+        const latest = await atx.getLatestSkillVersionNumber(org, data.skillId)
+        if (latest !== data.expectedLatestNumber) fail("conflict", "The skill changed since the expected version was read")
+        const number = latest + 1
+        const skillVersionId = randomUUID()
+        await atx.insertSkillVersion(org, {
+          id: skillVersionId, skillId: data.skillId, number, instructions: data.instructions,
+          requiredTools: data.requiredTools, createdBy: ctx.actor.id, createdAt: now(),
+        })
+        await tx.insertEvent(org, { type: "skill.version_created", postId: null, data: { skillId: data.skillId, skillVersionId, number } })
+        return { skillVersionId, number }
+      })
+    }),
+    createAgent: (ctx, raw) => command("createAgent", ctx, async meter => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      const data = parse(input.agent, raw)
+      human(ctx)
+      const org = ctx.organizationId
+      return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.manage", language: ANY_LANGUAGE }], async tx => {
+        const atx = tx as AgentsStoreTransaction
+        if (await atx.findAgentByKey(org, data.key)) fail("conflict", "An agent with this key already exists")
+        const agentId = randomUUID()
+        await atx.insertAgent(org, {
+          id: agentId, key: data.key, name: data.name, description: data.description ?? "",
+          state: "active", currentVersionId: null, createdBy: ctx.actor.id, createdAt: now(),
+        })
+        await tx.insertEvent(org, { type: "agent.created", postId: null, data: { agentId } })
+        return { agentId }
+      })
+    }),
+    createAgentVersion: (ctx, raw) => command("createAgentVersion", ctx, async meter => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      const data = parse(input.agentVersion, raw)
+      human(ctx)
+      const org = ctx.organizationId
+      const checks: Check[] = [{ principal: actor(ctx), action: "agent.manage", language: ANY_LANGUAGE }]
+      const effectiveLimits = { ...AGENT_DEFAULTS, ...(options.limits ?? {}) } as typeof AGENT_DEFAULTS
+      const allowedAutonomy = (options.agents?.allowedAutonomy ?? ["supervised", "propose"]) as readonly ("supervised" | "propose")[]
+      if (!allowedAutonomy.includes(data.autonomy)) fail("invalid_input", "Autonomy is not allowed by the instance", [{ path: "autonomy", message: "Not in allowedAutonomy" }])
+      if (new Set(data.outputs).size !== data.outputs.length) fail("invalid_input", "Duplicate proposal outputs")
+      const inheritKeys = ["maxSteps", "maxOutputTokens", "maxCostMicros", "maxToolCalls", "maxAttempts", "timeoutMs", "maxRunAgeMs", "approvalMs", "allowedSeconds", "leaseMs"] as const
+      const instanceOnly = ["retentionDays", "pageSize", "maxTokensPerStep", "maxPriceMicrosPerMillion"]
+      const storedLimits: Record<string, number> = {}
+      for (const key of inheritKeys) storedLimits[key] = effectiveLimits[key]
+      for (const [key, value] of Object.entries(data.limits ?? {})) {
+        if (instanceOnly.includes(key) || !(inheritKeys as readonly string[]).includes(key)) fail("invalid_input", `Limits.${key} is not accepted on a version`)
+        if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > (effectiveLimits as Record<string, number>)[key]!) {
+          return fail("invalid_input", `Invalid limits.${key}`, [{ path: `limits.${key}`, message: "Exceeds the instance limit" }])
+        }
+        storedLimits[key] = value
+      }
+      return authorized(ctx, meter, checks, async tx => {
+        const atx = tx as AgentsStoreTransaction
+        const agent = (await atx.lockAgent(org, data.agentId, "update")) ?? fail("not_found", "Agent not found")
+        const latest = await atx.getLatestAgentVersionNumber(org, data.agentId)
+        if (latest !== data.expectedLatestNumber) fail("conflict", "The agent changed since the expected version was read")
+        const skillRequired = new Set<string>()
+        const seenSkills = new Set<string>()
+        for (const skillVersionId of data.skillVersionIds) {
+          if (seenSkills.has(skillVersionId)) fail("invalid_input", "Duplicate skill version")
+          seenSkills.add(skillVersionId)
+          const skillVersion = await atx.getSkillVersion(org, skillVersionId)
+          if (!skillVersion) return fail("invalid_input", "Skill version not found", [{ path: "skillVersionIds", message: "Unknown skill version" }])
+          for (const tool of skillVersion.requiredTools) skillRequired.add(tool)
+        }
+        const toolSet = new Set(data.tools)
+        if (new Set(data.tools).size !== data.tools.length) fail("invalid_input", "Duplicate tool")
+        for (const required of skillRequired) {
+          if (!toolSet.has(required)) fail("invalid_input", "A skill requires a tool missing from the version", [{ path: "tools", message: `Missing ${required}` }])
+        }
+        const models = options.agents?.models
+        const toolsPort = options.agents?.tools
+        let model: { capability: string } & { provider: string; modelId: string; maxOutputTokens: number; pricing: { inputMicrosPerMillion: number; outputMicrosPerMillion: number } }
+        try {
+          const described = models ? await models.describe({ organizationId: org, capability: data.model.capability }) : null
+          if (!described) return fail("invalid_input", "Unknown model capability", [{ path: "model.capability", message: "Not registered" }])
+          const { maxOutputTokens, pricing } = described
+          if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 256 || maxOutputTokens > effectiveLimits.maxTokensPerStep) return fail("invalid_input", "Model maxOutputTokens is outside the instance ceiling")
+          if (!Number.isSafeInteger(pricing?.inputMicrosPerMillion) || !Number.isSafeInteger(pricing?.outputMicrosPerMillion)
+            || pricing.inputMicrosPerMillion < 0 || pricing.outputMicrosPerMillion < 0
+            || pricing.inputMicrosPerMillion > effectiveLimits.maxPriceMicrosPerMillion || pricing.outputMicrosPerMillion > effectiveLimits.maxPriceMicrosPerMillion) {
+            return fail("invalid_input", "Model pricing is outside the instance ceiling")
+          }
+          model = { capability: data.model.capability, provider: described.provider, modelId: described.modelId, maxOutputTokens, pricing }
+        } catch (error) {
+          if (error instanceof Failure) throw error
+          return fail("unavailable", "The model registry could not answer; retry")
+        }
+        const fixed = new Set(["read_task_variant", "propose_revision", "propose_translation"])
+        const frozenTools: Record<string, unknown>[] = []
+        for (const toolId of data.tools) {
+          if (fixed.has(toolId)) {
+            frozenTools.push({ toolId, source: "scriptum", effect: toolId === "read_task_variant" ? "read" : "propose", authoring: false })
+            continue
+          }
+          let described
+          try {
+            described = toolsPort ? await toolsPort.describe({ organizationId: org, toolId }) : null
+          } catch {
+            return fail("unavailable", "The tool registry could not answer; retry")
+          }
+          if (!described) return fail("invalid_input", "Unknown tool", [{ path: "tools", message: `Unknown ${toolId}` }])
+          if (described.authoring === true) fail("invalid_input", "Authoring tools cannot be registered for a run")
+          if (described.source === "mcp" && described.effect === "read") fail("invalid_input", "MCP tools must be external")
+          if (described.effect !== "read" && described.effect !== "external") fail("invalid_input", "Invalid tool effect")
+          if (!isRecord(described.inputSchema)) fail("invalid_input", "Invalid tool input schema")
+          const descriptor: Record<string, unknown> = {
+            toolId, source: described.source, effect: described.effect, inputSchema: described.inputSchema,
+            authoring: false, hash: digest({ toolId, source: described.source, effect: described.effect, inputSchema: described.inputSchema, description: described.description ?? null }),
+          }
+          if (described.server !== undefined) descriptor.server = described.server
+          if (described.description !== undefined) descriptor.description = described.description
+          frozenTools.push(descriptor)
+        }
+        const number = latest + 1
+        const agentVersionId = randomUUID()
+        const version: AgentVersionRecord = {
+          id: agentVersionId, agentId: data.agentId, number, instructions: data.instructions,
+          model: model as unknown as Record<string, never>, tools: frozenTools as Record<string, never>[],
+          autonomy: data.autonomy, outputs: data.outputs, limits: storedLimits,
+          skillVersionIds: data.skillVersionIds, createdBy: ctx.actor.id, createdAt: now(),
+        }
+        await atx.insertAgentVersion(org, version)
+        await tx.insertEvent(org, { type: "agent.version_created", postId: null, data: { agentId: data.agentId, agentVersionId, number } })
+        return { agentVersionId, number }
+      })
+    }),
+    activateAgentVersion: (ctx, raw) => command("activateAgentVersion", ctx, async meter => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      const data = parse(input.activateAgentVersion, raw)
+      human(ctx)
+      const org = ctx.organizationId
+      return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.manage", language: ANY_LANGUAGE }], async tx => {
+        const atx = tx as AgentsStoreTransaction
+        const agent = (await atx.lockAgent(org, data.agentId, "update")) ?? fail("not_found", "Agent not found")
+        if (agent.currentVersionId !== data.expectedCurrentVersionId) fail("conflict", "The current version changed since it was read")
+        const version = (await atx.getAgentVersion(org, data.agentVersionId)) ?? fail("not_found", "Agent version not found")
+        if (version.agentId !== data.agentId) fail("not_found", "Agent version not found")
+        await atx.setAgentCurrentVersion(org, data.agentId, data.agentVersionId)
+        await tx.insertEvent(org, { type: "agent.version_activated", postId: null, data: { agentId: data.agentId, agentVersionId: data.agentVersionId } })
+        return { agentId: data.agentId, currentVersionId: data.agentVersionId }
+      })
+    }),
+    archiveAgent: (ctx, raw) => command("archiveAgent", ctx, async meter => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      const data = parse(input.archiveAgent, raw)
+      human(ctx)
+      const org = ctx.organizationId
+      return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.manage", language: ANY_LANGUAGE }], async tx => {
+        const atx = tx as AgentsStoreTransaction
+        const agent = (await atx.lockAgent(org, data.agentId, "update")) ?? fail("not_found", "Agent not found")
+        if (agent.currentVersionId !== data.expectedCurrentVersionId) fail("conflict", "The current version changed since it was read")
+        if (agent.state === "archived") fail("conflict", "Agent is already archived")
+        await atx.archiveAgent(org, data.agentId)
+        await tx.insertEvent(org, { type: "agent.archived", postId: null, data: { agentId: data.agentId } })
+        return { agentId: data.agentId, state: "archived" as const }
+      })
+    }),
+    getAgent: (ctx, raw) => command("getAgent", ctx, async meter => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      const { agentId } = parse(input.agentRef, raw)
+      undelegated(ctx)
+      const org = ctx.organizationId
+      return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.read", language: ANY_LANGUAGE }], async tx => {
+        const agent = (await (tx as AgentsStoreTransaction).getAgent(org, agentId)) ?? fail("not_found", "Agent not found")
+        return { agentId: agent.id, key: agent.key, name: agent.name, description: agent.description, state: agent.state, currentVersionId: agent.currentVersionId }
+      })
+    }),
+    listAgents: (ctx, raw) => command("listAgents", ctx, async meter => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      const data = parse(input.agentList, raw)
+      undelegated(ctx)
+      const org = ctx.organizationId
+      return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.read", language: ANY_LANGUAGE }], async tx => {
+        const agents = (await (tx as AgentsStoreTransaction).listAgents(org)).slice(0, data.limit)
+        return { items: agents.map(agent => ({ agentId: agent.id, key: agent.key, name: agent.name, description: agent.description, state: agent.state, currentVersionId: agent.currentVersionId })), cursor: null }
+      })
+    }),
+    getAgentVersion: (ctx, raw) => command("getAgentVersion", ctx, async meter => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      const { agentVersionId } = parse(input.agentVersionRef, raw)
+      undelegated(ctx)
+      const org = ctx.organizationId
+      return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.read", language: ANY_LANGUAGE }], async tx => {
+        const version = (await (tx as AgentsStoreTransaction).getAgentVersion(org, agentVersionId)) ?? fail("not_found", "Agent version not found")
+        const model = version.model as { capability?: string }
+        return {
+          agentVersionId: version.id, agentId: version.agentId, number: version.number, instructions: version.instructions,
+          skillVersionIds: version.skillVersionIds, tools: version.tools.map(tool => String((tool as { toolId?: string }).toolId ?? "")),
+          autonomy: version.autonomy, outputs: version.outputs, limits: version.limits,
+          model: { capability: model.capability ?? "" }, createdAt: version.createdAt,
+        }
+      })
+    }),
+    listSkills: (ctx, raw) => command("listSkills", ctx, async meter => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      const data = parse(input.skillList, raw)
+      undelegated(ctx)
+      const org = ctx.organizationId
+      return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.read", language: ANY_LANGUAGE }], async tx => {
+        const list = (await (tx as AgentsStoreTransaction).listSkills(org)).slice(0, data.limit)
+        return { items: list.map(skill => ({ skillId: skill.id, key: skill.key, name: skill.name, description: skill.description })), cursor: null }
+      })
+    }),
+    getSkillVersion: (ctx, raw) => command("getSkillVersion", ctx, async meter => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      const { skillVersionId } = parse(input.skillVersionRef, raw)
+      undelegated(ctx)
+      const org = ctx.organizationId
+      return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.read", language: ANY_LANGUAGE }], async tx => {
+        const version = (await (tx as AgentsStoreTransaction).getSkillVersion(org, skillVersionId)) ?? fail("not_found", "Skill version not found")
+        return { skillVersionId: version.id, skillId: version.skillId, number: version.number, instructions: version.instructions, requiredTools: version.requiredTools, createdAt: version.createdAt }
+      })
+    }),
+    setBudget: (ctx, raw) => command("setBudget", ctx, async () => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      void raw
+      return fail("unavailable", "Automation command is not available in this milestone")
+    }),
+    getBudget: (ctx, raw) => command("getBudget", ctx, async () => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      void raw
+      return fail("unavailable", "Automation command is not available in this milestone")
+    }),
+    startRun: (ctx, raw) => command("startRun", ctx, async () => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      void raw
+      return fail("unavailable", "Automation command is not available in this milestone")
+    }),
+    getRun: (ctx, raw) => command("getRun", ctx, async () => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      void raw
+      return fail("unavailable", "Automation command is not available in this milestone")
+    }),
+    listRuns: (ctx, raw) => command("listRuns", ctx, async () => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      void raw
+      return fail("unavailable", "Automation command is not available in this milestone")
+    }),
+    cancelRun: (ctx, raw) => command("cancelRun", ctx, async () => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      void raw
+      return fail("unavailable", "Automation command is not available in this milestone")
+    }),
+    decideApproval: (ctx, raw) => command("decideApproval", ctx, async () => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      void raw
+      return fail("unavailable", "Automation command is not available in this milestone")
+    }),
+    claimRun: (ctx, raw) => command("claimRun", ctx, async () => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      void raw
+      return fail("unavailable", "Automation command is not available in this milestone")
+    }),
+    renewLease: (ctx, raw) => command("renewLease", ctx, async () => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      void raw
+      return fail("unavailable", "Automation command is not available in this milestone")
+    }),
+    reserveStep: (ctx, raw) => command("reserveStep", ctx, async () => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      void raw
+      return fail("unavailable", "Automation command is not available in this milestone")
+    }),
+    settleStep: (ctx, raw) => command("settleStep", ctx, async () => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      void raw
+      return fail("unavailable", "Automation command is not available in this milestone")
+    }),
+    callRunTool: (ctx, raw) => command("callRunTool", ctx, async () => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      void raw
+      return fail("unavailable", "Automation command is not available in this milestone")
+    }),
+    recordToolResult: (ctx, raw) => command("recordToolResult", ctx, async () => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      void raw
+      return fail("unavailable", "Automation command is not available in this milestone")
+    }),
+    finishRun: (ctx, raw) => command("finishRun", ctx, async () => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      void raw
+      return fail("unavailable", "Automation command is not available in this milestone")
+    }),
+    registerMemoryWrite: (ctx, raw) => command("registerMemoryWrite", ctx, async () => {
+      if (!agentsEnabled) fail("access_denied", "Automation is disabled")
+      void raw
+      return fail("unavailable", "Automation command is not available in this milestone")
+    }),
+    purgeRun: (ctx, raw) => command("purgeRun", ctx, async () => {
+      if (!agentsStore) return fail("unavailable", "This store does not support AgentsStore")
+      void raw
+      return fail("unavailable", "Retention command is not available in this milestone")
+    }),
+    runDataRetention: async raw => {
+      void raw
+      if (!agentsStore) return { ok: false, error: new Failure("unavailable", "This store does not support AgentsStore").error }
+      return { ok: false, error: new Failure("unavailable", "Retention command is not available in this milestone").error }
+    },
+    recoverRetention: async raw => {
+      void raw
+      if (!agentsStore) return { ok: false, error: new Failure("unavailable", "This store does not support AgentsStore").error }
+      return { ok: false, error: new Failure("unavailable", "Retention command is not available in this milestone").error }
+    },
+    reapRuns: async raw => {
+      void raw
+      if (!agentsStore) return { ok: false, error: new Failure("unavailable", "This store does not support AgentsStore").error }
+      return { ok: false, error: new Failure("unavailable", "reapRuns is not available in this milestone").error }
     },
 
     advancePolicyVersion: organizationId => store.transaction(tx => tx.advancePolicyVersion(organizationId)),

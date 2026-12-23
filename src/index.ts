@@ -11,5 +11,7 @@ export type {
   RenderNode,
   Renderers,
 } from "./core/blocks.ts"
+export { AGENTS_STORE } from "./core/types.ts"
 export type * from "./core/store.ts"
 export type * from "./core/types.ts"
+export { AgentsStoreRequiredError, AgentsRetentionRequiredError, AgentsCapabilityError } from "./core/agents/errors.ts"

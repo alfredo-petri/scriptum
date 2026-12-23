@@ -12,6 +12,7 @@ export function createAuthoringTools(scriptum, options) {
         description,
         inputSchema: { ...z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }), type: "object" },
         annotations: { readOnlyHint: kind === "read", destructiveHint: name === "unpublish", idempotentHint: kind !== "write", openWorldHint: false },
+        authoring: true,
         // The service validates `args`; the cast only hands them over.
         call: (context, args) => run(context, args),
     });
