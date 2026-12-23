@@ -79,7 +79,7 @@ const examples: { file: string; guide: string; heading: string; output: string[]
   },
 ]
 
-function exampleCode({ guide, heading }: (typeof examples)[number]) {
+function exampleCode({ guide, heading }: { guide: string; heading: string }) {
   const text = readFileSync(join(root, "docs", guide), "utf8")
   const start = text.indexOf(heading)
   const match = start < 0 ? null : /```ts\n([\s\S]*?)```/.exec(text.slice(start))
@@ -98,9 +98,12 @@ try {
   const url = await adminUrl()
   async function check(selected: typeof examples) {
     for (const example of selected) writeFileSync(join(project, example.file), exampleCode(example))
+    if (selected.some(example => example.ai)) {
+      writeFileSync(join(project, "step-options.ts"), exampleCode({ guide: "executor.md", heading: "## Your own loop" }))
+    }
     writeFileSync(join(project, "tsconfig.json"), JSON.stringify({
       compilerOptions: { strict: true, target: "ES2024", module: "NodeNext", noEmit: true, erasableSyntaxOnly: true, types: ["node"] },
-      include: selected.map(({ file }) => file),
+      include: ["*.ts"],
     }))
     run("pnpm", ["exec", "tsc", "-p", "."], project)
     for (const example of selected) {

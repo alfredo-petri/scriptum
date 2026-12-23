@@ -81,6 +81,19 @@ Without memory, or if the storage fails or lost the entry, the run restarts from
 
 `createRunTools({ scriptum, context, runId, leaseToken, stepIndex, snapshot, executeExternalTool })` returns the same tools as an AI SDK `ToolSet` for one reserved step. `snapshot` is the one from `claimRun`. It rejects with `ToolChangedError`, or with `code: "invalid_input"` for an authoring tool; call `finishRun` with that `code`. Create the tools again for each step, keep `stopWhen` at one step and `maxRetries` at 0, and never add other tools to the set: they would run without authorization, approval or record.
 
+```ts
+import { isStepCount, type ToolSet } from "ai"
+import { createRunTools, type CreateRunToolsInput } from "@alfredo-petri/scriptum/ai"
+
+// In your worker, spread these options into generateText for just this step.
+export async function stepOptions(input: CreateRunToolsInput, grantedMaxOutputTokens: number) {
+  const tools: ToolSet = await createRunTools(input)
+  return { tools, maxOutputTokens: grantedMaxOutputTokens, maxRetries: 0, stopWhen: isStepCount(1) }
+}
+```
+
+Settle the step yourself. Stop on a failed settlement, `awaiting_approval` or any `run.endReason`. If the run ended, skip `finishRun`.
+
 ## Complete example
 
 Save as `executor.ts` in the [quickstart](quickstart.md#install) project with `ai` installed, and run `DATABASE_URL=postgres://… node executor.ts` on an empty database. The model and the search are simulated: nothing is paid.

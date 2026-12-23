@@ -101,7 +101,7 @@ Call [`runDueAgentSchedules`](#host-jobs) from your scheduler. For each schedule
 - **No overlap.** If the previous run has not ended, this window is skipped.
 - **Only the last missed window** is recovered after a pause.
 - **The owner is authorized again.** If the person lost access, no run starts and the schedule is `suspended`.
-- **A failure keeps the window due**, for example without a budget or with an unknown model. It is retried on every cycle, with one `agent_schedule.failed` event per window. `listAgentSchedules` shows it as a `nextRunAt` in the past.
+- **A failure keeps the window due**, for example without a budget or with an unknown model. It is retried on every cycle. Repeated failures emit another `agent_schedule.failed` only when the window or the error code changes. `listAgentSchedules` shows it as a `nextRunAt` in the past.
 
 `resumeAgentSchedule` reactivates a suspended schedule once its owner is allowed again. Another person may call it, but the owner, and so the authority of the runs, never changes. `cancelAgentSchedule` is final and erases the task; runs already started go on. `reapRuns` cancels the schedules of an archived agent.
 
