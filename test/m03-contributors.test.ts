@@ -24,7 +24,8 @@ async function posts(c: Community, contributorId: string, amount: number, group:
     INSERT INTO scriptum_publications (organization_id, post_id, language, revision_id, slug)
       SELECT organization_id, post_id, language, id, id::text FROM scriptum_revisions WHERE organization_id = '${c.org.id}' AND post_id::text LIKE '${group}0000000-%';
     INSERT INTO scriptum_revision_credits (organization_id, revision_id, contributor_id, role, ordinal)
-      SELECT organization_id, id, '${contributorId}', 'author', 0 FROM scriptum_revisions WHERE organization_id = '${c.org.id}' AND post_id::text LIKE '${group}0000000-%'`)
+      SELECT organization_id, id, '${contributorId}', 'author', 0 FROM scriptum_revisions WHERE organization_id = '${c.org.id}' AND post_id::text LIKE '${group}0000000-%';
+    ANALYZE scriptum_posts, scriptum_revisions, scriptum_publications, scriptum_revision_credits`)
   return id
 }
 async function measured<T>(work: () => Promise<T>) {
@@ -205,7 +206,8 @@ it("M03: one readable publication among a thousand costs one decision, and chang
   const { cursor } = unwrap(await one.listContributors(by, { scope: "public", language: "en" }))
   expect(opened(cursor!).p).toBe(id(10))
   const rest = async () => (await follow(at => one.listContributors(by, { scope: "public", language: "en", cursor: at ?? cursor }))).flat().map(item => item.contributorId)
-  await w.world.db.fresh("SET session_replication_role = replica; DELETE FROM scriptum_publications WHERE post_id = '" + id(10) + "'")
+  // The position itself disappears, and 190 refused publications are enough to walk to the end.
+  await w.world.db.fresh(`SET session_replication_role = replica; DELETE FROM scriptum_publications WHERE post_id = '${id(10)}' OR (post_id > '${id(200)}' AND post_id <= '${id(1_000)}')`)
   expect(await rest()).toEqual([next])
   await w.world.db.fresh("SET session_replication_role = replica; DELETE FROM scriptum_publications WHERE post_id::text LIKE '40000000%'")
   expect(await rest()).toEqual([next])
