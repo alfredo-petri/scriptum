@@ -78,9 +78,7 @@ jobs:
       matrix:
         include:
           - label: "7.1.16"
-            spec: "7.1.16"
           - label: "latest 7.1.x"
-            spec: "~7.1.16"
     services:
       postgres:
         image: postgres:18-alpine
@@ -103,7 +101,10 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@v6.1.1
       - run: pnpm install --frozen-lockfile
-      - run: pnpm add --save-dev "ai@${{ matrix.spec }}"
+      - if: matrix.label == 'latest 7.1.x'
+        run: |
+          latest=$(npm view "ai@7.1.x" version --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s);console.log(Array.isArray(v)?v[v.length-1]:v)})')
+          pnpm add --save-dev "ai@$latest"
       - run: pnpm test:executor
         env:
           SCRIPTUM_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
