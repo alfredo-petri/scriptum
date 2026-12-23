@@ -1,5 +1,5 @@
 import type { StoreTransaction } from "./store.ts"
-import type { AgentProposalRecord, AgentRecord, AgentVersionRecord, BudgetPeriodRecord, BudgetScopeRecord, RetentionDecisionRecord, RunMemoryRecord, RunRecord, SkillRecord, SkillVersionRecord } from "./agents/contracts.ts"
+import type { AgentProposalRecord, AgentRecord, AgentVersionRecord, ApprovalRecord, AgentScheduleRecord, BudgetPeriodRecord, BudgetScopeRecord, OrganizationRunRecord, RetentionAttemptRecord, RetentionCandidateRecord, RetentionDecisionRecord, RunAttemptRecord, RunCursorRecord, RunMemoryRecord, RunPatch, RunRecord, RunStepRecord, RunToolCallRecord, SkillRecord, SkillVersionRecord } from "./agents/contracts.ts"
 export type { AgentProposalRecord } from "./agents/contracts.ts"
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
@@ -561,6 +561,43 @@ export interface AgentsStoreTransaction extends StoreTransaction {
   confirmRetentionRemoval(organizationId: string, decisionId: string): Promise<void>
   completeRetentionDecision(organizationId: string, decisionId: string): Promise<void>
   listRunsForRetention(organizationId: string, limit: number): Promise<RunRecord[]>
+  listRetentionCandidates(organizationId: string, options: { cutoff: Date; after: { endedAt: string; id: string } | null; limit: number }): Promise<{ rows: RetentionCandidateRecord[]; hasMore: boolean }>
+  updateRun(organizationId: string, runId: string, patch: RunPatch): Promise<boolean>
+  incrementRunAttempt(organizationId: string, runId: string): Promise<number>
+  listRuns(organizationId: string, options: { limit: number; after: { createdAt: string; id: string } | null; agentId?: string | null; agentVersionId?: string | null; state?: string | null }): Promise<RunCursorRecord[]>
+  listRunsForReap(after: { organizationId: string; runId: string } | null, limit: number): Promise<OrganizationRunRecord[]>
+  markRunPurged(organizationId: string, runId: string, purgedAt: Date): Promise<void>
+  clearRunApprovalArguments(organizationId: string, runId: string): Promise<void>
+  insertRunAttempt(organizationId: string, record: RunAttemptRecord): Promise<void>
+  getRunAttempt(organizationId: string, runId: string, attempt: number, lock: boolean): Promise<RunAttemptRecord | null>
+  listRunAttempts(organizationId: string, runId: string, lock?: boolean): Promise<RunAttemptRecord[]>
+  endRunAttempt(organizationId: string, runId: string, attempt: number, endedAt: Date, endReason: string | null): Promise<boolean>
+  insertRunStep(organizationId: string, runId: string, record: RunStepRecord): Promise<boolean>
+  getRunStep(organizationId: string, runId: string, stepIndex: number, lock?: boolean): Promise<RunStepRecord | null>
+  listRunSteps(organizationId: string, runId: string, lock?: boolean): Promise<RunStepRecord[]>
+  settleRunStep(organizationId: string, runId: string, stepIndex: number, patch: { costMicros: number; inputTokens: number | null; outputTokens: number | null; durationMs: number; finishReason: string; settledAt: Date }): Promise<boolean>
+  insertRunToolCall(organizationId: string, runId: string, record: Omit<RunToolCallRecord, "runId" | "createdAt" | "updatedAt">): Promise<boolean>
+  getRunToolCall(organizationId: string, runId: string, toolCallId: string, lock?: boolean): Promise<RunToolCallRecord | null>
+  listRunToolCalls(organizationId: string, runId: string, lock?: boolean): Promise<RunToolCallRecord[]>
+  updateRunToolCall(organizationId: string, runId: string, toolCallId: string, patch: { situation?: RunToolCallRecord["situation"]; status?: RunToolCallRecord["status"]; bytes?: number | null }): Promise<boolean>
+  insertApproval(organizationId: string, record: ApprovalRecord): Promise<void>
+  getApproval(organizationId: string, approvalId: string, lock: boolean): Promise<ApprovalRecord | null>
+  findApprovalByToolCall(organizationId: string, runId: string, toolCallId: string, lock: boolean): Promise<ApprovalRecord | null>
+  listRunApprovals(organizationId: string, runId: string, lock?: boolean): Promise<ApprovalRecord[]>
+  decideApproval(organizationId: string, approvalId: string, state: "approved" | "denied" | "expired" | "cancelled", decidedBy: string | null, decidedAt: Date | null): Promise<boolean>
+  cancelPendingApprovals(organizationId: string, runId: string): Promise<number>
+  insertRetentionAttempt(organizationId: string, record: RetentionAttemptRecord): Promise<void>
+  getCurrentRetentionAttempt(organizationId: string, runId: string, lock: boolean): Promise<RetentionAttemptRecord | null>
+  getLatestRetentionAttemptNumber(organizationId: string, runId: string): Promise<number>
+  supersedeRetentionAttempt(organizationId: string, attemptId: string, at: Date): Promise<boolean>
+  completeRetentionAttempt(organizationId: string, attemptId: string, at: Date): Promise<boolean>
+  lockBudgetScope(organizationId: string, agentId: string | null): Promise<BudgetScopeRecord | null>
+  insertAgentSchedule(organizationId: string, record: AgentScheduleRecord): Promise<void>
+  getAgentSchedule(organizationId: string, id: string, lock: "read" | "update" | "skip"): Promise<AgentScheduleRecord | null>
+  listAgentSchedules(organizationId: string, options?: { limit?: number; after?: { id: string } | null }): Promise<AgentScheduleRecord[]>
+  updateAgentSchedule(organizationId: string, id: string, patch: { state?: AgentScheduleRecord["state"]; taskInput?: null; nextRunAt?: Date | null; suspensionReason?: string | null; cancelledAt?: Date | null }): Promise<boolean>
+  insertAgentScheduleTrigger(organizationId: string, record: { scheduleId: string; slot: Date; runId: string }): Promise<boolean>
+  insertAgentScheduleResumption(organizationId: string, record: { scheduleId: string; resumedAt?: Date; resumedBy: string }): Promise<void>
 }
 
 export interface AgentsStore {

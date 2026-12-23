@@ -95,6 +95,109 @@ export interface RunRecord {
     leaseHash: string | null;
     leaseExpiresAt: Date | null;
 }
+export interface RunAttemptRecord {
+    runId: string;
+    attempt: number;
+    leaseHash: string;
+    executorId: string;
+    claimedAt: Date;
+    leaseExpiresAt: Date;
+    endedAt: Date | null;
+    endReason: string | null;
+}
+export interface RunStepRecord {
+    runId: string;
+    stepIndex: number;
+    attempt: number;
+    reservedMicros: number;
+    costMicros: number | null;
+    inputTokens: number | null;
+    outputTokens: number | null;
+    durationMs: number | null;
+    finishReason: string | null;
+    settledAt: Date | null;
+    createdAt: Date;
+}
+export interface RunToolCallRecord {
+    runId: string;
+    toolCallId: string;
+    tool: string;
+    argsHash: string;
+    situation: "pending" | "approved" | "allowed" | "executed" | "denied" | "expired" | "cancelled" | "invalid_input";
+    status: "ok" | "error" | "timeout" | null;
+    bytes: number | null;
+    createdAt: Date;
+    updatedAt: Date;
+}
+export interface ApprovalRecord {
+    id: string;
+    runId: string;
+    toolCallId: string;
+    tool: string;
+    effect: "read" | "external" | "propose";
+    arguments: JsonObject | null;
+    state: "pending" | "approved" | "denied" | "expired" | "cancelled";
+    decidedBy: string | null;
+    decidedAt: Date | null;
+    expiresAt: Date | null;
+    createdAt: Date;
+}
+export interface RetentionAttemptRecord {
+    attemptId: string;
+    runId: string;
+    decisionId: string;
+    attempt: number;
+    tokenHash: string;
+    claimedAt: Date;
+    attemptExpiresAt: Date;
+    supersededAt: Date | null;
+    doneAt: Date | null;
+}
+export interface AgentScheduleRecord {
+    id: string;
+    agentId: string;
+    agentVersionId: string;
+    ownerId: string;
+    taskInput: JsonObject | null;
+    taskKind: "revision" | "translation";
+    postId: string;
+    sourceLanguage: string | null;
+    targetLanguage: string;
+    readLanguages: string[];
+    intervalMinutes: number;
+    anchorAt: Date;
+    startAt: Date;
+    nextRunAt: Date | null;
+    limits: JsonObject;
+    state: "active" | "suspended" | "cancelled";
+    suspensionReason: string | null;
+    createdAt: Date;
+    updatedAt: Date;
+    cancelledAt: Date | null;
+}
+export interface RunPatch {
+    state?: RunRecord["state"];
+    endReason?: string | null;
+    delegationId?: string;
+    currentAttempt?: number;
+    startedAt?: Date | null;
+    endedAt?: Date | null;
+    purgedAt?: Date | null;
+    taskInput?: null;
+    activeMs?: number;
+    activeSince?: Date | null;
+    leaseHash?: string | null;
+    leaseExpiresAt?: Date | null;
+}
+export interface RunCursorRecord extends RunRecord {
+    runKey: string;
+}
+export interface OrganizationRunRecord extends RunRecord {
+    organizationId: string;
+}
+export interface RetentionCandidateRecord extends RunRecord {
+    retentionKey: string;
+}
 export interface RunMemoryRecord {
     required: boolean;
     epoch: number;
@@ -129,4 +232,4 @@ export interface RetentionDecisionRecord {
     state: "authorized" | "completed";
     completedAt: Date | null;
 }
-export declare const AGENTS_STORE_PRIMITIVES: readonly ["insertSkill", "getSkill", "findSkillByKey", "listSkills", "lockSkill", "insertSkillVersion", "getSkillVersion", "getLatestSkillVersionNumber", "getSkillVersionByNumber", "insertAgent", "getAgent", "findAgentByKey", "listAgents", "lockAgent", "insertAgentVersion", "getAgentVersion", "getLatestAgentVersionNumber", "setAgentCurrentVersion", "archiveAgent", "insertAgentProposal", "getAgentProposal", "decideAgentProposal", "staleDependentAgentProposals", "getRunMemory", "insertRunMemory", "updateRunMemoryRequired", "incrementRunMemoryEpoch", "sealRunMemory", "getBudgetScope", "insertBudgetScope", "updateBudgetScope", "getBudgetPeriod", "insertBudgetPeriod", "updateBudgetPeriod", "insertBudgetLedger", "findRunByIntent", "insertRun", "getRun", "insertRetentionDecision", "getRetentionDecision", "getRetentionDecisionById", "confirmRetentionRemoval", "completeRetentionDecision", "listRunsForRetention"];
+export declare const AGENTS_STORE_PRIMITIVES: readonly ["insertSkill", "getSkill", "findSkillByKey", "listSkills", "lockSkill", "insertSkillVersion", "getSkillVersion", "getLatestSkillVersionNumber", "getSkillVersionByNumber", "insertAgent", "getAgent", "findAgentByKey", "listAgents", "lockAgent", "insertAgentVersion", "getAgentVersion", "getLatestAgentVersionNumber", "setAgentCurrentVersion", "archiveAgent", "insertAgentProposal", "getAgentProposal", "decideAgentProposal", "staleDependentAgentProposals", "getRunMemory", "insertRunMemory", "updateRunMemoryRequired", "incrementRunMemoryEpoch", "sealRunMemory", "getBudgetScope", "insertBudgetScope", "updateBudgetScope", "getBudgetPeriod", "insertBudgetPeriod", "updateBudgetPeriod", "insertBudgetLedger", "findRunByIntent", "insertRun", "getRun", "insertRetentionDecision", "getRetentionDecision", "getRetentionDecisionById", "confirmRetentionRemoval", "completeRetentionDecision", "listRunsForRetention", "listRetentionCandidates", "updateRun", "incrementRunAttempt", "listRuns", "listRunsForReap", "markRunPurged", "clearRunApprovalArguments", "insertRunAttempt", "getRunAttempt", "listRunAttempts", "endRunAttempt", "insertRunStep", "getRunStep", "listRunSteps", "settleRunStep", "insertRunToolCall", "getRunToolCall", "listRunToolCalls", "updateRunToolCall", "insertApproval", "getApproval", "findApprovalByToolCall", "listRunApprovals", "decideApproval", "cancelPendingApprovals", "insertRetentionAttempt", "getCurrentRetentionAttempt", "getLatestRetentionAttemptNumber", "supersedeRetentionAttempt", "completeRetentionAttempt", "lockBudgetScope", "insertAgentSchedule", "getAgentSchedule", "listAgentSchedules", "updateAgentSchedule", "insertAgentScheduleTrigger", "insertAgentScheduleResumption"];

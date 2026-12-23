@@ -1,8 +1,8 @@
-import { and, asc, desc, eq, gt, inArray, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { AGENTS_STORE } from "../core/types.js";
 import { AGENTS_STORE_PRIMITIVES } from "../core/agents/contracts.js";
-import { agentVersionSkills, agentVersions, agents, budgets, budgetPeriods, budgetLedger, eventPositions, events, media, operations, policyVersions, posts, proposals, publicationHistory, publications, retentionDecisions, revisionMedia, revisionTerms, revisions, runMemory, runToolCalls, runs, schedules, skillVersions, skills, termLocalizations, terms, transitions, variants, } from "./schema.js";
+import { agentScheduleResumptions, agentSchedules, agentScheduleTriggers, agentVersionSkills, agentVersions, agents, approvals, budgets, budgetPeriods, budgetLedger, eventPositions, events, media, operations, policyVersions, posts, proposals, publicationHistory, publications, retentionAttempts, retentionDecisions, revisionMedia, revisionTerms, revisions, runAttempts, runMemory, runSteps, runToolCalls, runs, schedules, skillVersions, skills, termLocalizations, terms, transitions, variants, } from "./schema.js";
 function isUniqueViolation(error, constraint) {
     for (let current = error; current; current = current.cause) {
         const candidate = current;
@@ -158,6 +158,39 @@ const toRetentionDecision = (row) => ({
     decisionId: row.decisionId, runId: row.runId, trigger: row.trigger,
     actorId: row.actorId, policyVersion: row.policyVersion, decidedAt: row.decidedAt, removeRequired: row.removeRequired,
     fenceEpoch: row.fenceEpoch, removeConfirmedAt: row.removeConfirmedAt, state: row.state, completedAt: row.completedAt,
+});
+const toRunAttempt = (row) => ({
+    runId: row.runId, attempt: row.attempt, leaseHash: row.leaseHash, executorId: row.executorId,
+    claimedAt: row.claimedAt, leaseExpiresAt: row.leaseExpiresAt, endedAt: row.endedAt, endReason: row.endReason,
+});
+const toRunStep = (row) => ({
+    runId: row.runId, stepIndex: row.stepIndex, attempt: row.attempt, reservedMicros: row.reservedMicros,
+    costMicros: row.costMicros, inputTokens: row.inputTokens, outputTokens: row.outputTokens, durationMs: row.durationMs,
+    finishReason: row.finishReason, settledAt: row.settledAt, createdAt: row.createdAt,
+});
+const toRunToolCall = (row) => ({
+    runId: row.runId, toolCallId: row.toolCallId, tool: row.tool, argsHash: row.argsHash,
+    situation: row.situation, status: row.status,
+    bytes: row.bytes, createdAt: row.createdAt, updatedAt: row.updatedAt,
+});
+const toApproval = (row) => ({
+    id: row.id, runId: row.runId, toolCallId: row.toolCallId, tool: row.tool,
+    effect: row.effect, arguments: row.arguments,
+    state: row.state, decidedBy: row.decidedBy, decidedAt: row.decidedAt, expiresAt: row.expiresAt, createdAt: row.createdAt,
+});
+const toRetentionAttempt = (row) => ({
+    attemptId: row.attemptId, runId: row.runId, decisionId: row.decisionId, attempt: row.attempt,
+    tokenHash: row.tokenHash, claimedAt: row.claimedAt, attemptExpiresAt: row.attemptExpiresAt,
+    supersededAt: row.supersededAt, doneAt: row.doneAt,
+});
+const toAgentSchedule = (row) => ({
+    id: row.id, agentId: row.agentId, agentVersionId: row.agentVersionId, ownerId: row.ownerId,
+    taskInput: row.taskInput, taskKind: row.taskKind,
+    postId: row.postId, sourceLanguage: row.sourceLanguage, targetLanguage: row.targetLanguage,
+    readLanguages: row.readLanguages, intervalMinutes: row.intervalMinutes, anchorAt: row.anchorAt,
+    startAt: row.startAt, nextRunAt: row.nextRunAt, limits: row.limits,
+    state: row.state, suspensionReason: row.suspensionReason, createdAt: row.createdAt,
+    updatedAt: row.updatedAt, cancelledAt: row.cancelledAt,
 });
 function agentsPrimitives(tx) {
     const scopeWhere = (organizationId, agentId) => and(eq(budgets.organizationId, organizationId), agentId === null ? sql `${budgets.agentId} IS NULL` : eq(budgets.agentId, agentId));
@@ -374,6 +407,211 @@ function agentsPrimitives(tx) {
         async listRunsForRetention(organizationId, limit) {
             const rows = await tx.select().from(runs).where(and(eq(runs.organizationId, organizationId), inArray(runs.state, ["succeeded", "failed", "cancelled"]), sql `${runs.purgedAt} IS NULL`)).orderBy(asc(runs.endedAt), asc(runs.id)).limit(limit);
             return rows.map(toRun);
+        },
+        async listRetentionCandidates(organizationId, options) {
+            const key = sql `to_char(${runs.endedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+            const rows = await tx.select({ row: runs, key }).from(runs)
+                .leftJoin(retentionDecisions, and(eq(retentionDecisions.organizationId, runs.organizationId), eq(retentionDecisions.runId, runs.id)))
+                .where(and(eq(runs.organizationId, organizationId), inArray(runs.state, ["succeeded", "failed", "cancelled"]), isNull(runs.purgedAt), isNotNull(runs.endedAt), or(and(isNull(retentionDecisions.decisionId), sql `${runs.endedAt} <= ${options.cutoff}`), eq(retentionDecisions.state, "authorized")), options.after
+                ? sql `(${runs.endedAt}, ${runs.id}) > (${options.after.endedAt}::timestamptz, ${options.after.id}::uuid)`
+                : undefined))
+                .orderBy(asc(runs.endedAt), asc(runs.id)).limit(options.limit + 1);
+            const hasMore = rows.length > options.limit;
+            return {
+                rows: rows.slice(0, options.limit).map(({ row, key: retentionKey }) => ({ ...toRun(row), retentionKey })),
+                hasMore,
+            };
+        },
+        async updateRun(organizationId, runId, patch) {
+            const set = { updatedAt: sql `clock_timestamp()` };
+            for (const key of ["state", "endReason", "delegationId", "currentAttempt", "startedAt", "endedAt", "purgedAt", "taskInput", "activeMs", "activeSince", "leaseHash", "leaseExpiresAt"]) {
+                if (patch[key] !== undefined)
+                    set[key] = patch[key];
+            }
+            const rows = await tx.update(runs).set(set).where(and(eq(runs.organizationId, organizationId), eq(runs.id, runId))).returning({ id: runs.id });
+            return rows.length === 1;
+        },
+        async incrementRunAttempt(organizationId, runId) {
+            const [row] = await tx.update(runs).set({
+                currentAttempt: sql `${runs.currentAttempt} + 1`, updatedAt: sql `clock_timestamp()`,
+            }).where(and(eq(runs.organizationId, organizationId), eq(runs.id, runId)))
+                .returning({ attempt: runs.currentAttempt });
+            if (!row)
+                throw new Error("Run is missing");
+            return row.attempt;
+        },
+        async listRuns(organizationId, options) {
+            const key = sql `to_char(${runs.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+            const rows = await tx.select({ row: runs, key }).from(runs).where(and(eq(runs.organizationId, organizationId), options.agentId !== undefined && options.agentId !== null ? eq(runs.agentId, options.agentId) : undefined, options.agentVersionId !== undefined && options.agentVersionId !== null ? eq(runs.agentVersionId, options.agentVersionId) : undefined, options.state !== undefined && options.state !== null ? eq(runs.state, options.state) : undefined, options.after ? sql `(${runs.createdAt}, ${runs.id}) > (${options.after.createdAt}::timestamptz, ${options.after.id}::uuid)` : undefined)).orderBy(asc(runs.createdAt), asc(runs.id)).limit(options.limit);
+            return rows.map(({ row, key: runKey }) => ({ ...toRun(row), runKey }));
+        },
+        async listRunsForReap(after, limit) {
+            const rows = await tx.select().from(runs).where(and(inArray(runs.state, ["queued", "running", "awaiting_approval"]), after ? sql `(${runs.organizationId}, ${runs.id}) > (${after.organizationId}, ${after.runId}::uuid)` : undefined)).orderBy(asc(runs.organizationId), asc(runs.id)).limit(limit);
+            return rows.map(row => ({ ...toRun(row), organizationId: row.organizationId }));
+        },
+        async markRunPurged(organizationId, runId, purgedAt) {
+            await tx.update(runs).set({ taskInput: null, purgedAt, updatedAt: sql `clock_timestamp()` })
+                .where(and(eq(runs.organizationId, organizationId), eq(runs.id, runId)));
+        },
+        async clearRunApprovalArguments(organizationId, runId) {
+            await tx.update(approvals).set({ arguments: null }).where(and(eq(approvals.organizationId, organizationId), eq(approvals.runId, runId), isNotNull(approvals.arguments)));
+        },
+        async insertRunAttempt(organizationId, record) {
+            await tx.insert(runAttempts).values({ organizationId, ...record });
+        },
+        async getRunAttempt(organizationId, runId, attempt, lock) {
+            const query = tx.select().from(runAttempts).where(and(eq(runAttempts.organizationId, organizationId), eq(runAttempts.runId, runId), eq(runAttempts.attempt, attempt)));
+            const [row] = await (lock ? query.for("update") : query);
+            return row ? toRunAttempt(row) : null;
+        },
+        async listRunAttempts(organizationId, runId, lock = false) {
+            const query = tx.select().from(runAttempts).where(and(eq(runAttempts.organizationId, organizationId), eq(runAttempts.runId, runId))).orderBy(asc(runAttempts.attempt));
+            const rows = await (lock ? query.for("update") : query);
+            return rows.map(toRunAttempt);
+        },
+        async endRunAttempt(organizationId, runId, attempt, endedAt, endReason) {
+            const rows = await tx.update(runAttempts).set({ endedAt, endReason }).where(and(eq(runAttempts.organizationId, organizationId), eq(runAttempts.runId, runId), eq(runAttempts.attempt, attempt), isNull(runAttempts.endedAt))).returning({ attempt: runAttempts.attempt });
+            return rows.length === 1;
+        },
+        async insertRunStep(organizationId, runId, record) {
+            const rows = await tx.insert(runSteps).values({
+                organizationId, runId, stepIndex: record.stepIndex, attempt: record.attempt,
+                reservedMicros: record.reservedMicros, costMicros: record.costMicros,
+                inputTokens: record.inputTokens, outputTokens: record.outputTokens, durationMs: record.durationMs,
+                finishReason: record.finishReason, settledAt: record.settledAt, createdAt: record.createdAt,
+            }).onConflictDoNothing().returning({ stepIndex: runSteps.stepIndex });
+            return rows.length === 1;
+        },
+        async getRunStep(organizationId, runId, stepIndex, lock = false) {
+            const query = tx.select().from(runSteps).where(and(eq(runSteps.organizationId, organizationId), eq(runSteps.runId, runId), eq(runSteps.stepIndex, stepIndex)));
+            const [row] = await (lock ? query.for("update") : query);
+            return row ? toRunStep(row) : null;
+        },
+        async listRunSteps(organizationId, runId, lock = false) {
+            const query = tx.select().from(runSteps).where(and(eq(runSteps.organizationId, organizationId), eq(runSteps.runId, runId))).orderBy(asc(runSteps.stepIndex));
+            const rows = await (lock ? query.for("update") : query);
+            return rows.map(toRunStep);
+        },
+        async settleRunStep(organizationId, runId, stepIndex, patch) {
+            const rows = await tx.update(runSteps).set({
+                costMicros: patch.costMicros, inputTokens: patch.inputTokens, outputTokens: patch.outputTokens,
+                durationMs: patch.durationMs, finishReason: patch.finishReason, settledAt: patch.settledAt,
+            }).where(and(eq(runSteps.organizationId, organizationId), eq(runSteps.runId, runId), eq(runSteps.stepIndex, stepIndex), isNull(runSteps.settledAt))).returning({ stepIndex: runSteps.stepIndex });
+            return rows.length === 1;
+        },
+        async insertRunToolCall(organizationId, runId, record) {
+            const rows = await tx.insert(runToolCalls).values({
+                organizationId, runId, toolCallId: record.toolCallId, tool: record.tool,
+                argsHash: record.argsHash, situation: record.situation, status: record.status, bytes: record.bytes,
+            }).onConflictDoNothing().returning({ toolCallId: runToolCalls.toolCallId });
+            return rows.length === 1;
+        },
+        async getRunToolCall(organizationId, runId, toolCallId, lock = false) {
+            const query = tx.select().from(runToolCalls).where(and(eq(runToolCalls.organizationId, organizationId), eq(runToolCalls.runId, runId), eq(runToolCalls.toolCallId, toolCallId)));
+            const [row] = await (lock ? query.for("update") : query);
+            return row ? toRunToolCall(row) : null;
+        },
+        async listRunToolCalls(organizationId, runId, lock = false) {
+            const query = tx.select().from(runToolCalls).where(and(eq(runToolCalls.organizationId, organizationId), eq(runToolCalls.runId, runId))).orderBy(asc(runToolCalls.toolCallId));
+            const rows = await (lock ? query.for("update") : query);
+            return rows.map(toRunToolCall);
+        },
+        async updateRunToolCall(organizationId, runId, toolCallId, patch) {
+            const set = { updatedAt: sql `clock_timestamp()` };
+            if (patch.situation !== undefined)
+                set.situation = patch.situation;
+            if (patch.status !== undefined)
+                set.status = patch.status;
+            if (patch.bytes !== undefined)
+                set.bytes = patch.bytes;
+            const rows = await tx.update(runToolCalls).set(set).where(and(eq(runToolCalls.organizationId, organizationId), eq(runToolCalls.runId, runId), eq(runToolCalls.toolCallId, toolCallId))).returning({ toolCallId: runToolCalls.toolCallId });
+            return rows.length === 1;
+        },
+        async insertApproval(organizationId, record) {
+            await tx.insert(approvals).values({ organizationId, ...record });
+        },
+        async getApproval(organizationId, approvalId, lock) {
+            const query = tx.select().from(approvals).where(and(eq(approvals.organizationId, organizationId), eq(approvals.id, approvalId)));
+            const [row] = await (lock ? query.for("update") : query);
+            return row ? toApproval(row) : null;
+        },
+        async findApprovalByToolCall(organizationId, runId, toolCallId, lock) {
+            const query = tx.select().from(approvals).where(and(eq(approvals.organizationId, organizationId), eq(approvals.runId, runId), eq(approvals.toolCallId, toolCallId)));
+            const [row] = await (lock ? query.for("update") : query);
+            return row ? toApproval(row) : null;
+        },
+        async listRunApprovals(organizationId, runId, lock = false) {
+            const query = tx.select().from(approvals).where(and(eq(approvals.organizationId, organizationId), eq(approvals.runId, runId))).orderBy(asc(approvals.id));
+            const rows = await (lock ? query.for("update") : query);
+            return rows.map(toApproval);
+        },
+        async decideApproval(organizationId, approvalId, state, decidedBy, decidedAt) {
+            const rows = await tx.update(approvals).set({ state, decidedBy, decidedAt }).where(and(eq(approvals.organizationId, organizationId), eq(approvals.id, approvalId), eq(approvals.state, "pending"))).returning({ id: approvals.id });
+            return rows.length === 1;
+        },
+        async cancelPendingApprovals(organizationId, runId) {
+            const rows = await tx.update(approvals).set({ state: "cancelled", decidedBy: null, decidedAt: null }).where(and(eq(approvals.organizationId, organizationId), eq(approvals.runId, runId), eq(approvals.state, "pending"))).returning({ id: approvals.id });
+            return rows.length;
+        },
+        async insertRetentionAttempt(organizationId, record) {
+            await tx.insert(retentionAttempts).values({ organizationId, ...record });
+        },
+        async getCurrentRetentionAttempt(organizationId, runId, lock) {
+            const query = tx.select().from(retentionAttempts).where(and(eq(retentionAttempts.organizationId, organizationId), eq(retentionAttempts.runId, runId), isNull(retentionAttempts.supersededAt), isNull(retentionAttempts.doneAt)));
+            const [row] = await (lock ? query.for("update") : query);
+            return row ? toRetentionAttempt(row) : null;
+        },
+        async getLatestRetentionAttemptNumber(organizationId, runId) {
+            const [row] = await tx.select({ n: sql `coalesce(max(${retentionAttempts.attempt}), 0)::int` }).from(retentionAttempts)
+                .where(and(eq(retentionAttempts.organizationId, organizationId), eq(retentionAttempts.runId, runId)));
+            return row?.n ?? 0;
+        },
+        async supersedeRetentionAttempt(organizationId, attemptId, at) {
+            const rows = await tx.update(retentionAttempts).set({ supersededAt: at }).where(and(eq(retentionAttempts.organizationId, organizationId), eq(retentionAttempts.attemptId, attemptId), isNull(retentionAttempts.supersededAt), isNull(retentionAttempts.doneAt))).returning({ attemptId: retentionAttempts.attemptId });
+            return rows.length === 1;
+        },
+        async completeRetentionAttempt(organizationId, attemptId, at) {
+            const rows = await tx.update(retentionAttempts).set({ doneAt: at }).where(and(eq(retentionAttempts.organizationId, organizationId), eq(retentionAttempts.attemptId, attemptId), isNull(retentionAttempts.supersededAt), isNull(retentionAttempts.doneAt))).returning({ attemptId: retentionAttempts.attemptId });
+            return rows.length === 1;
+        },
+        async lockBudgetScope(organizationId, agentId) {
+            const key = `scriptum.budget:${organizationId}:${agentId ?? "*"}`;
+            await tx.execute(sql `SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+            const [row] = await tx.select().from(budgets).where(scopeWhere(organizationId, agentId)).for("update");
+            return row ? toBudgetScope(row) : null;
+        },
+        async insertAgentSchedule(organizationId, record) {
+            await tx.insert(agentSchedules).values({ organizationId, ...record });
+        },
+        async getAgentSchedule(organizationId, id, lock) {
+            const query = tx.select().from(agentSchedules).where(and(eq(agentSchedules.organizationId, organizationId), eq(agentSchedules.id, id)));
+            const [row] = await (lock === "read" ? query : query.for("update", lock === "skip" ? { skipLocked: true } : {}));
+            return row ? toAgentSchedule(row) : null;
+        },
+        async listAgentSchedules(organizationId, options = {}) {
+            const rows = await tx.select().from(agentSchedules).where(and(eq(agentSchedules.organizationId, organizationId), options.after ? sql `(${agentSchedules.id}) > (${options.after.id}::uuid)` : undefined)).orderBy(asc(agentSchedules.id)).limit(options.limit ?? 1_000);
+            return rows.map(toAgentSchedule);
+        },
+        async updateAgentSchedule(organizationId, id, patch) {
+            const set = { updatedAt: sql `clock_timestamp()` };
+            for (const key of ["state", "taskInput", "nextRunAt", "suspensionReason", "cancelledAt"]) {
+                if (patch[key] !== undefined)
+                    set[key] = patch[key];
+            }
+            const rows = await tx.update(agentSchedules).set(set).where(and(eq(agentSchedules.organizationId, organizationId), eq(agentSchedules.id, id))).returning({ id: agentSchedules.id });
+            return rows.length === 1;
+        },
+        async insertAgentScheduleTrigger(organizationId, record) {
+            const rows = await tx.insert(agentScheduleTriggers).values({
+                organizationId, scheduleId: record.scheduleId, slot: record.slot, runId: record.runId,
+            }).onConflictDoNothing().returning({ scheduleId: agentScheduleTriggers.scheduleId });
+            return rows.length === 1;
+        },
+        async insertAgentScheduleResumption(organizationId, record) {
+            await tx.insert(agentScheduleResumptions).values({
+                organizationId, scheduleId: record.scheduleId, resumedBy: record.resumedBy,
+                ...(record.resumedAt ? { resumedAt: record.resumedAt } : {}),
+            });
         },
     };
 }
