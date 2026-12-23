@@ -264,13 +264,13 @@ export function createWorkerCommands(deps) {
                 skills, leaseToken, attempt, memoryEpoch, activeTimeRemainingMs: Math.max(0, timeoutMs - activeMs),
                 progress: {
                     nextStepIndex: steps.length,
+                    // Only a worker gives a finish reason; reapRuns settles an abandoned step without one.
+                    lastSettledStepIndex: steps.findLast(step => step.settledAt !== null && step.finishReason !== null)?.stepIndex ?? null,
                     ...runTotals(steps),
                     proposals: (await tx.listRunProposalRefs(org, run.id)).map(({ id, kind, state, toolCallId }) => ({ proposalId: id, kind, state, toolCallId })),
                     toolCalls: calls.map(call => ({
-                        toolCallId: call.toolCallId, tool: call.tool, situation: call.situation, status: call.status, bytes: call.bytes,
-                        ...(call.situation === "approved"
-                            ? { stepIndex: call.stepIndex, argsCanonical: approved.get(call.toolCallId).arguments ?? {} }
-                            : {}),
+                        toolCallId: call.toolCallId, tool: call.tool, situation: call.situation, status: call.status, bytes: call.bytes, stepIndex: call.stepIndex,
+                        ...(call.situation === "approved" ? { argsCanonical: approved.get(call.toolCallId).arguments ?? {} } : {}),
                     })),
                     denied: calls.filter(call => call.situation === "denied").map(({ toolCallId }) => ({ toolCallId, reason: "denied" })),
                     expired: calls.filter(call => call.situation === "expired").map(({ toolCallId }) => ({ toolCallId, reason: "expired" })),

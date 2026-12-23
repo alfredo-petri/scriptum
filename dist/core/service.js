@@ -12,7 +12,7 @@ import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, queuedE
 import { descriptorHash, isFixedTool } from "./agents/tools.js";
 import { createScheduler, endAgentSchedule } from "./agents/scheduler.js";
 import { createWorkerCommands, runTotals } from "./agents/worker.js";
-import { bytes as jsonBytes, digest, effectiveLimits, id, isStorable, parseInput, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.js";
+import { bytes as jsonBytes, digest, effectiveLimits, id, inputJsonSchema, isStorable, parseInput, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.js";
 import { packageVersion } from "./version.js";
 const AGENTS_KEYS = new Set(["enabled", "retention", "allowedAutonomy", "requireApproval", "memory", "models", "tools"]);
 const AUTHORING_TOOL_NAMES = new Set([
@@ -3118,5 +3118,9 @@ export function createScriptum(options) {
     };
     return markAgentsRunner(service, {
         models: options.agents?.models, tools: options.agents?.tools, memory: options.agents?.memory, schedules: schedulesSupported,
+        now, maxTokensPerStep: agentLimits.maxTokensPerStep,
+        toolSchema: tool => inputJsonSchema({
+            read_task_variant: input.readTaskVariantArgs, propose_revision: input.proposeRevisionArgs, propose_translation: input.proposeTranslationArgs,
+        }[tool]),
     });
 }

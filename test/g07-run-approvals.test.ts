@@ -52,7 +52,7 @@ it("G07: an external call waits for a human, is actionable only after the step s
   const next = await f.claim(run.runId, { instance: 1 })
   expect(next).toMatchObject({ attempt: 2, activeTimeRemainingMs: 600_000 })
   expect(next.progress).toEqual({
-    nextStepIndex: 1, usage: { inputTokens: 100, outputTokens: 50 }, costMicros: 200, proposals: [], denied: [], expired: [],
+    nextStepIndex: 1, lastSettledStepIndex: 0, usage: { inputTokens: 100, outputTokens: 50 }, costMicros: 200, proposals: [], denied: [], expired: [],
     toolCalls: [{ toolCallId: "c", tool: "mcp:crm/send", situation: "approved", status: null, bytes: null, stepIndex: 0, argsCanonical: { note: "hi" } }],
   })
   const resumed = { runId: run.runId, leaseToken: next.leaseToken }

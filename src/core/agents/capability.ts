@@ -1,4 +1,5 @@
-import type { ModelRegistryPort, RunMemoryPort, ToolRegistryPort } from "../types.ts"
+import type { JsonObject, ModelRegistryPort, RunMemoryPort, ToolRegistryPort } from "../types.ts"
+import type { FixedTool } from "./tools.ts"
 
 /** Instance ports reachable only through the mark that `createScriptum` puts on its result. */
 export interface AgentPorts {
@@ -7,6 +8,11 @@ export interface AgentPorts {
   memory: RunMemoryPort | undefined
   /** The store of this instance keeps agent schedules. */
   schedules: boolean
+  /** Clock that produced the lease and approval instants of this instance. */
+  now(): Date
+  maxTokensPerStep: number
+  /** JSON Schema of a Scriptum tool, from the code and limits that validate its calls. */
+  toolSchema(tool: FixedTool): JsonObject
 }
 
 const AGENTS_RUNNER = Symbol("scriptum.agents-runner")

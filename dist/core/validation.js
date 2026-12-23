@@ -366,6 +366,8 @@ export function schemas(limits, languages) {
         }).strict(),
     };
 }
+/** JSON Schema of an input, always an object at the top level. */
+export const inputJsonSchema = (schema) => ({ ...z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }), type: "object" });
 export function zodIssues(error) {
     return error.issues.map(issue => ({ path: issue.path.join("."), message: issue.message }));
 }

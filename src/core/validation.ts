@@ -375,6 +375,10 @@ export function schemas(limits: Limits, languages: readonly string[]) {
   }
 }
 
+/** JSON Schema of an input, always an object at the top level. */
+export const inputJsonSchema = (schema: z.ZodType) =>
+  ({ ...z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }), type: "object" as const })
+
 export function zodIssues(error: z.ZodError): Issue[] {
   return error.issues.map(issue => ({ path: issue.path.join("."), message: issue.message }))
 }

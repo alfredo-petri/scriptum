@@ -1,0 +1,31 @@
+import { type ModelMessage, type ToolCallPart, type ToolModelMessage } from "ai";
+import type { ClaimedRun } from "../core/agents/views.ts";
+import type { JsonObject } from "../core/types.ts";
+import type { ToolReply } from "./tools.ts";
+type Progress = ClaimedRun["progress"];
+/** Instructions of the version, then those of its skills, exactly as they were written. */
+export declare const instructionsOf: ({ agentVersion, skills }: ClaimedRun) => string;
+export declare const briefing: (claim: ClaimedRun, note: string | null) => ModelMessage;
+export declare const reminder: (note: string) => ModelMessage;
+/** Saved conversation, or null when it is not one: the run then restarts from its task and progress. */
+export declare function restored(saved: unknown): ModelMessage[] | null;
+/** Plain JSON, detached from the live conversation. */
+export declare const savable: (messages: ModelMessage[]) => unknown;
+/** Calls of the model in the conversation, and which of them already have a result; a call alone never counts as answered. */
+export declare function callIndex(messages: ModelMessage[]): {
+    asked: Map<string, ToolCallPart>;
+    answered: Set<string>;
+};
+export interface Answer {
+    toolCallId: string;
+    toolName: string;
+    reply: ToolReply;
+}
+export declare const results: (answers: Answer[]) => ToolModelMessage;
+/** Restores a call whose conversation was lost, with the arguments that a person approved. */
+export declare const restoredCall: (toolCallId: string, toolName: string, input: JsonObject) => ModelMessage;
+/** Response of a step without the placeholder of the calls that still wait for a person. */
+export declare function withoutPending(messages: ModelMessage[], pending: ReadonlySet<string>): ModelMessage[];
+/** What earlier attempts did and this conversation does not show: outcomes only, never arguments or content. */
+export declare function progressNote(progress: Progress, shown: ReadonlySet<string>, name: (tool: string) => string): string | null;
+export {};

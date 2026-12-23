@@ -1,7 +1,6 @@
-import { z } from "zod";
 import { agentPorts } from "../core/agents/capability.js";
 import { AgentsCapabilityError } from "../core/agents/errors.js";
-import { effectiveLimits, schemas } from "../core/validation.js";
+import { effectiveLimits, inputJsonSchema, schemas } from "../core/validation.js";
 /** Tools that a host must confirm with a person: they withdraw content, stop work or erase data. */
 const DESTRUCTIVE = new Set(["unpublish", "archive_agent", "set_budget", "cancel_run", "purge_run"]);
 export function createAuthoringTools(scriptum, options) {
@@ -17,7 +16,7 @@ export function createAuthoringTools(scriptum, options) {
         name,
         title,
         description,
-        inputSchema: { ...z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }), type: "object" },
+        inputSchema: inputJsonSchema(schema),
         annotations: { readOnlyHint: kind === "read", destructiveHint: DESTRUCTIVE.has(name), idempotentHint: kind !== "write", openWorldHint: false },
         authoring: true,
         // The service validates `args`; the cast only hands them over.

@@ -21,6 +21,10 @@
     "./mcp": {
       "types": "./dist/mcp/index.d.ts",
       "default": "./dist/mcp/index.js"
+    },
+    "./ai": {
+      "types": "./dist/ai/index.d.ts",
+      "default": "./dist/ai/index.js"
     }
   },
   "files": [
@@ -51,12 +55,19 @@
     "@types/node": "26.6.12",
     "@types/pg": "8.23.1",
     "@vitest/coverage-v8": "4.1.12",
+    "ai": "7.1.16",
     "happy-dom": "21.0.4",
     "pg": "8.23.1",
     "typescript": "6.0.3",
     "vitest": "4.1.12"
   },
   "peerDependencies": {
+    "ai": "7.1.16",
     "pg": "^8.23.1"
+  },
+  "peerDependenciesMeta": {
+    "ai": {
+      "optional": true
+    }
   }
 }

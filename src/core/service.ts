@@ -72,7 +72,7 @@ import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, queuedE
 import { descriptorHash, isFixedTool } from "./agents/tools.ts"
 import { createScheduler, endAgentSchedule, type QueuedRun } from "./agents/scheduler.ts"
 import { createWorkerCommands, runTotals } from "./agents/worker.ts"
-import { bytes as jsonBytes, digest, effectiveLimits, id, isStorable, parseInput, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.ts"
+import { bytes as jsonBytes, digest, effectiveLimits, id, inputJsonSchema, isStorable, parseInput, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.ts"
 import { packageVersion } from "./version.ts"
 
 /**
@@ -3138,5 +3138,9 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
   }
   return markAgentsRunner(service, {
     models: options.agents?.models, tools: options.agents?.tools, memory: options.agents?.memory, schedules: schedulesSupported,
+    now, maxTokensPerStep: agentLimits.maxTokensPerStep,
+    toolSchema: tool => inputJsonSchema({
+      read_task_variant: input.readTaskVariantArgs, propose_revision: input.proposeRevisionArgs, propose_translation: input.proposeTranslationArgs,
+    }[tool]) as unknown as JsonObject,
   })
 }

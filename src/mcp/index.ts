@@ -1,9 +1,9 @@
-import { z } from "zod"
+import type { z } from "zod"
 import type { Scriptum } from "../core/service.ts"
 import { agentPorts } from "../core/agents/capability.ts"
 import { AgentsCapabilityError } from "../core/agents/errors.ts"
 import type { AgentScheduler, AgentsRunner, Context, Limits, Result } from "../core/types.ts"
-import { effectiveLimits, schemas } from "../core/validation.ts"
+import { effectiveLimits, inputJsonSchema, schemas } from "../core/validation.ts"
 
 /** JSON Schema of a tool's arguments (draft 2020-12), always an object at the top level. */
 export type ToolInputSchema = { type: "object"; [keyword: string]: unknown }
@@ -68,7 +68,7 @@ export function createAuthoringTools(
     name,
     title,
     description,
-    inputSchema: { ...z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }), type: "object" } as ToolInputSchema,
+    inputSchema: inputJsonSchema(schema),
     annotations: { readOnlyHint: kind === "read", destructiveHint: DESTRUCTIVE.has(name), idempotentHint: kind !== "write", openWorldHint: false },
     authoring: true,
     // The service validates `args`; the cast only hands them over.

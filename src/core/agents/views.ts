@@ -180,10 +180,12 @@ export interface ClaimedRun {
   activeTimeRemainingMs: number
   progress: {
     nextStepIndex: number
+    /** Last step that its own worker settled: the only one whose saved conversation may be loaded. Always set since 0.6.0. */
+    lastSettledStepIndex?: number | null
     usage: TokenUsage | null
     costMicros: number | null
     proposals: { proposalId: string; kind: "translation" | "revision"; state: ProposalState; toolCallId: string }[]
-    /** Approved calls still to consume also carry their original `stepIndex` and frozen `argsCanonical`. */
+    /** Every call carries the step that asked for it (since 0.6.0); approved ones still to consume also their frozen `argsCanonical`. */
     toolCalls: {
       toolCallId: string; tool: string; situation: RunToolCallRecord["situation"]; status: RunToolCallRecord["status"]; bytes: number | null
       stepIndex?: number; argsCanonical?: JsonObject
