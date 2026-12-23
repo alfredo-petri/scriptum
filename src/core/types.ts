@@ -1,3 +1,13 @@
+import type { StoreTransaction } from "./store.ts"
+import type { AgentProposalRecord, AgentRecord, AgentVersionRecord, ApprovalRecord, AgentScheduleRecord, BudgetPeriodRecord, BudgetScopeRecord, OrganizationRunRecord, RetentionAttemptRecord, RetentionCandidateRecord, RetentionDecisionRecord, RunAttemptRecord, RunCursorRecord, RunMemoryRecord, RunPatch, RunRecord, RunStepRecord, RunToolCallRecord, SkillRecord, SkillVersionRecord } from "./agents/contracts.ts"
+import type { RunLimits } from "./agents/lifecycle.ts"
+import type {
+  AgentSummary, AgentVersionDetail, BudgetView, CallRunToolInput, ClaimedRun, FinishedRun, FinishRunInput, LeaseInput, ListRunsInput, Page, ReapReport,
+  RecordedToolResult, RecordToolResultInput, RenewedLease, ReservedStep, ReserveStepInput, RunDetail, RunSummary, RunToolOutcome, SettledStep, SettleStepInput,
+  SkillSummary, SkillVersionDetail, StartedRun, StartRunInput,
+} from "./agents/views.ts"
+export type { AgentProposalRecord } from "./agents/contracts.ts"
+
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
 export type JsonObject = { [key: string]: JsonValue }
 
@@ -33,6 +43,8 @@ export interface ScriptumError {
   message: string
   retryable: boolean
   issues?: Issue[]
+  /** Closed conflict/access-denied reason (spec 004); absent for legacy errors. */
+  reason?: string
 }
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: ScriptumError }
@@ -60,6 +72,17 @@ export type PolicyAction =
   | "media.read"
   | "taxonomy.manage"
   | "taxonomy.read"
+  | "agent.read"
+  | "agent.manage"
+  | "agent.run"
+  | "run.read"
+  | "run.cancel"
+  | "run.approve"
+  | "run.execute"
+  | "run.purge"
+  | "revision.propose"
+  | "budget.read"
+  | "budget.manage"
 
 /** Language sent to the policy for organization-wide resources such as media; never an enabled language. */
 export const ANY_LANGUAGE = "*"
@@ -77,6 +100,10 @@ export interface AuthorizationRequest {
   postId?: string
   /** Policy version read by Scriptum before asking; the decision must reflect at least this version. */
   policyVersion: number
+  /** Optional Automation scope fields (additive emenda Q29). */
+  agentId?: string
+  agentVersionId?: string
+  runId?: string
 }
 
 /** Host authority. Called once per principal; delegated work needs every principal allowed. */
@@ -98,6 +125,48 @@ export type BlockSchemaResult =
   | { readonly value: unknown; readonly issues?: undefined }
   | { readonly issues: ReadonlyArray<{ readonly message: string; readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }> | undefined }> }
 
+export interface ScheduleRecord extends PublishInput {
+  id: string
+  organizationId: string
+  actorId: string
+  publishAt: Date
+  state: "scheduled" | "executed" | "cancelled" | "failed"
+}
+export type DueItemResult = DueOutcome | "internal_error"
+export interface DueItemReport {
+  result: DueItemResult
+  durationMs: number
+  policyAttempts: number
+  failureCode?: "access_denied" | "conflict"
+}
+/** Canonical UTC instant with six fractional digits: YYYY-MM-DDTHH:MM:SS.ffffffZ. */
+export type DueUtcInstant = string
+export interface DueCursorPosition {
+  publishAt: DueUtcInstant
+  id: string
+  organizationId: string
+}
+export interface DuePageRow extends ScheduleRecord {
+  dueKey: DueUtcInstant
+}
+export interface DuePage {
+  rows: DuePageRow[]
+  hasMore: boolean
+}
+export interface DueDetailedInput {
+  limit: number
+  rotation: { cursor: string | null }
+}
+export interface DueDetailedReport extends DueReport {
+  internal_error: number
+  examined: number
+  items: DueItemReport[]
+  rotation: { cursor: string | null; cycleComplete: boolean }
+}
+export interface DueRunner {
+  runDuePublicationsDetailed(input: DueDetailedInput): Promise<Result<DueDetailedReport>>
+}
+
 export interface TelemetryEvent {
   command: string
   /**
@@ -115,6 +184,8 @@ export interface TelemetryEvent {
   policyAttempts: number
   packageVersion: string
   usage?: TranslationUsage
+  due?: { result: DueItemResult; failureCode?: "access_denied" | "conflict" }
+  agent?: { provider: string; modelId: string }
 }
 
 export interface TelemetryPort {
@@ -151,6 +222,20 @@ export interface Limits {
   tableColumns: number
   /** Maximum page size of `listPublished` and `listEvents`. */
   pageSize: number
+  /** Optional S3a automation limits normalized by createScriptum. */
+  maxSteps?: number
+  maxOutputTokens?: number
+  maxCostMicros?: number
+  maxToolCalls?: number
+  maxAttempts?: number
+  timeoutMs?: number
+  maxRunAgeMs?: number
+  approvalMs?: number
+  allowedSeconds?: number
+  leaseMs?: number
+  retentionDays?: number
+  maxTokensPerStep?: number
+  maxPriceMicrosPerMillion?: number
 }
 
 /** Search metadata of one revision, in its language. */
@@ -277,21 +362,33 @@ export interface TranslationJob {
   limits: ExecutionLimits
 }
 
-export interface ProposalView {
+interface ProposalViewBase {
   proposalId: string
-  operationId: string
+  kind: "translation" | "revision"
   postId: string
-  sourceLanguage: string
-  sourceRevisionId: string
   targetLanguage: string
   targetBaseRevisionId: string | null
   agentVersion: string
+  agentId: string | null
+  agentVersionId: string | null
   state: ProposalState
   result: Content
-  usage: TranslationUsage
+  usage: TranslationUsage | null
   decidedBy: string | null
   acceptedRevisionId: string | null
 }
+interface TranslationProposalView extends ProposalViewBase {
+  kind: "translation"
+  operationId: string
+  sourceLanguage: string
+  sourceRevisionId: string
+  runId: string | null
+}
+interface RevisionProposalView extends ProposalViewBase {
+  kind: "revision"
+  runId: string
+}
+export type ProposalView = TranslationProposalView | RevisionProposalView
 
 export interface CompletionView {
   proposalId: string
@@ -396,6 +493,181 @@ export interface MediaInfo {
 }
 
 /** Host storage. Scriptum only asks whether a key exists and what it holds; it never uploads or builds URLs. */
+/** Marker of the optional Automation store capability (versioned, additive). */
+export const AGENTS_STORE: unique symbol = Symbol("scriptum.agents-store")
+
+export interface ModelRegistryPort {
+  describe(input: { organizationId: string; capability: string }): Promise<{
+    provider: string
+    modelId: string
+    maxOutputTokens: number
+    pricing: { inputMicrosPerMillion: number; outputMicrosPerMillion: number }
+  } | null>
+}
+
+export interface ToolRegistryPort {
+  describe(input: { organizationId: string; toolId: string }): Promise<{
+    toolId: string
+    source: "host" | "mcp"
+    server?: string
+    effect: "read" | "external"
+    inputSchema: JsonObject
+    description?: string
+    authoring: boolean
+  } | null>
+}
+
+export interface RunMemoryPort {
+  fence(input: { organizationId: string; runId: string; memoryEpoch: number }): Promise<void>
+  load(input: { organizationId: string; runId: string; stepIndex: number; memoryEpoch: number }): Promise<unknown | null>
+  save(input: { organizationId: string; runId: string; stepIndex: number; messages: unknown; memoryEpoch: number }): Promise<void>
+  remove(input: { organizationId: string; runId: string; fenceEpoch: number }): Promise<void>
+}
+
+export interface AgentsStoreTransaction extends StoreTransaction {
+  /** False when the key already exists in the organization. */
+  insertSkill(organizationId: string, record: SkillRecord): Promise<boolean>
+  getSkill(organizationId: string, id: string): Promise<SkillRecord | null>
+  listSkills(organizationId: string): Promise<SkillRecord[]>
+  lockSkill(organizationId: string, id: string): Promise<SkillRecord | null>
+  insertSkillVersion(organizationId: string, record: SkillVersionRecord): Promise<void>
+  getSkillVersion(organizationId: string, id: string): Promise<SkillVersionRecord | null>
+  getLatestSkillVersionNumber(organizationId: string, skillId: string): Promise<number>
+  getSkillVersionByNumber(organizationId: string, skillId: string, number: number): Promise<SkillVersionRecord | null>
+  /** False when the key already exists in the organization. */
+  insertAgent(organizationId: string, record: AgentRecord): Promise<boolean>
+  getAgent(organizationId: string, id: string): Promise<AgentRecord | null>
+  listAgents(organizationId: string): Promise<AgentRecord[]>
+  lockAgent(organizationId: string, id: string, mode: "update" | "share"): Promise<AgentRecord | null>
+  insertAgentVersion(organizationId: string, record: AgentVersionRecord): Promise<void>
+  getAgentVersion(organizationId: string, id: string): Promise<AgentVersionRecord | null>
+  getLatestAgentVersionNumber(organizationId: string, agentId: string): Promise<number>
+  setAgentCurrentVersion(organizationId: string, agentId: string, versionId: string | null): Promise<void>
+  archiveAgent(organizationId: string, agentId: string): Promise<boolean>
+  insertAgentProposal(organizationId: string, proposal: AgentProposalRecord): Promise<void>
+  getAgentProposal(organizationId: string, proposalId: string, lock: boolean): Promise<AgentProposalRecord | null>
+  decideAgentProposal(organizationId: string, proposalId: string, state: ProposalState, decidedBy: string | null, acceptedRevisionId: string | null): Promise<void>
+  staleDependentAgentProposals(organizationId: string, postId: string, language: string): Promise<string[]>
+  listAgentProposalsByRun(organizationId: string, runId: string): Promise<AgentProposalRecord[]>
+  /** Same rows and order as `listAgentProposalsByRun`, without the proposed content. */
+  listRunProposalRefs(organizationId: string, runId: string): Promise<(Pick<AgentProposalRecord, "id" | "kind" | "state" | "operationId"> & { toolCallId: string })[]>
+  getRunMemory(organizationId: string, runId: string, lock: boolean): Promise<RunMemoryRecord | null>
+  insertRunMemory(organizationId: string, runId: string): Promise<void>
+  updateRunMemoryRequired(organizationId: string, runId: string, required: boolean): Promise<void>
+  incrementRunMemoryEpoch(organizationId: string, runId: string): Promise<number>
+  sealRunMemory(organizationId: string, runId: string): Promise<number>
+  getBudgetScope(organizationId: string, agentId: string | null, lock: boolean): Promise<BudgetScopeRecord | null>
+  insertBudgetScope(organizationId: string, agentId: string | null, limitMicros: number | null): Promise<BudgetScopeRecord>
+  updateBudgetScope(organizationId: string, agentId: string | null, limitMicros: number | null): Promise<void>
+  getBudgetPeriod(organizationId: string, agentId: string | null, period: string, lock: boolean): Promise<BudgetPeriodRecord | null>
+  insertBudgetPeriod(organizationId: string, agentId: string | null, period: string, limitMicros: number | null): Promise<BudgetPeriodRecord>
+  updateBudgetPeriod(organizationId: string, id: number, patch: { limitMicros?: number | null; settledMicros?: number; reservedMicros?: number }): Promise<void>
+  /** Adds to the totals with exact database arithmetic; the reserved total never goes below zero. */
+  shiftBudgetPeriod(organizationId: string, id: number, delta: { settledMicros: number; reservedMicros: number }): Promise<void>
+  insertBudgetLedger(organizationId: string, entry: { agentId: string | null; period: string; runId: string | null; kind: "reserve" | "settle" | "release" | "debit"; amountMicros: number }): Promise<void>
+  findRunByIntent(organizationId: string, delegatorId: string, intentId: string): Promise<RunRecord | null>
+  insertRun(organizationId: string, record: RunRecord): Promise<boolean>
+  getRun(organizationId: string, runId: string, lock: "read" | "share" | "update"): Promise<RunRecord | null>
+  insertRetentionDecision(organizationId: string, decision: RetentionDecisionRecord): Promise<void>
+  getRetentionDecision(organizationId: string, runId: string, lock: boolean): Promise<RetentionDecisionRecord | null>
+  getRetentionDecisionById(organizationId: string, decisionId: string, lock: boolean): Promise<RetentionDecisionRecord | null>
+  confirmRetentionRemoval(organizationId: string, decisionId: string): Promise<void>
+  completeRetentionDecision(organizationId: string, decisionId: string): Promise<void>
+  listRunsForRetention(organizationId: string, limit: number): Promise<RunRecord[]>
+  listRetentionCandidates(organizationId: string, options: { cutoff: Date; after: { endedAt: string; id: string } | null; limit: number }): Promise<{ rows: RetentionCandidateRecord[]; hasMore: boolean }>
+  updateRun(organizationId: string, runId: string, patch: RunPatch): Promise<boolean>
+  incrementRunAttempt(organizationId: string, runId: string): Promise<number>
+  listRuns(organizationId: string, options: { limit: number; after: { createdAt: string; id: string } | null; agentId?: string | null; agentVersionId?: string | null; language?: string | null; state?: string | null; endReason?: string | null }): Promise<RunCursorRecord[]>
+  /** Active runs plus final runs that still hold an open reservation, in (organization_id, run_id) order. */
+  listRunsForReap(after: { organizationId: string; runId: string } | null, limit: number): Promise<OrganizationRunRecord[]>
+  markRunPurged(organizationId: string, runId: string, purgedAt: Date): Promise<void>
+  clearRunApprovalArguments(organizationId: string, runId: string): Promise<void>
+  insertRunAttempt(organizationId: string, record: RunAttemptRecord): Promise<void>
+  getRunAttempt(organizationId: string, runId: string, attempt: number, lock: boolean): Promise<RunAttemptRecord | null>
+  listRunAttempts(organizationId: string, runId: string, lock?: boolean): Promise<RunAttemptRecord[]>
+  renewRunAttempt(organizationId: string, runId: string, attempt: number, leaseExpiresAt: Date): Promise<boolean>
+  endRunAttempt(organizationId: string, runId: string, attempt: number, endedAt: Date, endReason: string | null): Promise<boolean>
+  insertRunStep(organizationId: string, runId: string, record: RunStepRecord): Promise<boolean>
+  getRunStep(organizationId: string, runId: string, stepIndex: number, lock?: boolean): Promise<RunStepRecord | null>
+  listRunSteps(organizationId: string, runId: string, lock?: boolean): Promise<RunStepRecord[]>
+  settleRunStep(organizationId: string, runId: string, stepIndex: number, patch: { costMicros: number; inputTokens: number | null; outputTokens: number | null; durationMs: number | null; finishReason: string | null; settledAt: Date }): Promise<boolean>
+  insertRunToolCall(organizationId: string, runId: string, record: Omit<RunToolCallRecord, "runId" | "createdAt" | "updatedAt">): Promise<boolean>
+  getRunToolCall(organizationId: string, runId: string, toolCallId: string, lock?: boolean): Promise<RunToolCallRecord | null>
+  listRunToolCalls(organizationId: string, runId: string, lock?: boolean): Promise<RunToolCallRecord[]>
+  updateRunToolCall(organizationId: string, runId: string, toolCallId: string, patch: { situation?: RunToolCallRecord["situation"]; status?: RunToolCallRecord["status"]; bytes?: number | null }): Promise<boolean>
+  insertApproval(organizationId: string, record: ApprovalRecord): Promise<void>
+  getApproval(organizationId: string, approvalId: string, lock: boolean): Promise<ApprovalRecord | null>
+  findApprovalByToolCall(organizationId: string, runId: string, toolCallId: string, lock: boolean): Promise<ApprovalRecord | null>
+  listRunApprovals(organizationId: string, runId: string, lock?: boolean): Promise<ApprovalRecord[]>
+  decideApproval(organizationId: string, approvalId: string, state: "approved" | "denied" | "expired" | "cancelled", decidedBy: string | null, decidedAt: Date | null): Promise<boolean>
+  cancelPendingApprovals(organizationId: string, runId: string): Promise<number>
+  insertRetentionAttempt(organizationId: string, record: RetentionAttemptRecord): Promise<void>
+  getCurrentRetentionAttempt(organizationId: string, runId: string, lock: boolean): Promise<RetentionAttemptRecord | null>
+  getLatestRetentionAttemptNumber(organizationId: string, runId: string): Promise<number>
+  supersedeRetentionAttempt(organizationId: string, attemptId: string, at: Date): Promise<boolean>
+  completeRetentionAttempt(organizationId: string, attemptId: string, at: Date): Promise<boolean>
+  lockBudgetScope(organizationId: string, agentId: string | null): Promise<BudgetScopeRecord | null>
+  insertAgentSchedule(organizationId: string, record: AgentScheduleRecord): Promise<void>
+  getAgentSchedule(organizationId: string, id: string, lock: "read" | "update" | "skip"): Promise<AgentScheduleRecord | null>
+  listAgentSchedules(organizationId: string, options?: { limit?: number; after?: { id: string } | null }): Promise<AgentScheduleRecord[]>
+  updateAgentSchedule(organizationId: string, id: string, patch: { state?: AgentScheduleRecord["state"]; taskInput?: null; nextRunAt?: Date | null; suspensionReason?: string | null; cancelledAt?: Date | null }): Promise<boolean>
+  insertAgentScheduleTrigger(organizationId: string, record: { scheduleId: string; slot: Date; runId: string }): Promise<boolean>
+  insertAgentScheduleResumption(organizationId: string, record: { scheduleId: string; resumedAt?: Date; resumedBy: string }): Promise<void>
+}
+
+export interface AgentsStore {
+  readonly [AGENTS_STORE]: { version: 1; primitives: readonly string[] }
+  transaction<T>(work: (tx: AgentsStoreTransaction) => Promise<T>): Promise<T>
+}
+
+/** Automation commands and host calls of 0.5.0, returned by `createScriptum` next to the editorial commands. */
+export interface AgentsRunner {
+  createSkill(ctx: Context, input: { key: string; name: string }): Promise<Result<{ skillId: string }>>
+  createSkillVersion(ctx: Context, input: { skillId: string; expectedLatestNumber: number; instructions: string; requiredTools?: string[] }): Promise<Result<{ skillVersionId: string; number: number }>>
+  createAgent(ctx: Context, input: { key: string; name: string; description?: string }): Promise<Result<{ agentId: string }>>
+  /** Freezes the described tools; the version is immutable and starts inactive. */
+  createAgentVersion(ctx: Context, input: {
+    agentId: string; expectedLatestNumber: number; instructions: string; skillVersionIds?: string[]; model: { capability: string }
+    tools?: string[]; autonomy: "supervised" | "propose"; outputs?: ("translation" | "revision")[]; limits?: Partial<RunLimits>
+  }): Promise<Result<{ agentVersionId: string; number: number }>>
+  activateAgentVersion(ctx: Context, input: { agentId: string; agentVersionId: string; expectedCurrentVersionId: string | null }): Promise<Result<{ agentId: string; currentVersionId: string | null }>>
+  /** Blocks the agent at once; `reapRuns` ends its waiting runs in batches. */
+  archiveAgent(ctx: Context, input: { agentId: string; expectedCurrentVersionId: string | null }): Promise<Result<{ agentId: string; state: "archived" }>>
+  getAgent(ctx: Context, input: { agentId: string }): Promise<Result<AgentSummary>>
+  listAgents(ctx: Context, input: { cursor?: string | null; limit?: number }): Promise<Result<Page<AgentSummary>>>
+  getAgentVersion(ctx: Context, input: { agentVersionId: string }): Promise<Result<AgentVersionDetail>>
+  listSkills(ctx: Context, input: { cursor?: string | null; limit?: number }): Promise<Result<Page<SkillSummary>>>
+  getSkillVersion(ctx: Context, input: { skillVersionId: string }): Promise<Result<SkillVersionDetail>>
+  /** Monthly ceiling of the organization, or of one agent; `null` removes it. */
+  setBudget(ctx: Context, input: { agentId?: string | null; limitMicros: number | null; expectedLimitMicros: number | null }): Promise<Result<BudgetView>>
+  getBudget(ctx: Context, input: { agentId?: string | null; period?: string }): Promise<Result<BudgetView>>
+  startRun(ctx: Context, input: StartRunInput): Promise<Result<StartedRun>>
+  getRun(ctx: Context, input: { runId: string }): Promise<Result<RunDetail>>
+  /** Metadata only: never the task input, arguments, approvals or proposals. */
+  listRuns(ctx: Context, input: ListRunsInput): Promise<Result<Page<RunSummary>>>
+  cancelRun(ctx: Context, input: { runId: string }): Promise<Result<{ runId: string; state: "cancelled" }>>
+  decideApproval(ctx: Context, input: { approvalId: string; decision: "approved" | "denied" }): Promise<Result<{ approvalId: string; state: "approved" | "denied" }>>
+  /** Delegated worker: takes a new attempt with its own lease and returns the frozen task and progress. */
+  claimRun(ctx: Context, input: { runId: string; leaseMs?: number }): Promise<Result<ClaimedRun>>
+  renewLease(ctx: Context, input: LeaseInput): Promise<Result<RenewedLease>>
+  /** Reserve before every model call and cap its output at `grantedMaxOutputTokens`. */
+  reserveStep(ctx: Context, input: ReserveStepInput): Promise<Result<ReservedStep>>
+  /** Settle after every model call; check `run.state` before the next step. */
+  settleStep(ctx: Context, input: SettleStepInput): Promise<Result<SettledStep>>
+  callRunTool(ctx: Context, input: CallRunToolInput): Promise<Result<RunToolOutcome>>
+  /** Concludes a host or MCP call: status and size, never the output. */
+  recordToolResult(ctx: Context, input: RecordToolResultInput): Promise<Result<RecordedToolResult>>
+  finishRun(ctx: Context, input: FinishRunInput): Promise<Result<FinishedRun>>
+  /** Call before the first `RunMemoryPort.save`, so retention knows that there is memory to remove. */
+  registerMemoryWrite(ctx: Context, input: { runId: string; leaseToken: string; attempt: number }): Promise<Result<{ memoryEpoch: number }>>
+  purgeRun(ctx: Context, input: { runId: string }): Promise<Result<{ runId: string; purged: true; alreadyPurged: boolean }>>
+  /** Host call without a context: purges run content past `limits.retentionDays` in one organization. */
+  runDataRetention(input: { organizationId: string; limit?: number; cursor?: string | null }): Promise<Result<{ purged: number; deferred: number; skipped: number; unavailable: number; internal_error: number; cursor: string | null }>>
+  recoverRetention(input: { organizationId: string; runId: string }): Promise<Result<{ runId: string; purged: true; alreadyPurged: boolean }>>
+  /** Host call without a context: expired leases, deadlines, approvals and orphan reservations. */
+  reapRuns(input: { limit?: number; cursor?: string | null }): Promise<Result<ReapReport>>
+}
+
 export interface MediaStoragePort {
   stat(input: { organizationId: string; key: string }): MediaInfo | null | Promise<MediaInfo | null>
 }

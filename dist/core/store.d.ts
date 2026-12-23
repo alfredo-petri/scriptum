@@ -1,4 +1,4 @@
-import type { AgentReference, Content, ExecutionLimits, JsonObject, OperationStatus, ProposalState, MediaInfo, MediaUsage, PublishInput, RevisionState, Seo, TermAssignment, TermKind, TranslationUsage } from "./types.ts";
+import type { AgentReference, Content, ExecutionLimits, JsonObject, OperationStatus, ProposalState, MediaInfo, MediaUsage, RevisionState, Seo, ScheduleRecord, TermAssignment, TermKind, TranslationUsage } from "./types.ts";
 export type DocumentFormat = "host" | "tiptap@1";
 export interface RevisionRecord extends Content {
     id: string;
@@ -86,13 +86,7 @@ export interface ProposalRecord {
     decidedBy: string | null;
     acceptedRevisionId: string | null;
 }
-export interface ScheduleRecord extends PublishInput {
-    id: string;
-    organizationId: string;
-    actorId: string;
-    publishAt: Date;
-    state: "scheduled" | "executed" | "cancelled" | "failed";
-}
+export type { ScheduleRecord } from "./types.ts";
 export interface PublicationRecord {
     postId: string;
     language: string;
@@ -134,6 +128,8 @@ export interface StoreTransaction {
     }): Promise<void>;
     removePublication(org: string, publication: PublicationRecord, actorId: string): Promise<void>;
     listDue(now: Date, limit: number): Promise<ScheduleRecord[]>;
+    /** Optional additive 0.5.0 primitive: page due schedules in (publish_at, id, organization_id) order up to `limit` rows. */
+    listDuePage?(cutoff: import("./types.ts").DueUtcInstant, after: import("./types.ts").DueCursorPosition | null, limit: number): Promise<import("./types.ts").DuePage>;
     getSchedule(org: string, id: string, lock: "read" | "update" | "skip"): Promise<ScheduleRecord | null>;
     insertSchedule(row: ScheduleRecord): Promise<boolean>;
     finishSchedule(org: string, id: string, state: Exclude<ScheduleRecord["state"], "scheduled">, failureCode: string | null): Promise<void>;

@@ -10,6 +10,7 @@ import type {
   PublishInput,
   RevisionState,
   Seo,
+  ScheduleRecord,
   TermAssignment,
   TermKind,
   TranslationUsage,
@@ -111,13 +112,7 @@ export interface ProposalRecord {
   acceptedRevisionId: string | null
 }
 
-export interface ScheduleRecord extends PublishInput {
-  id: string
-  organizationId: string
-  actorId: string
-  publishAt: Date
-  state: "scheduled" | "executed" | "cancelled" | "failed"
-}
+export type { ScheduleRecord } from "./types.ts"
 
 export interface PublicationRecord {
   postId: string
@@ -165,6 +160,8 @@ export interface StoreTransaction {
 
   removePublication(org: string, publication: PublicationRecord, actorId: string): Promise<void>
   listDue(now: Date, limit: number): Promise<ScheduleRecord[]>
+  /** Optional additive 0.5.0 primitive: page due schedules in (publish_at, id, organization_id) order up to `limit` rows. */
+  listDuePage?(cutoff: import("./types.ts").DueUtcInstant, after: import("./types.ts").DueCursorPosition | null, limit: number): Promise<import("./types.ts").DuePage>
   getSchedule(org: string, id: string, lock: "read" | "update" | "skip"): Promise<ScheduleRecord | null>
   insertSchedule(row: ScheduleRecord): Promise<boolean>
   finishSchedule(org: string, id: string, state: Exclude<ScheduleRecord["state"], "scheduled">, failureCode: string | null): Promise<void>

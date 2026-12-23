@@ -1,6 +1,6 @@
 # API reference
 
-Public contract of `@alfredo-petri/scriptum` v0.4.2. Everything not listed here is internal.
+Public contract of `@alfredo-petri/scriptum` v0.5.0. Everything not listed here is internal.
 
 ## Imports
 
@@ -24,6 +24,7 @@ import { createAuthoringTools } from "@alfredo-petri/scriptum/mcp"              
 | `seoImageTypes` | no | Allowed MIME patterns for SEO images, default `["image/*"]`. |
 | `telemetry` | no | [Telemetry port](#telemetry). |
 | `limits` | no | Overrides for [limits](#limits). |
+| `agents` | no | [Automation](agents.md#enable-agents): `enabled`, model and tool registries, autonomy, extra approvals, memory. Off by default. |
 | `checkpoint` | no | **Deprecated** test hook; wrap the `Store` port instead. Removed in a later minor release. |
 
 Registry schemas (`attrs`, demo `props`) must accept stored values unchanged: keys they would drop or values they would transform are refused. The deprecated `blocks` validator only reports issues, so use a strict schema there or stripped keys are still stored.
@@ -65,21 +66,67 @@ Every command takes `(context, input)` and resolves to a `Result`. Inputs are va
 | `registerMedia` | `key` | `{ key, mimeType, bytes, width?, height?, created }` |
 | `getMediaUsage` | `key` | `{ key, revisions, publications }` in languages you may read |
 
-Host calls without a context (not commands, not MCP tools): `scriptum.runDuePublications({ limit })` ([scheduling](publishing.md#scheduling-and-withdrawal)),  `scriptum.advancePolicyVersion(organizationId)` ([revocation](#revocation)) and `scriptum.listEvents({ organizationId, after, limit? })` ([events](#events)).
+### Automation commands
+
+Available with `agents: { enabled: true }`; the [agent guide](agents.md) explains the flow. Types are inferred from the service; `createScriptum` returns `Scriptum & DueRunner & AgentsRunner`.
+
+| Command | Actor and policy | Input | Success value |
+| --- | --- | --- | --- |
+| `createSkill` | person, `agent.manage` | `key`, `name` | `{ skillId }` |
+| `createSkillVersion` | person, `agent.manage` | `skillId`, `expectedLatestNumber`, `instructions`, `requiredTools?` | `{ skillVersionId, number }` |
+| `createAgent` | person, `agent.manage` | `key`, `name`, `description?` | `{ agentId }` |
+| `createAgentVersion` | person, `agent.manage` | `agentId`, `expectedLatestNumber`, `instructions`, `skillVersionIds?`, `model: { capability }`, `tools?`, `autonomy`, `outputs?`, `limits?` | `{ agentVersionId, number }` |
+| `activateAgentVersion` | person, `agent.manage` | `agentId`, `agentVersionId`, `expectedCurrentVersionId` or `null` | `{ agentId, currentVersionId }` |
+| `archiveAgent` | person, `agent.manage` | `agentId`, `expectedCurrentVersionId` or `null` | `{ agentId, state }` |
+| `getAgent`, `getAgentVersion`, `getSkillVersion` | not delegated, `agent.read` | the ID | the record |
+| `listAgents`, `listSkills` | not delegated, `agent.read` | `cursor?`, `limit?` | `{ items, cursor }` |
+| `setBudget` | person, `budget.manage` | `agentId?`, `limitMicros` or `null`, `expectedLimitMicros` or `null` | `{ agentId, period, limitMicros, settledMicros, reservedMicros }` |
+| `getBudget` | person, `budget.read` | `agentId?`, `period?` (`YYYY-MM`, UTC) | same as above |
+| `startRun` | person, `agent.run`, plus `revision.edit` and the task reads, or `translation.request` and `source.read` | `agentId`, `agentVersionId?`, `intentId`, `task`, `limits?` | `{ runId, state, agentId, agentVersionId }` |
+| `getRun` | person, `run.read` | `runId` | history, usage, approvals and proposals |
+| `listRuns` | person, `run.read` | `cursor?`, `limit?`, `agentId?`, `agentVersionId?`, `language?`, `state?`, `endReason?` | `{ items, cursor }`, metadata only |
+| `cancelRun` | person, `run.cancel` | `runId` | `{ runId, state }` |
+| `decideApproval` | person, `run.approve` and the task reads | `approvalId`, `decision` (`approved`, `denied`) | `{ approvalId, state }` |
+| `purgeRun` | person, `run.purge` and the task reads | `runId` | `{ runId, purged, alreadyPurged }` |
+| `claimRun` | [delegated worker](agents.md#permissions-of-a-run) | `runId`, `leaseMs?` | `{ snapshot, agentVersion, skills, leaseToken, attempt, memoryEpoch, activeTimeRemainingMs, progress }` |
+| `renewLease` | delegated worker | `runId`, `leaseToken` | `{ leaseExpiresAt, activeTimeRemainingMs }` |
+| `reserveStep` | delegated worker | `runId`, `leaseToken`, `stepIndex`, `estimatedInputTokens` | `{ stepIndex, reservedMicros, grantedMaxOutputTokens }` |
+| `settleStep` | delegated worker | `runId`, `leaseToken`, `stepIndex`, `usage` or `null`, `durationMs`, `finishReason` | `{ stepIndex, costMicros, reservedMicros, run }` |
+| `callRunTool` | delegated worker | `runId`, `leaseToken`, `stepIndex`, `toolCallId`, `tool`, `args?`, `inputError?` | [one of four kinds](agents.md#worker-protocol) |
+| `recordToolResult` | delegated worker | `runId`, `leaseToken`, `toolCallId`, `status` (`ok`, `error`, `timeout`), `bytes` (0 to 2,147,483,647) | `{ toolCallId, status, bytes, run }` |
+| `finishRun` | delegated worker | `runId`, `leaseToken`, `outcome` (`succeeded`, `failed`), `code?` | `{ runId, state, endReason }` |
+| `registerMemoryWrite` | delegated worker | `runId`, `leaseToken`, `attempt` | `{ memoryEpoch }` |
+
+Catalog and budget actions are asked with `language: "*"`; run actions with the target language of the task. `finishReason` is `stop`, `length`, `content-filter`, `tool-calls`, `error` or `other`. `finishRun` accepts `code` only for a failed run: `model_error`, `tool_error`, `invalid_output`, `worker_error`, `tool_changed` or `invalid_input`. `costMicros` is `null` only when a manually edited row is outside the safe integer range.
+
+### Host calls
+
+Host calls without a context (not commands, not MCP tools): `scriptum.runDuePublications({ limit })` and `scriptum.runDuePublicationsDetailed({ limit, rotation: { cursor } })` ([scheduling](publishing.md#scheduling-and-withdrawal)), `scriptum.advancePolicyVersion(organizationId)` ([revocation](#revocation)), `scriptum.listEvents({ organizationId, after, limit? })` ([events](#events)), and the [agent jobs](agents.md#host-jobs) `reapRuns`, `runDataRetention` and `recoverRetention`.
 
 ## Results and errors
 
-`{ ok: true, value }` or `{ ok: false, error: { code, message, retryable, issues? } }`. Map codes to your transport yourself:
+`{ ok: true, value }` or `{ ok: false, error: { code, message, retryable, issues?, reason? } }`. Map codes to your transport yourself:
 
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | `invalid_input` | Validation, block registry, media references, limits, cursors or frozen usage limits failed (`issues` lists paths). | Fix the input. |
-| `access_denied` | The policy refused, the action needs a human, or a delegated context tried anything but its translation job. | Do not retry as is. |
+| `access_denied` | The policy refused, the action needs a human, or a delegated context tried anything but its translation job or its run. | Do not retry as is. |
 | `not_found` | Unknown in this organization (including IDs of other organizations). | — |
 | `conflict` | Base revision, state, publication or slug changed. | Reload, compare, resubmit. |
 | `key_conflict` | Same operation key with a different payload. | Regenerate explicitly or fix the request. |
 | `stale` | The proposal's source or target moved. | Request a new translation. |
 | `unavailable` | Transient persistence failure, unreachable policy or media storage, or policy churn (`retryable: true`). | Retry the same intent. |
+
+`reason` appears only in automation commands, from a closed list. For `conflict` it is the `endReason` of a run that already ended (or ends with this call), or one of `lease`, `settled`, `awaiting_approval`, `not_awaiting_approval`, `not_allowed`, `budget_unconfigured` and `claim` (a purge is running). For `access_denied` it is only `revoked`: the person or the delegation behind the run lost access. A refused caller never gets a reason.
+
+| `reason` | What to do |
+| --- | --- |
+| `lease` | Stop this attempt and drop what was not confirmed; claim again. |
+| `settled` | The step was already closed or has no reservation; claim again to read the progress. |
+| `awaiting_approval`, `not_awaiting_approval` | Wait for the decisions, or for the worker to settle the step. |
+| `not_allowed` | The call was never allowed, or is a Scriptum tool: do not record a result. |
+| `budget_unconfigured` | Set the organization budget; the run can continue. |
+| an `endReason` | The run is over. |
 
 Errors never echo content or identifiers from other organizations. Programming errors (for example a broken store) are thrown, not returned, and reported to telemetry as `internal_error`.
 
@@ -92,6 +139,7 @@ Commands that act on stored content load it before asking the policy, because th
 - `acceptProposal`: context → input → human → **proposal lookup** (`not_found`) → **validation of its result** against the current registry (`invalid_input`) → policy → state (`stale`, `conflict`).
 - `restoreRevision`: context → input → human → **revision lookup** in that post and language (`not_found`) → **validation of its content** against the current registry (`invalid_input`) → policy → state (`conflict`).
 - `getProposal`, `rejectProposal`, `getTranslationJob`, `completeTranslation` and `regenerateTranslation` also look up the proposal or operation before the policy.
+- `getRun`, `cancelRun`, `decideApproval`, `purgeRun` and the worker commands look up the run before the policy. `callRunTool` validates the tool arguments only after authorization, state and lease, so a refused caller cannot spend the tool calls of a run.
 
 ### What an answer reveals
 
@@ -115,13 +163,13 @@ const policy: PolicyPort = {
 }
 ```
 
-`principal` is `{ type: "actor", id, kind }`, `{ type: "executor", id }` or `{ type: "delegation", id, delegatorId, executorId }`. Actions: `post.create`, `revision.read`, `revision.edit`, `revision.submit`, `revision.approve`, `publication.publish`, `publication.read`, `source.read`, `translation.request`, `translation.complete`, `proposal.read`, `proposal.decide`, `media.register`, `media.read`, `taxonomy.read`, `taxonomy.manage`, `publication.schedule` and `publication.unpublish`. Each command asks for every action it needs, per language — for example `acceptProposal` needs `proposal.decide` and `revision.edit` on the target and `source.read` on the source; `restoreRevision` needs `revision.edit`; `compareRevisions` and `listVariants` need `revision.read`.
+`principal` is `{ type: "actor", id, kind }`, `{ type: "executor", id }` or `{ type: "delegation", id, delegatorId, executorId }`. Actions: `post.create`, `revision.read`, `revision.edit`, `revision.submit`, `revision.approve`, `publication.publish`, `publication.read`, `source.read`, `translation.request`, `translation.complete`, `proposal.read`, `proposal.decide`, `media.register`, `media.read`, `taxonomy.read`, `taxonomy.manage`, `publication.schedule` and `publication.unpublish`, plus the automation actions `agent.read`, `agent.manage`, `agent.run`, `run.read`, `run.cancel`, `run.approve`, `run.execute`, `run.purge`, `revision.propose`, `budget.read` and `budget.manage`. Requests about runs also carry `agentId`, `agentVersionId` and `runId`, so you can limit a delegation to one agent. Each command asks for every action it needs, per language — for example `acceptProposal` needs `proposal.decide` and `revision.edit` on the target and `source.read` on the source; `restoreRevision` needs `revision.edit`; `compareRevisions` and `listVariants` need `revision.read`.
 
 Media belongs to the organization, not to a language: `media.register` and `media.read` are asked with the sentinel `language: "*"`, which is never an enabled language. A policy that compares the language with a list denies it unless you add `*`.
 
 Throwing returns `unavailable` without effect. `postId` is set whenever the post is known; for `getPublished` by slug, Scriptum resolves the slug first and asks about that post, then checks that the slug still points to it.
 
-**Permissive policies:** a policy that allows everything by default (like `() => true`) grants every new action of each release, such as `media.register` in 0.3.0. List the actions you allow explicitly, as the [quickstart](quickstart.md) does, and review new ones in the [release notes](releases.md).
+**Permissive policies:** a policy that allows everything by default (like `() => true`) grants every new action of each release, such as `media.register` in 0.3.0 or `run.approve` in 0.5.0. List the actions you allow explicitly, as the [quickstart](quickstart.md) does, and review new ones in the [release notes](releases.md).
 
 ## Revocation
 
@@ -136,9 +184,9 @@ Reads that filter instead of failing (`listVariants`, `listPublished`, `getMedia
 
 ## Telemetry
 
-`telemetry.record(event)` uses `command`, `outcome` (`ok`, an error code, or `internal_error` for an unexpected programming error), `durationMs`, `policyAttempts`, `packageVersion` and, for completions, the reported `usage`. Events never carry titles, slugs, blocks, media keys, prompts, organization, post, schedule or actor IDs, language, error messages or cursors. Forward them to OpenTelemetry or your metrics backend.
+`telemetry.record(event)` uses `command`, `outcome` (`ok`, an error code, or `internal_error` for an unexpected programming error), `durationMs`, `policyAttempts`, `packageVersion` and, for completions and `settleStep`, the `usage`. Worker commands of a run add `agent: { provider, modelId }` with the frozen model, except a refused `callRunTool`, which reports only the base fields. Events never carry titles, slugs, blocks, media keys, prompts, organization, post, schedule or actor IDs, language, error messages or cursors. Forward them to OpenTelemetry or your metrics backend.
 
-Commands emit one event. `runDuePublications` also emits one invocation event `command: "runDuePublications"` and one event `command: "runDuePublications.item"` per examined item, with no `usage`. Invocation `policyAttempts` is 0; item `policyAttempts` counts the policy decisions for that item (1–3, or 0 before asking). Item `outcome` is `ok` for executed or skipped items, `access_denied`/`conflict` for the terminal failed outcome, `unavailable` for transient failure and `internal_error` for an unexpected defect; the unexpected defect remains counted in the legacy report's `unavailable` while telemetry separates it from transient failures. Invocation outcomes are `ok` (batch finished, even with failed items), `invalid_input` (no listing), `unavailable` (transient listing error returned as retryable `unavailable`) or `internal_error` (unexpected listing error recorded before being rethrown). Relative to the legacy report, `executed`/`skipped` map to item `ok`, `failed` to `access_denied` + `conflict`, and `unavailable` to item `unavailable` + `internal_error`; the invocation event is separate.
+Commands emit one event; repeating an invalid `callRunTool` emits none. `reapRuns`, `runDataRetention` and `recoverRetention` emit one event per call; the first two add one `reapRuns.item` or `runDataRetention.item` per examined run. `runDuePublications` also emits one invocation event `command: "runDuePublications"` and one event `command: "runDuePublications.item"` per examined item, with no `usage`. Invocation `policyAttempts` is 0; item `policyAttempts` counts the policy decisions for that item (1–3, or 0 before asking). Item `outcome` is `ok` for executed or skipped items, `access_denied`/`conflict` for the terminal failed outcome, `unavailable` for transient failure and `internal_error` for an unexpected defect; the unexpected defect remains counted in the legacy report's `unavailable` while telemetry separates it from transient failures. Invocation outcomes are `ok` (batch finished, even with failed items), `invalid_input` (no listing), `unavailable` (transient listing error returned as retryable `unavailable`) or `internal_error` (unexpected listing error recorded before being rethrown). Relative to the legacy report, `executed`/`skipped` map to item `ok`, `failed` to `access_denied` + `conflict`, and `unavailable` to item `unavailable` + `internal_error`; the invocation event is separate. Item events carry the additive `due?: { result, failureCode? }` (no `agent`), while invocation and editorial events carry neither; the detailed runner emits `runDuePublicationsDetailed` invocation events and the same `runDuePublications.item` events with `due`.
 
 Keep `record` fast and non-blocking. If it throws, or returns a promise that rejects, Scriptum ignores the failure per event and never changes the result or later events. Refused slug lookups are counted as `not_found` (since 0.2.1).
 
@@ -163,11 +211,35 @@ Keep `record` fast and non-blocking. If it throws, or returns a promise that rej
 | `mediaPerRevision` | 200 keys |
 | `pageSize` | 100 items per `listPublished` or `listEvents` page |
 
-Execution limits per request are described in the [agent guide](agents.md#limits-and-usage).
+Execution limits per request are described in the [agent guide](agents.md#limits-and-usage-of-operations).
+
+Automation limits are the ceiling and default of the instance. Values outside the range throw at start-up.
+
+| Field | Default | Range | Set by |
+| --- | --- | --- | --- |
+| `maxSteps` | 20 | 1–100 | instance, version, run |
+| `maxOutputTokens` | 8,000 | 256–`maxTokensPerStep` | instance, version, run |
+| `maxCostMicros` | 1,000,000 | 0–10^15 | instance, version, run |
+| `maxToolCalls` | 50 | 1–1,000 | instance, version, run |
+| `maxAttempts` | 5 | 1–20 | instance, version, run |
+| `timeoutMs` | 600,000 | from 1,000 | instance, version, run |
+| `maxRunAgeMs` | 1,209,600,000 | at least `timeoutMs` and `approvalMs` | instance, version, run |
+| `approvalMs` | 604,800,000 | 60,000–31,536,000,000 | instance, version, run |
+| `allowedSeconds` | 60 | 1–600 | instance, version, run |
+| `leaseMs` | 60,000 | 10,000–600,000 | instance, version, run |
+| `retentionDays` | 30 | 1–3,650 | instance |
+| `maxTokensPerStep` | 1,000,000 | 256–1,000,000,000 | instance |
+| `maxPriceMicrosPerMillion` | 1,000,000,000 | 0–4,000,000,000 | instance |
+
+Instructions are limited to 64 KiB, a version to 16 skills and 32 tools, and external tool arguments and the task to 16 KiB of JSON. Proposals made by a run follow the editorial limits above.
 
 ## Events
 
-Each write appends events in the same transaction: `revision.saved` (with `restoredFromRevisionId` when restoring), `revision.transitioned`, `publication.published` (`revisionId`, `previousRevisionId`, `language`, `slug`, `previousSlug`), `translation.requested`, `proposal.created` (exactly one per proposal), `proposal.accepted`, `proposal.rejected`, `proposal.staled` and `media.registered` (`key`). Also watch `publication.unpublished`, `schedule.created`, `schedule.cancelled`, `schedule.executed`, `schedule.failed`, `term.localized`, `term.moved` and `term.archived`. Payloads hold identifiers, languages, public slugs, media keys and states only.
+Each write appends events in the same transaction: `revision.saved` (with `restoredFromRevisionId` when restoring), `revision.transitioned`, `publication.published` (`revisionId`, `previousRevisionId`, `language`, `slug`, `previousSlug`), `translation.requested`, `proposal.created` (exactly one per proposal), `proposal.accepted`, `proposal.rejected`, `proposal.staled` and `media.registered` (`key`). Also watch `publication.unpublished`, `schedule.created`, `schedule.cancelled`, `schedule.executed`, `schedule.failed`, `term.localized`, `term.moved` and `term.archived`.
+
+Automation adds `skill.created`, `skill.version_created`, `agent.created`, `agent.version_created`, `agent.version_activated`, `agent.archived`, `budget.updated`, `run.queued`, `run.started` (`attempt`), `run.awaiting_approval`, `approval.requested` (`tool`, `effect`), `approval.decided`, `approval.expired`, `run.purged` and exactly one end per run: `run.succeeded`, `run.failed` (`endReason`), `run.cancelled` or `budget.exhausted`. `proposal.*` events carry `kind` and `runId` (`null` outside runs); older events are read with `kind: "translation"`. No event names a person or a worker.
+
+Payloads hold identifiers, languages, public slugs, media keys and states only.
 
 Read them with `listEvents({ organizationId, after, limit })`, passing back the `cursor` of the previous page (`null` the first time). Each committed event is delivered exactly once, in delivery order, even when transactions commit out of order. See [publishing](publishing.md#events-for-caches-and-sitemaps) for cache invalidation, cursor storage and restores.
 
@@ -175,12 +247,16 @@ Read them with `listEvents({ organizationId, after, limit })`, passing back the 
 
 ## Authoring MCP tools
 
-`createAuthoringTools(scriptum, { languages, limits? })` returns one definition per context command — `name`, `title`, `description`, `inputSchema` (JSON Schema of the same input), `annotations` and `call(context, args)` — to mount on your own MCP server. Scriptum ships no MCP SDK and no transport: authenticate the session in your host, build the trusted `Context`, and never take it from tool arguments. Host calls (`runDuePublications`, `listEvents`, `advancePolicyVersion`, `migrate`) are not tools. Pass the same `languages` and `limits` as to `createScriptum` so schemas match server validation.
+`createAuthoringTools(scriptum, { languages, limits? })` returns one definition per editorial command — `name`, `title`, `description`, `inputSchema` (JSON Schema of the same input), `annotations` and `call(context, args)` — to mount on your own MCP server. Add `agents: true` for the automation commands; without it they are never exposed. Scriptum ships no MCP SDK and no transport: authenticate the session in your host, build the trusted `Context`, and never take it from tool arguments. Host calls (`runDuePublications`, `reapRuns`, `runDataRetention`, `recoverRetention`, `listEvents`, `advancePolicyVersion`, `migrate`) are not tools. Pass the same `languages` and `limits` as to `createScriptum` so schemas match server validation.
 
 ```ts
 const tools = createAuthoringTools(scriptum, { languages: ["en", "pt-BR"] })
 server.registerTools(tools.map(tool => ({ ...tool, handler: (args, session) => tool.call(contextFrom(session), args) })))
 ```
+
+With `agents: true` the service must come from `createScriptum`; a double or a copy throws `AgentsCapabilityError` (`agents_capability_missing`). It adds `create_skill`, `create_skill_version`, `create_agent`, `create_agent_version`, `activate_agent_version`, `archive_agent`, `get_agent`, `list_agents`, `get_agent_version`, `list_skills`, `get_skill_version`, `set_budget`, `get_budget`, `start_run`, `get_run`, `list_runs`, `cancel_run`, `decide_approval`, `purge_run` and, for delegated workers, `claim_run`, `renew_lease`, `reserve_step`, `settle_step`, `call_run_tool`, `record_tool_result`, `finish_run` and `register_memory_write`. Ask a person to confirm the tools with `destructiveHint`: `unpublish`, `archive_agent`, `set_budget`, `cancel_run` and `purge_run`.
+
+Every definition carries `authoring: true`. Keep it when you wrap a tool, and never offer these tools to the model [inside a run](agents.md#tools-and-approval).
 
 ## Taxonomy
 

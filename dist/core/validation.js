@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { mediaKeyPattern } from "./blocks.js";
+import { AGENT_DEFAULTS, MAX_PERIOD_MICROS, MAX_TOKENS_PER_STEP } from "./agents/constants.js";
 export const defaultLimits = {
     title: 300,
     slug: 200,
@@ -24,6 +25,12 @@ export const defaultLimits = {
     tableColumns: 20,
     pageSize: 100,
 };
+/** Limits in force for an instance; the service and the MCP schemas share this normalization. */
+export function effectiveLimits(overrides) {
+    const limits = { ...defaultLimits, ...overrides };
+    limits.termDepth = Number.isFinite(limits.termDepth) ? Math.min(3, limits.termDepth) : 3;
+    return limits;
+}
 export const defaultExecutionLimits = {
     maxOutputTokens: 8_000,
     maxCostMicros: 1_000_000,
@@ -33,6 +40,13 @@ export const id = z.uuid();
 const reference = z.string().min(1).max(200);
 const json = z.lazy(() => z.union([z.string(), z.number(), z.boolean(), z.null(), z.array(json), z.record(z.string(), json)]));
 const jsonObject = z.record(z.string(), json);
+/** Any JSON value; used where tool arguments must be hashed and stored before they are trusted. */
+export const isJson = (value) => json.safeParse(value).success;
+/** PostgreSQL holds neither NUL nor a lone surrogate in text and JSON; checked where a model or a host chooses the value. */
+export const isStorable = (value) => typeof value === "string"
+    ? !value.includes("\0") && value.isWellFormed()
+    : typeof value !== "object" || value === null || Object.entries(value).every(([key, item]) => isStorable(key) && isStorable(item));
+export const UNSTORABLE = "NUL characters and lone surrogates are not allowed";
 export const bytes = (value) => Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
 export function schemas(limits, languages) {
     const language = z.string().refine(value => languages.includes(value), "Language is not enabled");
@@ -68,6 +82,51 @@ export function schemas(limits, languages) {
         model: reference,
     }).strict();
     const cursor = z.string().min(1).max(512);
+    const runLimits = z.object({
+        maxSteps: z.number().int().min(1).max(100).optional(),
+        maxOutputTokens: z.number().int().min(256).max(MAX_TOKENS_PER_STEP).optional(),
+        maxCostMicros: z.number().int().min(0).max(MAX_PERIOD_MICROS).optional(),
+        maxToolCalls: z.number().int().min(1).max(1_000).optional(),
+        maxAttempts: z.number().int().min(1).max(20).optional(),
+        timeoutMs: z.number().int().min(1_000).max(Number.MAX_SAFE_INTEGER).optional(),
+        maxRunAgeMs: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
+        approvalMs: z.number().int().min(60_000).max(31_536_000_000).optional(),
+        allowedSeconds: z.number().int().min(1).max(600).optional(),
+        leaseMs: z.number().int().min(10_000).max(600_000).optional(),
+    }).strict();
+    const runTask = z.discriminatedUnion("kind", [
+        z.object({
+            kind: z.literal("revision"),
+            postId: id,
+            targetLanguage: language,
+            baseRevisionId: id.nullable(),
+            readLanguages: z.array(language).min(1).optional(),
+            input: jsonObject.optional(),
+        }).strict(),
+        z.object({
+            kind: z.literal("translation"),
+            postId: id,
+            sourceLanguage: language,
+            sourceRevisionId: id,
+            targetLanguage: language,
+            targetBaseRevisionId: id.nullable(),
+            input: jsonObject.optional(),
+        }).strict().refine(value => value.sourceLanguage !== value.targetLanguage, {
+            message: "Target language must differ from the source",
+            path: ["targetLanguage"],
+        }),
+    ]);
+    const startRun = z.object({
+        agentId: id,
+        agentVersionId: id.optional(),
+        intentId: z.string().min(1).max(200),
+        task: z.unknown(),
+        limits: z.unknown().optional(),
+    }).strict();
+    const callText = z.string().min(1).max(200).refine(isStorable, UNSTORABLE);
+    const lease = { runId: id, leaseToken: z.string().min(1).max(200) };
+    const stepIndex = z.number().int().min(0).max(1_000_000);
+    const tokens = z.number().int().min(0).max(limits.maxTokensPerStep ?? AGENT_DEFAULTS.maxTokensPerStep);
     return {
         language,
         content,
@@ -98,6 +157,111 @@ export function schemas(limits, languages) {
         schedule: z.object({ postId: id, language, revisionId: id, expectedPublishedRevisionId: id.nullable(), publishAt: z.iso.datetime({ offset: true }) }).strict(),
         cancel: z.object({ scheduleId: id }).strict(),
         due: z.object({ limit: z.number().int().positive().max(limits.pageSize) }).strict(),
+        dueDetailed: z.object({
+            limit: z.number().int().positive().max(limits.pageSize),
+            rotation: z.object({ cursor: z.string().min(1).max(4096).nullable() }).strict(),
+        }).strict(),
+        skill: z.object({
+            key: z.string().min(1).max(200),
+            name: z.string().min(1).max(200),
+        }).strict(),
+        skillVersion: z.object({
+            skillId: id,
+            expectedLatestNumber: z.number().int().nonnegative(),
+            instructions: z.string().refine(value => Buffer.byteLength(value, "utf8") <= 65_536, "Instructions are too large"),
+            requiredTools: z.array(z.string().min(1).max(200)).max(32).default([]),
+        }).strict(),
+        agent: z.object({
+            key: z.string().min(1).max(200),
+            name: z.string().min(1).max(200),
+            description: z.string().max(1_000).optional(),
+        }).strict(),
+        agentVersion: z.object({
+            agentId: id,
+            expectedLatestNumber: z.number().int().nonnegative(),
+            instructions: z.string().refine(value => Buffer.byteLength(value, "utf8") <= 65_536, "Instructions are too large"),
+            skillVersionIds: z.array(id).max(16).default([]),
+            model: z.object({ capability: z.string().min(1).max(200) }).strict(),
+            tools: z.array(z.string().min(1).max(200)).max(32).default([]),
+            autonomy: z.enum(["supervised", "propose"]),
+            outputs: z.array(z.enum(["translation", "revision"])).max(2).default([]),
+            limits: runLimits.optional(),
+        }).strict(),
+        activateAgentVersion: z.object({ agentId: id, agentVersionId: id, expectedCurrentVersionId: id.nullable() }).strict(),
+        archiveAgent: z.object({ agentId: id, expectedCurrentVersionId: id.nullable() }).strict(),
+        agentRef: z.object({ agentId: id }).strict(),
+        budgetSet: z.object({
+            agentId: id.nullable().optional(),
+            limitMicros: z.number().int().min(0).max(MAX_PERIOD_MICROS).nullable(),
+            expectedLimitMicros: z.number().int().min(0).max(MAX_PERIOD_MICROS).nullable(),
+        }).strict(),
+        budgetGet: z.object({
+            agentId: id.nullable().optional(),
+            period: z.string().regex(/^[0-9]{4}-(0[1-9]|1[0-2])$/).optional(),
+        }).strict(),
+        runTask,
+        runLimits,
+        startRun,
+        /** `startRun` with its nested contracts, for published tool schemas; the service parses them with their own paths. */
+        startRunTool: startRun.extend({ task: runTask, limits: runLimits.optional() }),
+        claimRun: z.object({
+            runId: id,
+            leaseMs: z.number().int().min(10_000).max(limits.leaseMs ?? AGENT_DEFAULTS.leaseMs).optional(),
+        }).strict(),
+        renewLease: z.object(lease).strict(),
+        reserveStep: z.object({ ...lease, stepIndex, estimatedInputTokens: tokens }).strict(),
+        settleStep: z.object({
+            ...lease,
+            stepIndex,
+            usage: z.object({ inputTokens: tokens, outputTokens: tokens }).strict().nullable(),
+            durationMs: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+            finishReason: z.enum(["stop", "length", "content-filter", "tool-calls", "error", "other"]),
+        }).strict(),
+        // `args` and `inputError` stay open here: a refused caller must get access_denied even when they are malformed.
+        callRunTool: z.object({ ...lease, stepIndex, toolCallId: callText, tool: callText, args: z.unknown().optional(), inputError: z.unknown().optional() }).strict(),
+        recordToolResult: z.object({
+            ...lease,
+            toolCallId: callText,
+            status: z.enum(["ok", "error", "timeout"]),
+            bytes: z.number().int().min(0).max(2_147_483_647),
+        }).strict(),
+        finishRun: z.object({
+            ...lease,
+            outcome: z.enum(["succeeded", "failed"]),
+            code: z.enum(["model_error", "tool_error", "invalid_output", "worker_error", "tool_changed", "invalid_input"]).optional(),
+        }).strict().refine(value => value.outcome === "failed" || value.code === undefined, { message: "Only a failed run has a code", path: ["code"] }),
+        registerMemoryWrite: z.object({ ...lease, attempt: z.number().int().min(1) }).strict(),
+        readTaskVariantArgs: z.object({ language }).strict(),
+        proposeRevisionArgs: z.object({ content }).strict(),
+        proposeTranslationArgs: z.object({ result: content }).strict(),
+        runList: z.object({
+            cursor: z.string().min(1).max(4_096).nullable().optional(),
+            limit: z.number().int().min(1).max(limits.pageSize).default(20),
+            agentId: id.nullable().optional(),
+            agentVersionId: id.nullable().optional(),
+            language: language.optional(),
+            state: z.enum(["queued", "running", "awaiting_approval", "succeeded", "failed", "cancelled"]).optional(),
+            endReason: z.string().min(1).max(100).optional(),
+        }).strict(),
+        runRef: z.object({ runId: id }).strict(),
+        approvalDecision: z.object({ approvalId: id, decision: z.enum(["approved", "denied"]) }).strict(),
+        retentionBatch: z.object({
+            organizationId: z.string().min(1).max(200),
+            limit: z.number().int().min(1).max(limits.pageSize).default(Math.min(50, limits.pageSize)),
+            cursor: z.string().min(1).max(4_096).nullable().optional(),
+        }).strict(),
+        recoverRetention: z.object({
+            organizationId: z.string().min(1).max(200),
+            runId: id,
+        }).strict(),
+        reapRuns: z.object({
+            limit: z.number().int().min(1).max(limits.pageSize).default(Math.min(50, limits.pageSize)),
+            cursor: z.string().min(1).max(4_096).nullable().optional(),
+        }).strict(),
+        agentVersionRef: z.object({ agentVersionId: id }).strict(),
+        skillVersionRef: z.object({ skillVersionId: id }).strict(),
+        agentList: z.object({ cursor: z.string().min(1).max(4_096).nullable().optional(), limit: z.number().int().min(1).max(limits.pageSize).default(limits.pageSize) }).strict(),
+        skillList: z.object({ cursor: z.string().min(1).max(4_096).nullable().optional(), limit: z.number().int().min(1).max(limits.pageSize).default(limits.pageSize) }).strict(),
         publish: z.object({ postId: id, language, revisionId: id, expectedPublishedRevisionId: id.nullable() }).strict(),
         translation: z.object({
             postId: id,
@@ -128,7 +292,7 @@ export function schemas(limits, languages) {
             usage: z.object({
                 inputTokens: z.number().int().nonnegative(),
                 outputTokens: z.number().int().nonnegative(),
-                costMicros: z.number().int().nonnegative(),
+                costMicros: z.number().int().nonnegative().max(MAX_PERIOD_MICROS),
                 durationMs: z.number().int().nonnegative(),
             }).strict(),
         }).strict(),

@@ -1,5 +1,37 @@
 # Compatibility
 
+## 0.5.0
+
+Adds agents: a versioned catalog of agents and skills, monthly budgets, runs with a worker protocol, human approval of tool calls, retention, and authoring MCP tools for all of it. Agents only create proposals; publishing stays human. Also adds durable rotation for due publications. Automation is off until you [enable it](agents.md#enable-agents).
+
+**Upgrade steps**
+
+1. Back up and apply `0004_agents.sql` with `migrate(pool)`. Writers on 0.4.x may stay online ([operations](operations.md#upgrading-to-050)); retry a migration or a write that fails on a lock timeout.
+2. Replace every instance with 0.5.0. Instances on 0.4.x cannot read or decide `revision` proposals.
+3. Review your policy, add the host jobs and only then set `agents: { enabled: true }`.
+
+**Review in your code**
+
+- **Policies.** New actions: `agent.read`, `agent.manage`, `agent.run`, `run.read`, `run.cancel`, `run.approve`, `run.execute`, `run.purge`, `revision.propose`, `budget.read` and `budget.manage`. A policy that allows everything grants them; one with an exhaustive `switch` must handle them. Requests may carry `agentId`, `agentVersionId` and `runId`.
+- **`ProposalView` is now a union by `kind`.** `usage` can be `null`, and `agentId`, `agentVersionId` and `runId` are new. Existing proposals read as `kind: "translation"`.
+
+  ```ts
+  const proposal = result.value
+  if (proposal.kind === "translation") show(proposal.sourceLanguage, proposal.operationId)
+  const cost = proposal.usage?.costMicros ?? null // null for proposals made by a run
+  ```
+
+  Test doubles that build a `ProposalView` must set `kind` and the new IDs (`null` for translations).
+- **Events.** `proposal.*` carry `kind` and `runId`. New types cover agents, runs, approvals and budgets ([list](reference.md#events)); consumers should ignore types they do not know.
+- **Telemetry.** Optional `due` on due publication items and `agent` on worker commands. Dashboards with a closed list of commands need the new names.
+- **Completions and budgets.** Once an organization has a budget, `completeTranslation` adds its reported cost to the month. It is never refused for lack of budget, but it leaves less for runs.
+- **Custom stores** written for 0.4 keep working without agents; retention and `reapRuns` answer `unavailable`. Enabling agents needs a store with the `AGENTS_STORE` capability, as the PostgreSQL adapter has; otherwise `createScriptum` throws `AgentsStoreRequiredError`. Setting `agents.retention: false` on the PostgreSQL adapter throws `AgentsRetentionRequiredError`.
+- **Unchanged:** `Scriptum`, `Store`, `runDuePublications`, `AuthoringToolsOptions`, `migrate(pool, directory)` and the default set of authoring tools.
+
+**New calls:** [`runDuePublicationsDetailed`](publishing.md#scheduling-and-withdrawal) with a persisted cursor, [`reapRuns`, `runDataRetention` and `recoverRetention`](agents.md#host-jobs), `migrate(pool, directory?, { lockTimeoutMs })` and `createAuthoringTools(scriptum, { languages, agents: true })`.
+
+Not included: agent schedules and the executor package, planned for 0.6.0 without a migration.
+
 ## 0.4.2
 
 Patch with no API changes, database migration or writer shutdown. The library API, migrations and runtime behavior are unchanged; `0.5.0` remains reserved for its first milestone, the rotation work tracked in issue #6.
@@ -69,7 +101,7 @@ Upgrade steps and behavior changes:
 
 Patch release with hardening fixes; no API additions, no new migration, nothing to run besides installing the tag. Behavior changes to review:
 
-- A context with a `delegationId` can read only through `getTranslationJob`; `getVariant`, `getProposal` and `getPublished` now return `access_denied` for it ([agents](agents.md#delegation-and-permissions)).
+- A context with a `delegationId` can read only through `getTranslationJob`; `getVariant`, `getProposal` and `getPublished` now return `access_denied` for it ([agents](agents.md#permissions-of-operations)).
 - `getPublished` by slug asks the policy about the post behind the slug and returns `not_found` when refused ([errors](reference.md#results-and-errors)).
 - An exception thrown by `telemetry.record` no longer replaces the command result.
 - `migrate` refuses, without changes, a database that has migrations this release does not ship ([operations](operations.md#migrations)).
