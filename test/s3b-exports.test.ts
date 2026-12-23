@@ -86,19 +86,18 @@ it("G10: the AI SDK is an optional peer that only ./ai imports", () => {
   expect(importers.filter(file => !file.startsWith("ai/"))).toEqual([])
 })
 
-it("round 1 item 3: CI runs the executor suite with 7.1.16 and the latest 7.1.x, and the clean consumer checks both modes", () => {
-  const workflow = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8")
-  expect(workflow).toContain("Executor on AI SDK")
-  expect(workflow).toContain("latest 7.1.x")
-  expect(workflow).toContain('npm view "ai@7.1.x" version --json')
-  expect(workflow).toContain('pnpm add --save-dev "ai@$latest"')
-  expect(workflow).toContain("pnpm test:executor")
-  expect(manifest.scripts["test:executor"]).toContain("test/g10-executor.test.ts")
-  expect(manifest.scripts["test:executor"]).toContain("test/g10-memory.test.ts")
-  expect(manifest.scripts["test:executor"]).toContain("test/g10-run-tools.test.ts")
-  const consumer = readFileSync(join(root, "scripts", "consumer-check.ts"), "utf8")
-  expect(consumer).toContain("The AI SDK was installed in a project that did not ask for it")
-  expect(consumer).toContain("peerDependencies.ai")
+it("E7: every pull request runs the executor on 7.1.16; the latest 7.1.x runs on a schedule and never blocks an unrelated one", () => {
+  const workflow = (name: string) => readFileSync(join(root, ".github", "workflows", name), "utf8")
+  const [required, latest] = [workflow("ci.yml"), workflow("ai-latest.yml")]
+  expect(required).toContain("name: Executor on AI SDK 7.1.16")
+  expect(required).toContain("pnpm test:executor")
+  expect(required).not.toContain("npm view")
+  expect(latest).toMatch(/^ {2}schedule:\n {4}- cron: /m)
+  expect(latest).toMatch(/^ {2}pull_request:\n {4}paths:/m)
+  expect(latest.indexOf('pnpm add --save-dev "ai@$latest"')).toBeGreaterThan(0)
+  for (const command of ["pnpm type-check", "pnpm test:executor"]) expect(latest.indexOf(command)).toBeGreaterThan(latest.indexOf("ai@$latest"))
+  const suites = readdirSync(join(root, "test")).filter(file => /^g10-.*\.test\.ts$/.test(file))
+  for (const suite of suites) expect(manifest.scripts["test:executor"]).toContain(`test/${suite}`)
 })
 
 it("doubles written for 0.5 still compile", () => {

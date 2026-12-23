@@ -71,14 +71,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check:consumer
   executor:
-    name: Executor on AI SDK ${{ matrix.label }}
+    name: Executor on AI SDK 7.1.16
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: "7.1.16"
-          - label: "latest 7.1.x"
     services:
       postgres:
         image: postgres:18-alpine
@@ -101,10 +95,6 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@v6.1.1
       - run: pnpm install --frozen-lockfile
-      - if: matrix.label == 'latest 7.1.x'
-        run: |
-          latest=$(npm view "ai@7.1.x" version --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s);console.log(Array.isArray(v)?v[v.length-1]:v)})')
-          pnpm add --save-dev "ai@$latest"
       - run: pnpm test:executor
         env:
           SCRIPTUM_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}

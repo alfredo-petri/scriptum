@@ -1,0 +1,50 @@
+name: Latest AI SDK
+# Not a gate: a new 7.1.x must not fail a pull request that has nothing to do with the executor.
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "src/ai/**"
+      - "test/g10-*.test.ts"
+      - "test/support/executor.ts"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/ai-latest.yml"
+permissions:
+  contents: read
+jobs:
+  executor:
+    name: Executor on the latest AI SDK 7.1.x
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      SCRIPTUM_TEST_ADMIN_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: |
+          latest=$(npm view "ai@7.1.x" version --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s);console.log(Array.isArray(v)?v[v.length-1]:v)})')
+          pnpm add --save-dev "ai@$latest"
+      - run: pnpm type-check
+      - run: pnpm test:executor
+        env:
+          SCRIPTUM_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          SCRIPTUM_DOCKER_CONTEXT: default
