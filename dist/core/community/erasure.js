@@ -21,8 +21,9 @@ export function createErasureCommands(deps) {
                 await tx.lockContributors(org, "exclusive");
                 const comments = await tx.eraseCommenterComments(org, actorId, budget);
                 const reports = comments.length < budget ? await tx.eraseCommenterReports(org, actorId, budget - comments.length) : 0;
-                const left = budget - comments.length - reports;
-                const contributors = left > 0 ? await tx.eraseCommenterContributors(org, actorId, left) : [];
+                // A contributor keeps a public name, so it never shares a transaction with rows that become anonymous: the same
+                // instant, or the same version of both rows, would tell who wrote them. The next call takes the contributors.
+                const contributors = comments.length + reports === 0 ? await tx.eraseCommenterContributors(org, actorId, budget) : [];
                 const remaining = await tx.countEraseCommenterRemaining(org, actorId);
                 await tx.insertEvents(org, [
                     ...comments.filter(({ removed }) => removed).map(({ commentId, postId, language }) => ({ type: "comment.removed", postId, data: { commentId, postId, language, removal: "erased" } })),
