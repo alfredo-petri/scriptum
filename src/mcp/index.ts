@@ -2,6 +2,9 @@ import type { z } from "zod"
 import type { Scriptum } from "../core/service.ts"
 import { agentPorts } from "../core/agents/capability.ts"
 import { AgentsCapabilityError } from "../core/agents/errors.ts"
+import { hasCommunity } from "../core/community/capability.ts"
+import { CommunityStoreRequiredError } from "../core/community/errors.ts"
+import type { CommunityRunner } from "../core/community/types.ts"
 import type { AgentScheduler, AgentsRunner, Context, Limits, Result } from "../core/types.ts"
 import { effectiveLimits, inputJsonSchema, schemas } from "../core/validation.ts"
 
@@ -39,27 +42,41 @@ export type AgentAuthoringToolsOptions = AuthoringToolsOptions & { agents: true;
 /** Adds the schedule commands of 0.6.0 to the agent commands. */
 export type AgentSchedulerAuthoringToolsOptions = AuthoringToolsOptions & { agents: true; schedules: true }
 
+/** Explicit opt-in for contributors, comments and moderation of 0.7.0. */
+export type CommunityAuthoringToolsOptions = AuthoringToolsOptions & { community: true }
+
+/** Community and agent commands together. */
+export type CommunityAgentAuthoringToolsOptions = AuthoringToolsOptions & { community: true; agents: true; schedules?: false }
+
+/** Community, agent and schedule commands together. */
+export type CommunityScheduledAuthoringToolsOptions = AuthoringToolsOptions & { community: true; agents: true; schedules: true }
+
 type Kind = "read" | "write" | "idempotent-write"
 /** Tools that a host must confirm with a person: they withdraw content, stop work or erase data. */
-const DESTRUCTIVE = new Set(["unpublish", "archive_agent", "set_budget", "cancel_run", "purge_run", "cancel_agent_schedule"])
+const DESTRUCTIVE = new Set(["unpublish", "archive_agent", "set_budget", "cancel_run", "purge_run", "cancel_agent_schedule", "erase_contributor", "withdraw_comment", "redact_comment"])
 
 /**
  * Definitions of the authoring tools over the editorial commands. Host-only calls (`listEvents`,
  * `runDuePublications`, `runDueAgentSchedules`, `reapRuns`, `runDataRetention`, `recoverRetention`,
- * `advancePolicyVersion`, `migrate`) are not tools: they have no user context. With `agents: true` the Automation
- * commands are added, and with `schedules: true` those of agent schedules; without them the set never grows,
- * whatever the service can do.
+ * `advancePolicyVersion`, `eraseCommenter`, `isMediaReferenced`, `migrate`) are not tools: they have no user context.
+ * With `agents: true` the Automation commands are added, with `schedules: true` those of agent schedules, and with
+ * `community: true` those of contributors, comments and moderation; without them the set never grows, whatever the
+ * service can do.
  */
-export function createAuthoringTools(scriptum: Scriptum, options: AuthoringToolsOptions & { agents?: never; schedules?: never }): AuthoringToolDescriptor[]
-export function createAuthoringTools(scriptum: Scriptum & AgentsRunner, options: AgentAuthoringToolsOptions): AuthoringToolDescriptor[]
-export function createAuthoringTools(scriptum: Scriptum & AgentsRunner & AgentScheduler, options: AgentSchedulerAuthoringToolsOptions): AuthoringToolDescriptor[]
+export function createAuthoringTools(scriptum: Scriptum & AgentsRunner & AgentScheduler & CommunityRunner, options: CommunityScheduledAuthoringToolsOptions): AuthoringToolDescriptor[]
+export function createAuthoringTools(scriptum: Scriptum & AgentsRunner & AgentScheduler, options: AgentSchedulerAuthoringToolsOptions & { community?: never }): AuthoringToolDescriptor[]
+export function createAuthoringTools(scriptum: Scriptum & AgentsRunner & CommunityRunner, options: CommunityAgentAuthoringToolsOptions): AuthoringToolDescriptor[]
+export function createAuthoringTools(scriptum: Scriptum & CommunityRunner, options: CommunityAuthoringToolsOptions & { agents?: never; schedules?: never }): AuthoringToolDescriptor[]
+export function createAuthoringTools(scriptum: Scriptum & AgentsRunner, options: AgentAuthoringToolsOptions & { community?: never }): AuthoringToolDescriptor[]
+export function createAuthoringTools(scriptum: Scriptum, options: AuthoringToolsOptions & { agents?: never; schedules?: never; community?: never }): AuthoringToolDescriptor[]
 export function createAuthoringTools(
-  scriptum: Scriptum | Scriptum & AgentsRunner, options: AuthoringToolsOptions & { agents?: boolean; schedules?: boolean },
+  scriptum: Scriptum | Scriptum & AgentsRunner | Scriptum & CommunityRunner, options: AuthoringToolsOptions & { agents?: boolean; schedules?: boolean; community?: boolean },
 ): AuthoringToolDescriptor[] {
   if (options.schedules === true && options.agents !== true) throw new AgentsCapabilityError("schedules_requires_agents")
   const ports = options.agents === true ? agentPorts(scriptum) : null
   if (options.agents === true && !ports) throw new AgentsCapabilityError("agents_capability_missing")
   if (options.schedules === true && !ports?.schedules) throw new AgentsCapabilityError("agent_scheduler_capability_missing")
+  if (options.community === true && !hasCommunity(scriptum)) throw new CommunityStoreRequiredError()
   const input = schemas(effectiveLimits(options.limits), options.languages)
   const tool = <A>(
     name: string, title: string, description: string, schema: z.ZodType, kind: Kind,
@@ -75,7 +92,7 @@ export function createAuthoringTools(
     call: (context, args) => run(context, args as A),
   })
   type I<K extends keyof typeof input> = z.input<(typeof input)[K]>
-  const editorial = [
+  const tools = [
     tool<I<"createPost">>("create_post", "Create post", "Create a post with its first draft in one language.", input.createPost, "write",
       (ctx, args) => scriptum.createPost(ctx, args as never)),
     tool<I<"saveDraft">>("save_draft", "Save draft", "Save a new draft from the revision you read (`expectedRevisionId`, or null for a new language).", input.saveDraft, "write",
@@ -126,10 +143,8 @@ export function createAuthoringTools(
     tool("get_media_usage", "Get media usage", "Revisions and publications that reference a media key.", input.media, "read",
       (ctx, args) => scriptum.getMediaUsage(ctx, args as never)),
   ]
-  if (options.agents !== true) return editorial
   const runner = scriptum as AgentsRunner
-  const automation = [
-    ...editorial,
+  if (options.agents === true) tools.push(
     tool("create_skill", "Create skill", "Create a skill. Its versions hold reusable instructions; skills never grant access.", input.skill, "write", runner.createSkill),
     tool("create_skill_version", "Create skill version", "Add an immutable version after `expectedLatestNumber`.", input.skillVersion, "write", runner.createSkillVersion),
     tool("create_agent", "Create agent", "Create an agent without a current version.", input.agent, "write", runner.createAgent),
@@ -157,14 +172,35 @@ export function createAuthoringTools(
     tool("record_tool_result", "Record tool result", "Delegated workers: conclude a host or MCP call with its status and size, never its output.", input.recordToolResult, "idempotent-write", runner.recordToolResult),
     tool("finish_run", "Finish run", "Delegated workers: end the run.", input.finishRun, "idempotent-write", runner.finishRun),
     tool("register_memory_write", "Register memory write", "Delegated workers: declare that conversation memory will be saved outside Scriptum.", input.registerMemoryWrite, "idempotent-write", runner.registerMemoryWrite),
-  ]
-  if (options.schedules !== true) return automation
+  )
   const scheduler = scriptum as unknown as AgentScheduler
-  return [
-    ...automation,
+  if (options.schedules === true) tools.push(
     tool("create_agent_schedule", "Create agent schedule", "Start a run of a fixed agent version at every interval, in your name. The task names no revision: each run takes the current ones.", input.createAgentSchedule, "write", scheduler.createAgentSchedule),
     tool("cancel_agent_schedule", "Cancel agent schedule", "Stop a schedule for good and erase its task; the runs it started go on. Confirm with a person first.", input.agentScheduleRef, "idempotent-write", scheduler.cancelAgentSchedule),
     tool("resume_agent_schedule", "Resume agent schedule", "Reactivate a schedule suspended because its owner lost access; the owner stays the same.", input.agentScheduleRef, "write", scheduler.resumeAgentSchedule),
     tool("list_agent_schedules", "List agent schedules", "List schedule metadata, never the task, where you may read the whole task.", input.agentScheduleList, "read", scheduler.listAgentSchedules),
-  ]
+  )
+  const people = scriptum as unknown as CommunityRunner
+  if (options.community === true) tools.push(
+    tool("create_contributor", "Create contributor", "Create a public profile that revisions can credit. Requires contributor.manage in *, and in the language of the bio.", input.createContributor, "write", people.createContributor),
+    tool("update_contributor", "Update contributor", "Change the name, slug, actor link or avatar from `expectedVersion`; null unlinks or removes. Pages that show the contributor change at once.", input.updateContributor, "write", people.updateContributor),
+    tool("localize_contributor", "Localize contributor", "Set the bio of one language; an empty bio removes it.", input.localizeContributor, "idempotent-write", people.localizeContributor),
+    tool("archive_contributor", "Archive contributor", "Prevent new credits; the existing ones stay.", input.contributorRef, "idempotent-write", people.archiveContributor),
+    tool("erase_contributor", "Erase contributor", "Erase the profile for good and take the contributor out of every public page. Confirm with a person first.", input.eraseContributor, "write", people.eraseContributor),
+    tool("list_contributors", "List contributors", "List contributors in editorial scope, or in public scope those credited in a publication you may read. Pages may be short or empty: stop only at `cursor: null`.", input.listContributors, "read",
+      (ctx, args) => people.listContributors(ctx, args as never)),
+    tool("get_contributor", "Get contributor", "Read a contributor by ID (editorial) or by slug (public).", input.getContributor, "read",
+      (ctx, args) => people.getContributor(ctx, args as never)),
+    tool("set_comment_thread", "Open or close discussion", "Open or close the discussion of a post in one language, naming the status you saw.", input.setCommentThread, "write", people.setCommentThread),
+    tool("create_comment", "Create comment", "Comment on a publication in your own name. Repeating the `requestId` with the same content returns the same comment.", input.createComment, "idempotent-write", people.createComment),
+    tool("withdraw_comment", "Withdraw comment", "Take back your own comment and erase its content for good. Confirm with a person first.", input.withdrawComment, "write", people.withdrawComment),
+    tool("list_comments", "List comments", "List the visible comments of a publication, in order of approval.", input.listComments, "read", people.listComments),
+    tool("list_my_comments", "List my comments", "List your own comments that were not removed, in any state.", input.listMyComments, "read", people.listMyComments),
+    tool("report_comment", "Report comment", "Report a visible comment to the moderators; one report per person.", input.reportComment, "idempotent-write", people.reportComment),
+    tool("moderate_comment", "Moderate comment", "Approve or reject a comment from the state you saw; a rejection needs a reason. Requires a human decision.", input.moderateComment, "write", people.moderateComment),
+    tool("redact_comment", "Redact comment", "Erase the content of a comment for good, with a reason. Confirm with a person first.", input.redactComment, "write", people.redactComment),
+    tool("list_moderation_queue", "List moderation queue", "List comments to moderate in a language. Without `postId` you need the right over every post of the language.", input.listModerationQueue, "read", people.listModerationQueue),
+    tool("get_comment_history", "Get comment history", "Read the decisions on a comment and the number of reports by reason.", input.commentRef, "read", people.getCommentHistory),
+  )
+  return tools
 }

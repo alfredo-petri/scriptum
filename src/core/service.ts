@@ -78,6 +78,7 @@ import { createContributorCommands } from "./community/contributors.ts"
 import { createCredits } from "./community/credits.ts"
 import type { CommunityDependencies } from "./community/dependencies.ts"
 import { CommunityStoreRequiredError } from "./community/errors.ts"
+import { markCommunityRunner } from "./community/capability.ts"
 import { createErasureCommands } from "./community/erasure.ts"
 import { createModerationCommands } from "./community/moderation.ts"
 import { validCommunityStore } from "./community/primitives.ts"
@@ -3213,6 +3214,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
 
     advancePolicyVersion: organizationId => store.transaction(tx => tx.advancePolicyVersion(organizationId)),
   }
+  if (community.supported) markCommunityRunner(service)
   return markAgentsRunner(service, {
     models: options.agents?.models, tools: options.agents?.tools, memory: options.agents?.memory, schedules: schedulesSupported,
     now, maxTokensPerStep: agentLimits.maxTokensPerStep, holdLease,

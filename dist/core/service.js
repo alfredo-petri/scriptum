@@ -17,6 +17,7 @@ import { createCommentCommands } from "./community/comments.js";
 import { createContributorCommands } from "./community/contributors.js";
 import { createCredits } from "./community/credits.js";
 import { CommunityStoreRequiredError } from "./community/errors.js";
+import { markCommunityRunner } from "./community/capability.js";
 import { createErasureCommands } from "./community/erasure.js";
 import { createModerationCommands } from "./community/moderation.js";
 import { validCommunityStore } from "./community/primitives.js";
@@ -3181,6 +3182,8 @@ export function createScriptum(options) {
         },
         advancePolicyVersion: organizationId => store.transaction(tx => tx.advancePolicyVersion(organizationId)),
     };
+    if (community.supported)
+        markCommunityRunner(service);
     return markAgentsRunner(service, {
         models: options.agents?.models, tools: options.agents?.tools, memory: options.agents?.memory, schedules: schedulesSupported,
         now, maxTokensPerStep: agentLimits.maxTokensPerStep, holdLease,

@@ -34,7 +34,7 @@ const list = {
   },
   "./mcp": {
     values: ["createAuthoringTools"],
-    types: "AgentAuthoringToolsOptions AgentSchedulerAuthoringToolsOptions AuthoringTool AuthoringToolDescriptor AuthoringToolsOptions ToolInputSchema",
+    types: "AgentAuthoringToolsOptions AgentSchedulerAuthoringToolsOptions AuthoringTool AuthoringToolDescriptor AuthoringToolsOptions CommunityAgentAuthoringToolsOptions CommunityAuthoringToolsOptions CommunityScheduledAuthoringToolsOptions ToolInputSchema",
   },
   "./ai": {
     values: ["ToolChangedError", "createRunTools", "runScriptumAgent"],

@@ -1,4 +1,5 @@
 import type { Scriptum } from "../core/service.ts";
+import type { CommunityRunner } from "../core/community/types.ts";
 import type { AgentScheduler, AgentsRunner, Context, Limits, Result } from "../core/types.ts";
 /** JSON Schema of a tool's arguments (draft 2020-12), always an object at the top level. */
 export type ToolInputSchema = {
@@ -42,16 +43,44 @@ export type AgentSchedulerAuthoringToolsOptions = AuthoringToolsOptions & {
     agents: true;
     schedules: true;
 };
+/** Explicit opt-in for contributors, comments and moderation of 0.7.0. */
+export type CommunityAuthoringToolsOptions = AuthoringToolsOptions & {
+    community: true;
+};
+/** Community and agent commands together. */
+export type CommunityAgentAuthoringToolsOptions = AuthoringToolsOptions & {
+    community: true;
+    agents: true;
+    schedules?: false;
+};
+/** Community, agent and schedule commands together. */
+export type CommunityScheduledAuthoringToolsOptions = AuthoringToolsOptions & {
+    community: true;
+    agents: true;
+    schedules: true;
+};
 /**
  * Definitions of the authoring tools over the editorial commands. Host-only calls (`listEvents`,
  * `runDuePublications`, `runDueAgentSchedules`, `reapRuns`, `runDataRetention`, `recoverRetention`,
- * `advancePolicyVersion`, `migrate`) are not tools: they have no user context. With `agents: true` the Automation
- * commands are added, and with `schedules: true` those of agent schedules; without them the set never grows,
- * whatever the service can do.
+ * `advancePolicyVersion`, `eraseCommenter`, `isMediaReferenced`, `migrate`) are not tools: they have no user context.
+ * With `agents: true` the Automation commands are added, with `schedules: true` those of agent schedules, and with
+ * `community: true` those of contributors, comments and moderation; without them the set never grows, whatever the
+ * service can do.
  */
-export declare function createAuthoringTools(scriptum: Scriptum, options: AuthoringToolsOptions & {
+export declare function createAuthoringTools(scriptum: Scriptum & AgentsRunner & AgentScheduler & CommunityRunner, options: CommunityScheduledAuthoringToolsOptions): AuthoringToolDescriptor[];
+export declare function createAuthoringTools(scriptum: Scriptum & AgentsRunner & AgentScheduler, options: AgentSchedulerAuthoringToolsOptions & {
+    community?: never;
+}): AuthoringToolDescriptor[];
+export declare function createAuthoringTools(scriptum: Scriptum & AgentsRunner & CommunityRunner, options: CommunityAgentAuthoringToolsOptions): AuthoringToolDescriptor[];
+export declare function createAuthoringTools(scriptum: Scriptum & CommunityRunner, options: CommunityAuthoringToolsOptions & {
     agents?: never;
     schedules?: never;
 }): AuthoringToolDescriptor[];
-export declare function createAuthoringTools(scriptum: Scriptum & AgentsRunner, options: AgentAuthoringToolsOptions): AuthoringToolDescriptor[];
-export declare function createAuthoringTools(scriptum: Scriptum & AgentsRunner & AgentScheduler, options: AgentSchedulerAuthoringToolsOptions): AuthoringToolDescriptor[];
+export declare function createAuthoringTools(scriptum: Scriptum & AgentsRunner, options: AgentAuthoringToolsOptions & {
+    community?: never;
+}): AuthoringToolDescriptor[];
+export declare function createAuthoringTools(scriptum: Scriptum, options: AuthoringToolsOptions & {
+    agents?: never;
+    schedules?: never;
+    community?: never;
+}): AuthoringToolDescriptor[];
