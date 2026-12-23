@@ -314,6 +314,8 @@ CREATE TABLE scriptum_agent_schedules (
   CONSTRAINT scriptum_agent_schedules_version_fkey FOREIGN KEY (organization_id, agent_id, agent_version_id) REFERENCES scriptum_agent_versions (organization_id, agent_id, id),
   CONSTRAINT scriptum_agent_schedules_post_fkey FOREIGN KEY (organization_id, post_id) REFERENCES scriptum_posts (organization_id, id)
 );
+-- Rotation of the scheduler (0.6.0); cancelled schedules leave it.
+CREATE INDEX scriptum_agent_schedules_open ON scriptum_agent_schedules (organization_id, id) WHERE state IN ('active', 'suspended');
 
 CREATE TABLE scriptum_agent_schedule_triggers (
   organization_id text NOT NULL,

@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto"
 import { afterAll, beforeAll, expect, it } from "vitest"
-import { createPostgresStore } from "../src/postgres/index.ts"
-import { createScriptum, type AgentsRunner, type Context, type JsonObject, type ModelRegistryPort, type ToolRegistryPort } from "../src/index.ts"
-import { blocks, createWorld, organization, unwrap, type World } from "./support/world.ts"
+import { type AgentsRunner, type Scriptum, type Context, type JsonObject, type ModelRegistryPort, type ToolRegistryPort } from "../src/index.ts"
+import { createWorld, organization, unwrap, type World } from "./support/world.ts"
 
 let world: World
-let service!: ReturnType<typeof createScriptum>
-let run!: ReturnType<typeof createScriptum> & AgentsRunner
+let run!: Scriptum & AgentsRunner
 let modelsCalls = 0
 let toolsCalls = 0
 const modelDescriptions = new Map<string, { provider: string; modelId: string; maxOutputTokens: number; pricing: { inputMicrosPerMillion: number; outputMicrosPerMillion: number } }>()
@@ -26,16 +24,9 @@ const tools: ToolRegistryPort = {
 }
 
 beforeAll(async () => {
-  world = await createWorld(1)
-  service = createScriptum({
-    store: createPostgresStore({ pool: world.db.pool() }),
-    policy: world.policy,
-    blocks,
-    languages: ["en", "pt-BR", "es"],
-    telemetry: { record: event => { world.telemetry.push(event) } },
-    agents: { enabled: true, models, tools },
-  })
-  run = service as typeof service & AgentsRunner
+  // The instance of the world runs on the watched store, so the lock rules are checked here too.
+  world = await createWorld(1, { agents: { enabled: true, models, tools } })
+  run = world.instances[0] as typeof run
 })
 afterAll(async () => {
   expect(world.lockViolations).toEqual([])

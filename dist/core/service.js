@@ -11,7 +11,7 @@ import { validateToolInputSchema } from "./agents/json-schema.js";
 import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, queuedEvent, runLimits, settleSteps } from "./agents/lifecycle.js";
 import { descriptorHash, isFixedTool } from "./agents/tools.js";
 import { createWorkerCommands, runTotals } from "./agents/worker.js";
-import { bytes as jsonBytes, digest, effectiveLimits, hasNul, id, schemas, validateDocument, zodIssues } from "./validation.js";
+import { bytes as jsonBytes, digest, effectiveLimits, id, isStorable, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.js";
 import { packageVersion } from "./version.js";
 const AGENTS_KEYS = new Set(["enabled", "retention", "allowedAutonomy", "requireApproval", "memory", "models", "tools"]);
 const AUTHORING_TOOL_NAMES = new Set([
@@ -212,6 +212,7 @@ function decodeDueCursor(cursor) {
         return invalid();
     return { cutoff, after: { publishAt, id: rowId, organizationId } };
 }
+const approvalExpired = (approval, at) => approval.expiresAt !== null && approval.expiresAt <= at;
 /** Catalog listings are ordered by their key, unique per organization. */
 function catalogPage(organizationId, kind, rows, cursor, limit) {
     let after = null;
@@ -918,8 +919,8 @@ export function createScriptum(options) {
         const parsed = parsePrefixed(input.runTask, rawTask, "task");
         if (jsonBytes(parsed) > 16_384)
             fail("invalid_input", "Task input is too large", [{ path: "task", message: "Task input is limited to 16 KiB" }]);
-        if (hasNul(parsed))
-            fail("invalid_input", "Invalid input", [{ path: "task.input", message: "NUL characters are not allowed" }]);
+        if (!isStorable(parsed))
+            fail("invalid_input", "Invalid input", [{ path: "task.input", message: UNSTORABLE }]);
         if (parsed.kind === "revision") {
             const readLanguages = [...(parsed.readLanguages ?? [parsed.targetLanguage])];
             if (new Set(readLanguages).size !== readLanguages.length || !readLanguages.includes(parsed.targetLanguage)) {
@@ -999,6 +1000,13 @@ export function createScriptum(options) {
             return invalid("The tool ID must match its source");
         if (tool.source === "mcp" && tool.effect === "read")
             return invalid("MCP tools must be external");
+        if (tool.source === "mcp") {
+            const server = /^mcp:([^/]+)\/./.exec(toolId)?.[1];
+            if (server === undefined)
+                return invalid("The ID of an MCP tool must be mcp:<server>/<tool>");
+            if (tool.server !== undefined && tool.server !== server)
+                return invalid("The server must be the one in the tool ID");
+        }
         if (tool.effect !== "read" && tool.effect !== "external")
             return invalid("Invalid tool effect");
         const schema = validateToolInputSchema(tool.inputSchema);
@@ -1253,7 +1261,7 @@ export function createScriptum(options) {
             if (leaseLost && run.currentAttempt >= runLimits(run).maxAttempts)
                 return terminate("attempts_exhausted");
             const pending = approvals.filter(approval => approval.state === "pending");
-            const expiring = pending.filter(approval => approval.expiresAt !== null && approval.expiresAt <= at);
+            const expiring = pending.filter(approval => approvalExpired(approval, at));
             for (const approval of expiring) {
                 await atx.decideApproval(org, approval.id, "expired", null, at);
                 await atx.updateRunToolCall(org, run.id, approval.toolCallId, { situation: "expired" });
@@ -1654,12 +1662,15 @@ export function createScriptum(options) {
                 if (!basesCurrent)
                     fail("stale", "The proposal is stale");
                 await verifyTerms(tx, org, proposal.result.terms);
+                // A revision keeps the translation origin of the text it revises, as `saveDraft` does.
+                const base = proposal.kind === "revision" && proposal.targetBaseRevisionId !== null
+                    ? await tx.getRevision(org, proposal.targetBaseRevisionId) : null;
                 const revisionId = randomUUID();
                 await tx.insertRevision(org, {
                     id: revisionId, postId: proposal.postId, language: proposal.targetLanguage, state: "draft",
                     parentRevisionId: proposal.targetBaseRevisionId, authorId: ctx.actor.id, ...contentOf(proposal.result),
-                    translatedFromLanguage: proposal.kind === "translation" ? proposal.sourceLanguage : null,
-                    translatedFromRevisionId: proposal.kind === "translation" ? proposal.sourceRevisionId : null,
+                    translatedFromLanguage: proposal.kind === "translation" ? proposal.sourceLanguage : base?.translatedFromLanguage ?? null,
+                    translatedFromRevisionId: proposal.kind === "translation" ? proposal.sourceRevisionId : base?.translatedFromRevisionId ?? null,
                     proposalId: proposal.id, documentFormat: checked.format, restoredFromRevisionId: null,
                 });
                 const mediaKeys = await attachMedia(tx, org, revisionId, checked);
@@ -2227,10 +2238,10 @@ export function createScriptum(options) {
             const org = ctx.organizationId;
             return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.manage", language: ANY_LANGUAGE }], async (tx) => {
                 const atx = tx;
-                if (await atx.findSkillByKey(org, data.key))
-                    fail("conflict", "A skill with this key already exists");
                 const skillId = randomUUID();
-                await atx.insertSkill(org, { id: skillId, key: data.key, name: data.name, description: "", createdBy: ctx.actor.id, createdAt: now() });
+                const inserted = await atx.insertSkill(org, { id: skillId, key: data.key, name: data.name, description: "", createdBy: ctx.actor.id, createdAt: now() });
+                if (!inserted)
+                    fail("conflict", "A skill with this key already exists");
                 await tx.insertEvent(org, { type: "skill.created", postId: null, data: { skillId } });
                 return { skillId };
             });
@@ -2267,13 +2278,13 @@ export function createScriptum(options) {
             const org = ctx.organizationId;
             return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.manage", language: ANY_LANGUAGE }], async (tx) => {
                 const atx = tx;
-                if (await atx.findAgentByKey(org, data.key))
-                    fail("conflict", "An agent with this key already exists");
                 const agentId = randomUUID();
-                await atx.insertAgent(org, {
+                const inserted = await atx.insertAgent(org, {
                     id: agentId, key: data.key, name: data.name, description: data.description ?? "",
                     state: "active", currentVersionId: null, createdBy: ctx.actor.id, createdAt: now(),
                 });
+                if (!inserted)
+                    fail("conflict", "An agent with this key already exists");
                 await tx.insertEvent(org, { type: "agent.created", postId: null, data: { agentId } });
                 return { agentId };
             });
@@ -2650,13 +2661,14 @@ export function createScriptum(options) {
             const taskVisible = canTask && run.purgedAt === null;
             const approvalById = new Map(approvals.map(approval => [approval.toolCallId, approval.id]));
             const aggregates = runTotals(steps);
+            const at = now();
             const approvalViews = approvals.map(approval => ({
                 approvalId: approval.id,
                 toolCallId: approval.toolCallId,
                 tool: approval.tool,
                 effect: approval.effect,
                 state: approval.state,
-                actionable: approval.state === "pending" && run.state === "awaiting_approval",
+                actionable: approval.state === "pending" && run.state === "awaiting_approval" && !approvalExpired(approval, at),
                 arguments: taskVisible ? approval.arguments : null,
                 hidden: !taskVisible,
                 decidedBy: approval.decidedBy,
@@ -2734,7 +2746,7 @@ export function createScriptum(options) {
                     const runAttempts = await atx.listRunAttempts(org, run.id);
                     const runCalls = await atx.listRunToolCalls(org, run.id);
                     const runApprovals = await atx.listRunApprovals(org, run.id);
-                    const runProposals = await atx.listAgentProposalsByRun(org, run.id);
+                    const runProposals = await atx.listRunProposalRefs(org, run.id);
                     items.push({
                         runId: run.id,
                         state: run.state,
@@ -2818,7 +2830,11 @@ export function createScriptum(options) {
                     fail("conflict", "The approval is no longer pending");
                 if (run.state !== "awaiting_approval")
                     conflict("not_awaiting_approval", "The run is not awaiting approval");
-                await atx.decideApproval(org, data.approvalId, data.decision, ctx.actor.id, now());
+                const at = now();
+                // `reapRuns` records the expiry; until then the deadline already holds.
+                if (approvalExpired(approval, at))
+                    fail("conflict", "The approval deadline has passed");
+                await atx.decideApproval(org, data.approvalId, data.decision, ctx.actor.id, at);
                 await atx.updateRunToolCall(org, run.id, approval.toolCallId, { situation: data.decision });
                 const requeued = !(await atx.listRunApprovals(org, run.id)).some(item => item.state === "pending");
                 if (requeued)

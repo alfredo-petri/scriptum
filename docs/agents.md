@@ -49,6 +49,8 @@ An **agent** is a stable identity with a `key`. Its **versions** are immutable a
 | `host:<name>` | `read` or `external` | `external` always |
 | `mcp:<server>/<tool>` | always `external` | always |
 
+The ID is what the approver sees, so an MCP descriptor whose `server` differs from the one in its ID is `invalid_input`.
+
 `read` means no effect **and** no data leaving your host: anything that reaches the network is `external`. Tool input schemas use a subset of JSON Schema 2020-12 with an object at the root (`type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, numeric, length and size bounds); unknown properties are refused unless `additionalProperties` allows them.
 
 **Never register authoring tools as run tools.** Tools from `createAuthoringTools` carry `authoring: true`; keep that field when you wrap or rename them. Scriptum refuses them with `invalid_input`. The same rule covers any other tool that could publish, approve or decide.
@@ -86,7 +88,7 @@ The worker is an `agent` context with a `delegationId`. The first claim binds th
 1. **`claimRun({ runId, leaseMs? })`** starts an attempt and returns `leaseToken`, the frozen `snapshot` (task, model, tools, limits), instructions, skills and `progress`. Consume the approved calls in `progress.toolCalls` before calling the model: each has its `stepIndex` and `argsCanonical`.
 2. **`reserveStep({ runId, leaseToken, stepIndex, estimatedInputTokens })`** before every model call. Start at `progress.nextStepIndex` and pass `grantedMaxOutputTokens` to the model.
 3. **`callRunTool({ …, stepIndex, toolCallId, tool, args })`** for every tool call of the answer, while the step is open. If the arguments are not JSON, omit `args` and send `inputError` (any value; the text is not stored).
-4. **`settleStep({ …, stepIndex, usage, durationMs, finishReason })`** after the model call. Use `usage: null` when the provider reported nothing: the reserved value is charged. Go on only while `run.state` is `running`. `finishReason: "error"` ends the run.
+4. **`settleStep({ …, stepIndex, usage, durationMs, finishReason })`** after the model call. Use `usage: null` when the provider reported nothing: the reserved value is charged. Go on only while `run.state` is `running`. `finishReason: "error"` ends the run; see [model errors](#model-errors).
 5. **`finishRun({ …, outcome, code? })`** at the end.
 
 `callRunTool` answers one of four kinds:
@@ -100,15 +102,22 @@ The worker is an `agent` context with a `delegationId`. The first claim binds th
 
 External effects happen **at least once**: if the worker dies between the effect and `recordToolResult`, the next attempt gets the same call and the same `idempotencyKey`. Deduplicate by it in the target system.
 
+### Model errors
+
+`settleStep` with `finishReason: "error"` ends the run as `failed` with `endReason: "worker_failed"`. A `finishRun` after it answers `conflict` with reason `worker_failed`. Use it only when you give up. For a transient error, such as a timeout or a rate limit, either:
+
+- repeat the model call inside the same step, before `settleStep`, and settle the usage of all tries together; or
+- settle the step with `finishReason: "other"` (and `usage: null` if the provider reported nothing), then reserve the next `stepIndex`. This spends one of `maxSteps`.
+
 ### Approvals
 
-A person with `run.approve` and the reads of the task calls `decideApproval({ approvalId, decision })`. An approval is `actionable` once the run is `awaiting_approval`; earlier decisions are `conflict` with reason `not_awaiting_approval`. The run returns to the queue once, when nothing is pending: watch `run.queued` and enqueue it again. Approvals not decided within `approvalMs` expire. An approval covers one call with exactly those arguments.
+A person with `run.approve` and the reads of the task calls `decideApproval({ approvalId, decision })`. An approval is `actionable` once the run is `awaiting_approval`; earlier decisions are `conflict` with reason `not_awaiting_approval`. The run returns to the queue once, when nothing is pending: watch `run.queued` and enqueue it again. After `approvalMs` a decision is `conflict`, and `reapRuns` marks the approval `expired`. Each return from an approval needs a new claim and so **spends one attempt** of `maxAttempts`: raise it for runs with several approval rounds. An approval covers one call with exactly those arguments.
 
 ### Leases, retries and limits
 
 Every accepted write extends the lease by the duration granted at the claim; use `renewLease` during long external calls. After the lease expires, the worker gets `conflict` with reason `lease` and must drop what it has not confirmed. Another claim then starts a new attempt with a new token.
 
-Repeat any call whose answer you lost: reservations, settlements, tool calls and results return what was stored. Different values for the same step or `toolCallId` are `conflict`. Invalid arguments count once as a tool call, and repeating them returns the same `invalid_input`.
+Repeat any call whose answer you lost: reservations, settlements, tool calls and results return what was stored. Different values for the same step or `toolCallId` are `conflict`. Invalid arguments (including NUL characters and lone Unicode surrogates) count once as a tool call, and repeating them returns the same `invalid_input`.
 
 | Limit | Default | On reaching it |
 | --- | --- | --- |
@@ -134,7 +143,9 @@ Scriptum asks the policy for the delegating person, the executor and the delegat
 
 The reads of a `revision` task are `revision.read` in each of its languages; those of a `translation` task are `source.read` on the source and `revision.read` on the target. `read_task_variant` adds the published revision only with `publication.read`.
 
-Revoking the person or the delegation ends the run as `revoked` on the next write, which answers `access_denied` with reason `revoked`. A settlement or an external result that was already in flight is still recorded. A refused executor gets a plain `access_denied` and the run goes on. See [revocation](reference.md#revocation).
+Revoking the person or the delegation ends the run as `revoked` on the next write, which answers `access_denied` with reason `revoked`. A settlement or an external result that was already in flight is still recorded. An executor that your policy refuses, alone or as the `executorId` of the delegation, gets a plain `access_denied` and the run goes on.
+
+A denied delegation counts as revoked only when the executor of the current attempt asks. If that worker is gone, other claims are refused without a reason and the run waits until `maxRunAgeMs`; use `cancelRun` to end it sooner. See [revocation](reference.md#revocation).
 
 ## Host jobs
 

@@ -198,14 +198,12 @@ function agentsPrimitives(tx) {
     return {
         ...transactionPrimitives(tx),
         async insertSkill(organizationId, record) {
-            await tx.insert(skills).values({ organizationId, ...record });
+            const rows = await tx.insert(skills).values({ organizationId, ...record })
+                .onConflictDoNothing({ target: [skills.organizationId, skills.key] }).returning({ id: skills.id });
+            return rows.length === 1;
         },
         async getSkill(organizationId, id) {
             const [row] = await tx.select().from(skills).where(and(eq(skills.organizationId, organizationId), eq(skills.id, id)));
-            return row ? toSkill(row) : null;
-        },
-        async findSkillByKey(organizationId, key) {
-            const [row] = await tx.select().from(skills).where(and(eq(skills.organizationId, organizationId), eq(skills.key, key)));
             return row ? toSkill(row) : null;
         },
         async listSkills(organizationId) {
@@ -233,14 +231,12 @@ function agentsPrimitives(tx) {
             return row ? toSkillVersion(row) : null;
         },
         async insertAgent(organizationId, record) {
-            await tx.insert(agents).values({ organizationId, ...record });
+            const rows = await tx.insert(agents).values({ organizationId, ...record })
+                .onConflictDoNothing({ target: [agents.organizationId, agents.key] }).returning({ id: agents.id });
+            return rows.length === 1;
         },
         async getAgent(organizationId, id) {
             const [row] = await tx.select().from(agents).where(and(eq(agents.organizationId, organizationId), eq(agents.id, id)));
-            return row ? toAgent(row) : null;
-        },
-        async findAgentByKey(organizationId, key) {
-            const [row] = await tx.select().from(agents).where(and(eq(agents.organizationId, organizationId), eq(agents.key, key)));
             return row ? toAgent(row) : null;
         },
         async listAgents(organizationId) {
@@ -315,6 +311,12 @@ function agentsPrimitives(tx) {
         async listAgentProposalsByRun(organizationId, runId) {
             const rows = await tx.select().from(proposals).where(and(eq(proposals.organizationId, organizationId), eq(proposals.runId, runId))).orderBy(asc(proposals.id));
             return rows.map(toAgentProposal);
+        },
+        async listRunProposalRefs(organizationId, runId) {
+            const rows = await tx.select({
+                id: proposals.id, kind: proposals.kind, state: proposals.state, toolCallId: proposals.toolCallId, operationId: proposals.operationId,
+            }).from(proposals).where(and(eq(proposals.organizationId, organizationId), eq(proposals.runId, runId))).orderBy(asc(proposals.id));
+            return rows.map(row => ({ ...row, kind: row.kind, toolCallId: row.toolCallId }));
         },
         async getRunMemory(organizationId, runId, lock) {
             const query = tx.select().from(runMemory).where(and(eq(runMemory.organizationId, organizationId), eq(runMemory.runId, runId)));

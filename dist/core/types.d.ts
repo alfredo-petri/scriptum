@@ -520,18 +520,18 @@ export interface RunMemoryPort {
     }): Promise<void>;
 }
 export interface AgentsStoreTransaction extends StoreTransaction {
-    insertSkill(organizationId: string, record: SkillRecord): Promise<void>;
+    /** False when the key already exists in the organization. */
+    insertSkill(organizationId: string, record: SkillRecord): Promise<boolean>;
     getSkill(organizationId: string, id: string): Promise<SkillRecord | null>;
-    findSkillByKey(organizationId: string, key: string): Promise<SkillRecord | null>;
     listSkills(organizationId: string): Promise<SkillRecord[]>;
     lockSkill(organizationId: string, id: string): Promise<SkillRecord | null>;
     insertSkillVersion(organizationId: string, record: SkillVersionRecord): Promise<void>;
     getSkillVersion(organizationId: string, id: string): Promise<SkillVersionRecord | null>;
     getLatestSkillVersionNumber(organizationId: string, skillId: string): Promise<number>;
     getSkillVersionByNumber(organizationId: string, skillId: string, number: number): Promise<SkillVersionRecord | null>;
-    insertAgent(organizationId: string, record: AgentRecord): Promise<void>;
+    /** False when the key already exists in the organization. */
+    insertAgent(organizationId: string, record: AgentRecord): Promise<boolean>;
     getAgent(organizationId: string, id: string): Promise<AgentRecord | null>;
-    findAgentByKey(organizationId: string, key: string): Promise<AgentRecord | null>;
     listAgents(organizationId: string): Promise<AgentRecord[]>;
     lockAgent(organizationId: string, id: string, mode: "update" | "share"): Promise<AgentRecord | null>;
     insertAgentVersion(organizationId: string, record: AgentVersionRecord): Promise<void>;
@@ -544,6 +544,10 @@ export interface AgentsStoreTransaction extends StoreTransaction {
     decideAgentProposal(organizationId: string, proposalId: string, state: ProposalState, decidedBy: string | null, acceptedRevisionId: string | null): Promise<void>;
     staleDependentAgentProposals(organizationId: string, postId: string, language: string): Promise<string[]>;
     listAgentProposalsByRun(organizationId: string, runId: string): Promise<AgentProposalRecord[]>;
+    /** Same rows and order as `listAgentProposalsByRun`, without the proposed content. */
+    listRunProposalRefs(organizationId: string, runId: string): Promise<(Pick<AgentProposalRecord, "id" | "kind" | "state" | "operationId"> & {
+        toolCallId: string;
+    })[]>;
     getRunMemory(organizationId: string, runId: string, lock: boolean): Promise<RunMemoryRecord | null>;
     insertRunMemory(organizationId: string, runId: string): Promise<void>;
     updateRunMemoryRequired(organizationId: string, runId: string, required: boolean): Promise<void>;

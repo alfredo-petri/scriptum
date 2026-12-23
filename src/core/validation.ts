@@ -50,10 +50,11 @@ const jsonObject = z.record(z.string(), json)
 /** Any JSON value; used where tool arguments must be hashed and stored before they are trusted. */
 export const isJson = (value: unknown): value is JsonValue => json.safeParse(value).success
 
-/** PostgreSQL text and JSON cannot hold NUL; checked where a model or a host chooses the value. */
-export const hasNul = (value: unknown): boolean => typeof value === "string"
-  ? value.includes("\0")
-  : typeof value === "object" && value !== null && Object.entries(value).some(([key, item]) => key.includes("\0") || hasNul(item))
+/** PostgreSQL holds neither NUL nor a lone surrogate in text and JSON; checked where a model or a host chooses the value. */
+export const isStorable = (value: unknown): boolean => typeof value === "string"
+  ? !value.includes("\0") && value.isWellFormed()
+  : typeof value !== "object" || value === null || Object.entries(value).every(([key, item]) => isStorable(key) && isStorable(item))
+export const UNSTORABLE = "NUL characters and lone surrogates are not allowed"
 
 export const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "", "utf8")
 
@@ -132,8 +133,7 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     task: z.unknown(),
     limits: z.unknown().optional(),
   }).strict()
-  // PostgreSQL text cannot hold NUL, so model-chosen identifiers refuse it before any write.
-  const callText = z.string().min(1).max(200).regex(/^[^\0]*$/, "NUL characters are not allowed")
+  const callText = z.string().min(1).max(200).refine(isStorable, UNSTORABLE)
   const lease = { runId: id, leaseToken: z.string().min(1).max(200) }
   const stepIndex = z.number().int().min(0).max(1_000_000)
   const tokens = z.number().int().min(0).max(limits.maxTokensPerStep ?? AGENT_DEFAULTS.maxTokensPerStep)
@@ -270,8 +270,8 @@ export function schemas(limits: Limits, languages: readonly string[]) {
     }).strict(),
     agentVersionRef: z.object({ agentVersionId: id }).strict(),
     skillVersionRef: z.object({ skillVersionId: id }).strict(),
-    agentList: z.object({ cursor: z.string().min(1).max(512).nullable().optional(), limit: z.number().int().min(1).max(limits.pageSize).default(limits.pageSize) }).strict(),
-    skillList: z.object({ cursor: z.string().min(1).max(512).nullable().optional(), limit: z.number().int().min(1).max(limits.pageSize).default(limits.pageSize) }).strict(),
+    agentList: z.object({ cursor: z.string().min(1).max(4_096).nullable().optional(), limit: z.number().int().min(1).max(limits.pageSize).default(limits.pageSize) }).strict(),
+    skillList: z.object({ cursor: z.string().min(1).max(4_096).nullable().optional(), limit: z.number().int().min(1).max(limits.pageSize).default(limits.pageSize) }).strict(),
     publish: z.object({ postId: id, language, revisionId: id, expectedPublishedRevisionId: id.nullable() }).strict(),
     translation: z.object({
       postId: id,

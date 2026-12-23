@@ -7,8 +7,9 @@ export declare const defaultExecutionLimits: ExecutionLimits;
 export declare const id: z.ZodUUID;
 /** Any JSON value; used where tool arguments must be hashed and stored before they are trusted. */
 export declare const isJson: (value: unknown) => value is JsonValue;
-/** PostgreSQL text and JSON cannot hold NUL; checked where a model or a host chooses the value. */
-export declare const hasNul: (value: unknown) => boolean;
+/** PostgreSQL holds neither NUL nor a lone surrogate in text and JSON; checked where a model or a host chooses the value. */
+export declare const isStorable: (value: unknown) => boolean;
+export declare const UNSTORABLE = "NUL characters and lone surrogates are not allowed";
 export declare const bytes: (value: unknown) => number;
 export declare function schemas(limits: Limits, languages: readonly string[]): {
     language: z.ZodString;

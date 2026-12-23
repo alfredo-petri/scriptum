@@ -4,7 +4,7 @@ import type { CheckedContent, Check, CommandRunner, Meter } from "../command.ts"
 import { conflict, fail, Failure, type ConflictReason } from "../failure.ts"
 import type { OperationRecord, Store, StoreTransaction } from "../store.ts"
 import type { AgentsRunner, AgentsStoreTransaction, Content, Context, Issue, JsonObject, PolicyPort, Principal, ToolRegistryPort } from "../types.ts"
-import { bytes, digest, hasNul, isJson, zodIssues, type schemas } from "../validation.ts"
+import { bytes, digest, isJson, isStorable, UNSTORABLE, zodIssues, type schemas } from "../validation.ts"
 import { MAX_PERIOD_MICROS, MIN_GRANTED_OUTPUT_TOKENS, periodOf, safeNumberOrNull, stepCostMicros, type EndReason } from "./constants.ts"
 import type { AgentRecord, ApprovalRecord, BudgetPeriodRecord, RunAttemptRecord, RunRecord, RunStepRecord, RunToolCallRecord } from "./contracts.ts"
 import { validateArguments } from "./json-schema.ts"
@@ -96,10 +96,11 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands {
   }
 
   /**
-   * Authorizes a worker write and runs it under the locks. The caller (executor, and the delegation while the run has
-   * none bound) is refused without a reason; a denial of the delegator or of the bound delegation reaches `body` as
-   * `revoked`, so each command applies its row of the revocation table. Host ports are asked in `prepare`, between the
-   * policy and the transaction.
+   * Authorizes a worker write and runs it under the locks. A caller the authority does not cover (the executor alone, or
+   * the delegation for that executor) is refused without a reason or an effect. Only a denial of the delegator, or of the
+   * bound delegation for the very executor it was accepted for in the current attempt, reaches `body` as `revoked`, so
+   * each command applies its row of the revocation table. Host ports are asked in `prepare`, between the policy and the
+   * transaction.
    */
   async function withRun<T, P = undefined>(ctx: Context, meter: Meter, target: { runId: string; leaseToken?: string }, plan: {
     checks(run: RunRecord): RunCheck[]
@@ -113,10 +114,13 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands {
     const delegationId = ctx.delegationId
     const linked = (run: RunRecord) => run.delegationId === null ? plan.claiming === true : run.delegationId === delegationId
     for (let attempt = 1; attempt <= POLICY_ATTEMPTS; attempt++) {
-      const { version, known } = await store.transaction(async tx => ({
-        version: await tx.readPolicyVersion(org),
-        known: await (tx as AgentsStoreTransaction).getRun(org, target.runId, "read"),
-      }))
+      const { version, known, holder } = await store.transaction(async raw => {
+        const tx = raw as AgentsStoreTransaction
+        const version = await tx.readPolicyVersion(org)
+        const known = await tx.getRun(org, target.runId, "read")
+        const last = known && known.currentAttempt > 0 ? await tx.getRunAttempt(org, known.id, known.currentAttempt, false) : null
+        return { version, known, holder: last?.executorId ?? null }
+      })
       if (!known) return fail("not_found", "Run not found")
       if (!linked(known)) return denied()
       meter.policyAttempts = attempt
@@ -138,8 +142,10 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands {
       const delegation: Principal = { type: "delegation", id: delegationId, delegatorId: known.delegatorId, executorId: ctx.actor.id }
       const checks = plan.checks(known)
       const bound = known.delegationId !== null
-      if (!(await allows(executor, checks)) || (!bound && !(await allows(delegation, checks)))) return denied()
-      const revoked = !(await allows(delegator, checks)) || (bound && !(await allows(delegation, checks)))
+      if (!(await allows(executor, checks))) return denied()
+      const covered = await allows(delegation, checks)
+      if (!covered && !(bound && holder === ctx.actor.id)) return denied()
+      const revoked = !covered || !(await allows(delegator, checks))
       const model = known.capability as { provider?: unknown; modelId?: unknown }
       if (typeof model.provider === "string" && typeof model.modelId === "string") meter.agent = { provider: model.provider, modelId: model.modelId }
       const ask = async (extra: RunCheck[]) =>
@@ -156,6 +162,8 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands {
         if (!linked(run)) return denied()
         if ((run.delegationId !== null) !== bound) return RETRY
         const current = run.currentAttempt > 0 ? await tx.getRunAttempt(org, run.id, run.currentAttempt, true) : null
+        // The denial spoke for the executor of an attempt that another claim has replaced since.
+        if (!covered && current?.executorId !== ctx.actor.id) return RETRY
         const holdsToken = target.leaseToken !== undefined && current?.leaseHash === digest(target.leaseToken)
         if (holdsToken && current?.executorId !== ctx.actor.id) return denied()
         return body({ tx, org, agent, run, attempt: current, holdsToken, revoked, at: now() }, prepared)
@@ -307,8 +315,7 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands {
         progress: {
           nextStepIndex: steps.length,
           ...runTotals(steps),
-          proposals: (await tx.listAgentProposalsByRun(org, run.id)).map(proposal =>
-            ({ proposalId: proposal.id, kind: proposal.kind, state: proposal.state, toolCallId: proposal.toolCallId! })),
+          proposals: (await tx.listRunProposalRefs(org, run.id)).map(({ id, kind, state, toolCallId }) => ({ proposalId: id, kind, state, toolCallId })),
           toolCalls: calls.map(call => ({
             toolCallId: call.toolCallId, tool: call.tool, situation: call.situation, status: call.status, bytes: call.bytes,
             ...(call.situation === "approved"
@@ -508,7 +515,7 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands {
       return { hash: INVALID_JSON, issues: [{ path: "args", message: "Arguments are not valid JSON" }] }
     }
     const hash = digest(args)
-    if (hasNul(args)) return { hash, issues: [{ path: "args", message: "NUL characters are not allowed" }] }
+    if (!isStorable(args)) return { hash, issues: [{ path: "args", message: UNSTORABLE }] }
     if (isFixedTool(data.tool)) {
       const kind = data.tool === "propose_revision" ? "revision" : data.tool === "propose_translation" ? "translation" : run.taskKind
       if (!run.fixedTools.includes(data.tool) || kind !== run.taskKind) return { hash, issues: [{ path: "tool", message: "Not a tool of this run" }] }
@@ -696,7 +703,7 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands {
 
   /** A consumed proposal call answers with the stored proposal, or with the stale outcome it had. */
   async function replayProposal({ tx, org, run }: Scope, toolCallId: string): Promise<Settled<RunToolOutcome>> {
-    const existing = (await tx.listAgentProposalsByRun(org, run.id)).find(proposal => proposal.toolCallId === toolCallId)
+    const existing = (await tx.listRunProposalRefs(org, run.id)).find(proposal => proposal.toolCallId === toolCallId)
     if (!existing) return { value: { kind: "executed", toolCallId, outcome: "stale" } }
     const operation = existing.operationId ? { operationId: existing.operationId } : {}
     return {

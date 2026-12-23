@@ -76,30 +76,78 @@ it.each([["settleStep", 0], ["decideApproval", 1]])("G07: settling and deciding 
   const f = await fixture(w)
   const run = await f.open()
   const approvalId = await ask(f, run, "c")
-  const paused = holdBefore(w, holder === 0 ? "settleRunStep" : "getApproval", holder)
+  // decideApproval looks the approval up without a lock first; `true` picks the read it makes holding the run.
+  const paused = holder === 0 ? holdBefore(w, "settleRunStep", 0) : holdBefore(w, "getApproval", 1, true)
   const decide = () => two.decideApproval(f.editor, { approvalId, decision: "denied" })
-  let decision: ReturnType<typeof decide>
-  let settling: ReturnType<typeof settle>
-  if (holder === 0) {
-    settling = settle(f, run)
-    await paused.arrived
-    decision = decide()
-  } else {
-    // The first getApproval only finds the run; the second one runs under its lock.
-    decision = decide()
-    await paused.arrived
-    settling = Promise.resolve(undefined as never)
-  }
-  if (holder === 0) await untilBlocked(w)
+  const [first, second] = holder === 0 ? [() => settle(f, run), decide] : [decide, () => settle(f, run)]
+  const leading = first()
+  await paused.arrived
+  const waiting = second()
+  await untilBlocked(w)
   paused.release()
+  const [settling, decision] = holder === 0 ? [await leading, await waiting] : [await waiting, await leading]
+  expect(unwrap(settling as never)).toMatchObject({ run: { state: "awaiting_approval" } })
   if (holder === 0) {
-    unwrap(await settling)
-    expect(unwrap(await decision)).toEqual({ approvalId, state: "denied" })
+    expect(unwrap(decision as never)).toEqual({ approvalId, state: "denied" })
     expect((await runRow(w, f.org.id, run.runId)).state).toBe("queued")
   } else {
-    expect(refusal(await decision)).toBe("conflict:not_awaiting_approval")
-    expect(unwrap(await settle(f, run))).toMatchObject({ run: { state: "awaiting_approval" } })
+    expect(refusal(decision as never)).toBe("conflict:not_awaiting_approval")
+    expect(await approvals(f, run.runId)).toMatchObject([{ state: "pending", actionable: true }])
   }
+})
+
+it("G07: two people deciding the same approval leave one decision and queue the run once", async () => {
+  const f = await fixture(w)
+  const run = await f.open()
+  const approvalId = await ask(f, run, "c")
+  unwrap(await settle(f, run))
+  const paused = holdBefore(w, "decideApproval", 0)
+  const approving = one.decideApproval(f.editor, { approvalId, decision: "approved" })
+  await paused.arrived
+  const denying = two.decideApproval(f.editor, { approvalId, decision: "denied" })
+  await untilBlocked(w)
+  paused.release()
+  expect(unwrap(await approving).state).toBe("approved")
+  expect(refusal(await denying)).toBe("conflict")
+  expect(await approvals(f, run.runId)).toMatchObject([{ state: "approved" }])
+  expect(await events(w, f.org.id, "approval.decided")).toHaveLength(1)
+  expect(await events(w, f.org.id, "run.queued")).toHaveLength(2)
+})
+
+it("G07: an approval past its deadline cannot be decided even before reapRuns expires it", async () => {
+  const f = await fixture(w, { limits: { approvalMs: 60_000 } })
+  const run = await f.open()
+  const approvalId = await ask(f, run, "c")
+  unwrap(await settle(f, run))
+  w.clock.advance(60_000)
+  const before = await footprint(w, f.org.id)
+  for (const decision of ["approved", "denied"] as const) {
+    const refused = await one.decideApproval(f.editor, { approvalId, decision })
+    expect(refusal(refused)).toBe("conflict")
+  }
+  expect(await footprint(w, f.org.id)).toEqual(before)
+  expect(await approvals(f, run.runId)).toMatchObject([{ state: "pending", actionable: false }])
+  unwrap(await one.reapRuns({}))
+  const next = await f.claim(run.runId)
+  expect(next.progress).toMatchObject({ expired: [{ toolCallId: "c", reason: "expired" }], toolCalls: [{ situation: "expired" }] })
+  expect(unwrap(await one.callRunTool(f.worker, send({ runId: run.runId, leaseToken: next.leaseToken }, "c")))).toEqual({ kind: "denied", reason: "expired" })
+})
+
+it("G07: every return from an approval spends one attempt", async () => {
+  const f = await fixture(w, { limits: { maxAttempts: 2 } })
+  const run = await f.open()
+  const first = await ask(f, run, "a")
+  unwrap(await settle(f, run))
+  unwrap(await one.decideApproval(f.editor, { approvalId: first, decision: "approved" }))
+  const { leaseToken, attempt } = await f.claim(run.runId)
+  expect(attempt).toBe(2)
+  const lease = { runId: run.runId, leaseToken }
+  unwrap(await one.reserveStep(f.worker, { ...lease, stepIndex: 1, estimatedInputTokens: 1 }))
+  const asked = unwrap(await one.callRunTool(f.worker, { ...send(lease, "b"), stepIndex: 1 }))
+  unwrap(await one.settleStep(f.worker, { ...lease, stepIndex: 1, ...settled }))
+  unwrap(await one.decideApproval(f.editor, { approvalId: asked.kind === "approval_required" ? asked.approvalId : "", decision: "approved" }))
+  expect(refusal(await one.claimRun(f.worker, { runId: run.runId }))).toBe("conflict:attempts_exhausted")
+  await expectEnded(w, f.org.id, run.runId, "failed", "attempts_exhausted")
 })
 
 it("G07: parallel calls are decided one by one; only the last decision or expiry queues the run, once", async () => {

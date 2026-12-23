@@ -532,7 +532,8 @@ export const agentSchedules = pgTable("scriptum_agent_schedules", {
   check("scriptum_agent_schedules_input_check", sql`(state = 'cancelled' AND task_input IS NULL) OR (state IN ('active', 'suspended') AND task_input IS NOT NULL)`),
   foreignKey({ name: "scriptum_agent_schedules_agent_fkey", columns: [table.organizationId, table.agentId], foreignColumns: [agents.organizationId, agents.id] }),
   foreignKey({ name: "scriptum_agent_schedules_version_fkey", columns: [table.organizationId, table.agentId, table.agentVersionId], foreignColumns: [agentVersions.organizationId, agentVersions.agentId, agentVersions.id] }),
-  foreignKey({ name: "scriptum_agent_schedules_post_fkey", columns: [table.organizationId, table.postId], foreignColumns: [posts.organizationId, posts.id] })])
+  foreignKey({ name: "scriptum_agent_schedules_post_fkey", columns: [table.organizationId, table.postId], foreignColumns: [posts.organizationId, posts.id] }),
+  index("scriptum_agent_schedules_open").on(table.organizationId, table.id).where(sql`state IN ('active', 'suspended')`)])
 
 export const agentScheduleTriggers = pgTable("scriptum_agent_schedule_triggers", {
   organizationId: organizationId(),

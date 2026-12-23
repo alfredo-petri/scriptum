@@ -45,6 +45,7 @@ function watch(tx: StoreTransaction, report: (method: string) => void, before: (
   let taxonomyLocked = false
   let policyLocked = false
   let postLocked = false
+  let sharedPostOnly = false
   const taken = new Set<string>()
   const watched = {} as Record<string, unknown>
   for (const [method, fn] of Object.entries(tx) as [string, (...args: unknown[]) => Promise<unknown>][]) {
@@ -53,7 +54,14 @@ function watch(tx: StoreTransaction, report: (method: string) => void, before: (
       if (evented && !lockFree(method, args)) report(method)
       if (method === "lockTaxonomy") taxonomyLocked = true
       if (method === "lockPost" && taxonomyLocked) report("post after taxonomy")
-      if (method === "lockPost" && !policyLocked) report("post before policy")
+      // `listVariants` only shares the post and reads; the policy lock is due as soon as a transaction locks or writes more.
+      if (method === "lockPost" && !policyLocked) {
+        if (args[2] === "share") sharedPostOnly = true
+        else report("post before policy")
+      } else if (sharedPostOnly && (method === "insertEvent" || !lockFree(method, args))) {
+        report("post before policy")
+        sharedPostOnly = false
+      }
       if ((method === "getSchedule" && args[2] !== "read" || method === "insertSchedule") && !postLocked) report("schedule before post")
       const lock = lockName(method, args)
       if (lock && !taken.has(lock)) {

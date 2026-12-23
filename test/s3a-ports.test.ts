@@ -143,7 +143,6 @@ it("S3a: PostgreSQL AgentsStoreTransaction persists catalog, proposals, memory, 
 
   await agentTx(store, async tx => {
     await tx.insertSkill(org, { id: skillId, key: `skill-${skillId}`, name: "Skill", description: "", createdBy: "h", createdAt })
-    expect(await tx.findSkillByKey(org, `skill-${skillId}`)).toMatchObject({ id: skillId, key: `skill-${skillId}` })
     expect((await tx.listSkills(org)).map(s => s.id)).toContain(skillId)
     expect(await tx.lockSkill(org, skillId)).toMatchObject({ id: skillId })
     await tx.insertSkillVersion(org, { id: skillVersionId, skillId, number: 1, instructions: "i", requiredTools: [], createdBy: "h", createdAt })
@@ -151,7 +150,6 @@ it("S3a: PostgreSQL AgentsStoreTransaction persists catalog, proposals, memory, 
     expect(await tx.getSkillVersion(org, skillVersionId)).toMatchObject({ id: skillVersionId, number: 1 })
     expect(await tx.getSkillVersionByNumber(org, skillId, 1)).toMatchObject({ id: skillVersionId })
     await tx.insertAgent(org, { id: agentId, key: `agent-${agentId}`, name: "Agent", description: "", state: "active", currentVersionId: null, createdBy: "h", createdAt })
-    expect(await tx.findAgentByKey(org, `agent-${agentId}`)).toMatchObject({ id: agentId })
     expect(await tx.lockAgent(org, agentId, "update")).toMatchObject({ id: agentId })
     expect((await tx.listAgents(org)).map(a => a.id)).toContain(agentId)
     await tx.insertAgentVersion(org, { id: agentVersionId, agentId, number: 1, instructions: "i", model: { capability: "c" }, tools: [], autonomy: "propose", outputs: ["translation"], limits: {}, skillVersionIds: [skillVersionId], createdBy: "h", createdAt })

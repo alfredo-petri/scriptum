@@ -71,7 +71,7 @@ import { validateToolInputSchema } from "./agents/json-schema.ts"
 import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, queuedEvent, runLimits, settleSteps, type RunLimits } from "./agents/lifecycle.ts"
 import { descriptorHash, isFixedTool } from "./agents/tools.ts"
 import { createWorkerCommands, runTotals } from "./agents/worker.ts"
-import { bytes as jsonBytes, digest, effectiveLimits, hasNul, id, schemas, validateDocument, zodIssues } from "./validation.ts"
+import { bytes as jsonBytes, digest, effectiveLimits, id, isStorable, schemas, UNSTORABLE, validateDocument, zodIssues } from "./validation.ts"
 import { packageVersion } from "./version.ts"
 
 /**
@@ -368,6 +368,8 @@ function decodeDueCursor(cursor: string): { cutoff: DueUtcInstant; after: DueCur
     || typeof organizationId !== "string" || organizationId.length < 1 || organizationId.length > 200) return invalid()
   return { cutoff, after: { publishAt, id: rowId, organizationId } }
 }
+
+const approvalExpired = (approval: { expiresAt: Date | null }, at: Date) => approval.expiresAt !== null && approval.expiresAt <= at
 
 /** Catalog listings are ordered by their key, unique per organization. */
 function catalogPage<T extends { key: string }>(organizationId: string, kind: "agents" | "skills", rows: T[], cursor: string | null | undefined, limit: number) {
@@ -1061,7 +1063,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
   function normalizeTaskInfo(rawTask: unknown): { taskInput: JsonObject; scope: RunScopeColumns } {
     const parsed = parsePrefixed(input.runTask, rawTask, "task")
     if (jsonBytes(parsed) > 16_384) fail("invalid_input", "Task input is too large", [{ path: "task", message: "Task input is limited to 16 KiB" }])
-    if (hasNul(parsed)) fail("invalid_input", "Invalid input", [{ path: "task.input", message: "NUL characters are not allowed" }])
+    if (!isStorable(parsed)) fail("invalid_input", "Invalid input", [{ path: "task.input", message: UNSTORABLE }])
     if (parsed.kind === "revision") {
       const readLanguages = [...(parsed.readLanguages ?? [parsed.targetLanguage])]
       if (new Set(readLanguages).size !== readLanguages.length || !readLanguages.includes(parsed.targetLanguage)) {
@@ -1140,6 +1142,11 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
     if (tool.authoring !== false) return invalid("The tool registry must report the authoring mark")
     if (tool.toolId !== toolId || !toolId.startsWith(`${tool.source}:`)) return invalid("The tool ID must match its source")
     if (tool.source === "mcp" && tool.effect === "read") return invalid("MCP tools must be external")
+    if (tool.source === "mcp") {
+      const server = /^mcp:([^/]+)\/./.exec(toolId)?.[1]
+      if (server === undefined) return invalid("The ID of an MCP tool must be mcp:<server>/<tool>")
+      if (tool.server !== undefined && tool.server !== server) return invalid("The server must be the one in the tool ID")
+    }
     if (tool.effect !== "read" && tool.effect !== "external") return invalid("Invalid tool effect")
     const schema = validateToolInputSchema(tool.inputSchema)
     if (!schema.ok) return fail("invalid_input", "Tool input schema is outside the supported JSON Schema subset", [{ path: "tools", message: schema.message }])
@@ -1389,7 +1396,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       if (leaseLost && run.currentAttempt >= runLimits(run).maxAttempts) return terminate("attempts_exhausted")
 
       const pending = approvals.filter(approval => approval.state === "pending")
-      const expiring = pending.filter(approval => approval.expiresAt !== null && approval.expiresAt <= at)
+      const expiring = pending.filter(approval => approvalExpired(approval, at))
       for (const approval of expiring) {
         await atx.decideApproval(org, approval.id, "expired", null, at)
         await atx.updateRunToolCall(org, run.id, approval.toolCallId, { situation: "expired" })
@@ -1782,12 +1789,15 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
           : (await currentRevisionId(tx, org, proposal.postId, proposal.targetLanguage)) === proposal.targetBaseRevisionId
         if (!basesCurrent) fail("stale", "The proposal is stale")
         await verifyTerms(tx, org, proposal.result.terms)
+        // A revision keeps the translation origin of the text it revises, as `saveDraft` does.
+        const base = proposal.kind === "revision" && proposal.targetBaseRevisionId !== null
+          ? await tx.getRevision(org, proposal.targetBaseRevisionId) : null
         const revisionId = randomUUID()
         await tx.insertRevision(org, {
           id: revisionId, postId: proposal.postId, language: proposal.targetLanguage, state: "draft",
           parentRevisionId: proposal.targetBaseRevisionId, authorId: ctx.actor.id, ...contentOf(proposal.result),
-          translatedFromLanguage: proposal.kind === "translation" ? proposal.sourceLanguage : null,
-          translatedFromRevisionId: proposal.kind === "translation" ? proposal.sourceRevisionId : null,
+          translatedFromLanguage: proposal.kind === "translation" ? proposal.sourceLanguage : base?.translatedFromLanguage ?? null,
+          translatedFromRevisionId: proposal.kind === "translation" ? proposal.sourceRevisionId : base?.translatedFromRevisionId ?? null,
           proposalId: proposal.id, documentFormat: checked.format, restoredFromRevisionId: null,
         })
         const mediaKeys = await attachMedia(tx, org, revisionId, checked)
@@ -2329,9 +2339,9 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       const org = ctx.organizationId
       return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.manage", language: ANY_LANGUAGE }], async tx => {
         const atx = tx as AgentsStoreTransaction
-        if (await atx.findSkillByKey(org, data.key)) fail("conflict", "A skill with this key already exists")
         const skillId = randomUUID()
-        await atx.insertSkill(org, { id: skillId, key: data.key, name: data.name, description: "", createdBy: ctx.actor.id, createdAt: now() })
+        const inserted = await atx.insertSkill(org, { id: skillId, key: data.key, name: data.name, description: "", createdBy: ctx.actor.id, createdAt: now() })
+        if (!inserted) fail("conflict", "A skill with this key already exists")
         await tx.insertEvent(org, { type: "skill.created", postId: null, data: { skillId } })
         return { skillId }
       })
@@ -2364,12 +2374,12 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       const org = ctx.organizationId
       return authorized(ctx, meter, [{ principal: actor(ctx), action: "agent.manage", language: ANY_LANGUAGE }], async tx => {
         const atx = tx as AgentsStoreTransaction
-        if (await atx.findAgentByKey(org, data.key)) fail("conflict", "An agent with this key already exists")
         const agentId = randomUUID()
-        await atx.insertAgent(org, {
+        const inserted = await atx.insertAgent(org, {
           id: agentId, key: data.key, name: data.name, description: data.description ?? "",
           state: "active", currentVersionId: null, createdBy: ctx.actor.id, createdAt: now(),
         })
+        if (!inserted) fail("conflict", "An agent with this key already exists")
         await tx.insertEvent(org, { type: "agent.created", postId: null, data: { agentId } })
         return { agentId }
       })
@@ -2699,13 +2709,14 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       const taskVisible = canTask && run.purgedAt === null
       const approvalById = new Map(approvals.map(approval => [approval.toolCallId, approval.id]))
       const aggregates = runTotals(steps)
+      const at = now()
       const approvalViews = approvals.map(approval => ({
         approvalId: approval.id,
         toolCallId: approval.toolCallId,
         tool: approval.tool,
         effect: approval.effect,
         state: approval.state,
-        actionable: approval.state === "pending" && run.state === "awaiting_approval",
+        actionable: approval.state === "pending" && run.state === "awaiting_approval" && !approvalExpired(approval, at),
         arguments: taskVisible ? approval.arguments : null,
         hidden: !taskVisible,
         decidedBy: approval.decidedBy,
@@ -2782,7 +2793,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
           const runAttempts = await atx.listRunAttempts(org, run.id)
           const runCalls = await atx.listRunToolCalls(org, run.id)
           const runApprovals = await atx.listRunApprovals(org, run.id)
-          const runProposals = await atx.listAgentProposalsByRun(org, run.id)
+          const runProposals = await atx.listRunProposalRefs(org, run.id)
           items.push({
             runId: run.id,
             state: run.state,
@@ -2854,7 +2865,10 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
         if (isFinalRun(run!)) conflict(run!.endReason!, "The run is already final")
         if (approval!.state !== "pending") fail("conflict", "The approval is no longer pending")
         if (run!.state !== "awaiting_approval") conflict("not_awaiting_approval", "The run is not awaiting approval")
-        await atx.decideApproval(org, data.approvalId, data.decision, ctx.actor.id, now())
+        const at = now()
+        // `reapRuns` records the expiry; until then the deadline already holds.
+        if (approvalExpired(approval!, at)) fail("conflict", "The approval deadline has passed")
+        await atx.decideApproval(org, data.approvalId, data.decision, ctx.actor.id, at)
         await atx.updateRunToolCall(org, run!.id, approval!.toolCallId, { situation: data.decision })
         const requeued = !(await atx.listRunApprovals(org, run!.id)).some(item => item.state === "pending")
         if (requeued) await atx.updateRun(org, run!.id, { state: "queued" })

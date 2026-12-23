@@ -11,6 +11,8 @@ export class HostPolicy implements PolicyPort {
   /** Post-level denials that override language grants. */
   private readonly denials = new Set<string>()
   readonly requests: AuthorizationRequest[] = []
+  /** Executors each delegation covers; a delegation without an entry does not look at the executor. */
+  readonly covers = new Map<string, Set<string>>()
   /** When set, the authority is unreachable and every decision throws. */
   failure: Error | undefined
 
@@ -40,6 +42,8 @@ export class HostPolicy implements PolicyPort {
   authorize(request: AuthorizationRequest) {
     this.requests.push(request)
     if (this.failure) throw this.failure
+    const { principal } = request
+    if (principal.type === "delegation" && this.covers.get(principal.id)?.has(principal.executorId) === false) return false
     if (this.denials.has(`${request.organizationId}|${principalKey(request.principal)}|${request.action}|${request.postId}`)) return false
     return this.grants.has(`${request.organizationId}|${principalKey(request.principal)}|${request.action}|${request.language}`)
   }

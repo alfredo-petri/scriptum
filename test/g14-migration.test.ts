@@ -117,11 +117,11 @@ it("G14: lock timeout rolls back 0004 fully and a retry completes; a simulated 0
     await writer2.query("BEGIN")
     await writer2.query("UPDATE scriptum_posts SET created_by=created_by WHERE organization_id='o' AND id=$1", [post2])
     const pending = migrate(db2.pool(), undefined, { lockTimeoutMs: 5_000 })
-    for (let attempt = 0; attempt < 100; attempt++) {
-      const waiting = await db2.fresh<{ n: number }>(`SELECT count(*)::int AS n FROM pg_stat_activity
-        WHERE datname = current_database() AND query ILIKE '%LOCK TABLE scriptum_posts%' AND wait_event_type = 'Lock'`)
-      if (waiting[0]!.n > 0) break
-      await new Promise(done => setTimeout(done, 10))
+    const deadline = Date.now() + 4_000
+    for (;;) {
+      const waiting = await db2.fresh("SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'scriptum_posts'::regclass")
+      if (waiting.length > 0) break
+      if (Date.now() > deadline) throw new Error("The migration never waited for the open writer")
     }
     await writer2.query("COMMIT")
     expect(await pending).toEqual({ applied: ["0004_agents.sql"] })
