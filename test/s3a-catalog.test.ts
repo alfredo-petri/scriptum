@@ -120,3 +120,54 @@ it("S3a: skill and agent catalog versions are immutable, validated and activated
   expect(unwrap(await run.archiveAgent(human, { agentId, expectedCurrentVersionId: av1.agentVersionId }))).toMatchObject({ state: "archived" })
   expect(unwrap(await run.getAgent(human, { agentId }))).toMatchObject({ state: "archived" })
 })
+
+it("S3a: tool inputSchema validates the JSON Schema 2020-12 subset and canonicalizes additionalProperties", async () => {
+  const org = organization(world)
+  const human = ctx(org, `schema-${randomUUID()}`)
+  modelDescriptions.set("schema.capability", {
+    provider: "p", modelId: "m", maxOutputTokens: 8_000,
+    pricing: { inputMicrosPerMillion: 1, outputMicrosPerMillion: 1 },
+  })
+  toolDescriptions.set("host:schema-ok", {
+    toolId: "host:schema-ok", source: "host", effect: "read", authoring: false,
+    inputSchema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] },
+  })
+  const { agentId } = unwrap(await run.createAgent(human, { key: `schema-agent-${randomUUID()}`, name: "S" }))
+  const created = unwrap(await run.createAgentVersion(human, {
+    agentId, expectedLatestNumber: 0, instructions: "i", skillVersionIds: [], model: { capability: "schema.capability" },
+    tools: ["host:schema-ok"], autonomy: "propose", outputs: ["revision"],
+  })) as { agentVersionId: string }
+  const [row] = await world.db.fresh<{ tools: Record<string, unknown>[] }>(
+    "SELECT tools FROM scriptum_agent_versions WHERE organization_id=$1 AND id=$2", [org.id, created.agentVersionId])
+  const descriptor = row!.tools[0] as Record<string, unknown>
+  expect((descriptor.inputSchema as Record<string, unknown>).additionalProperties).toBe(false)
+  expect(descriptor.hash).toMatch(/^[0-9a-f]{64}$/)
+
+  const badSchemas: unknown[] = [
+    { type: "object", $ref: "#/x" },
+    { type: "object", anyOf: [] },
+    { type: "object", additionalProperties: { type: "object", format: "email" } },
+    { type: "object", properties: { a: { type: "string", pattern: "^x$" } } },
+    { type: "object", properties: { a: { type: "string" } }, required: ["missing"] },
+    { type: "object", patternProperties: { a: { type: "string" } } },
+    { type: "array" },
+    true,
+    { type: "object", items: { type: "string" } },
+  ]
+  let version = 1
+  for (const [index, schema] of badSchemas.entries()) {
+    const toolId = `host:schema-bad-${index}`
+    toolDescriptions.set(toolId, { toolId, source: "host", effect: "read", authoring: false, inputSchema: schema as JsonObject })
+    expect(await run.createAgentVersion(human, {
+      agentId, expectedLatestNumber: version, instructions: "i", skillVersionIds: [], model: { capability: "schema.capability" },
+      tools: [toolId], autonomy: "propose", outputs: ["revision"],
+    }), JSON.stringify(schema)).toMatchObject({ ok: false, error: { code: "invalid_input" } })
+    version += 0
+  }
+  // Real authoring tool name is refused even with authoring: false.
+  toolDescriptions.set("host:unpublish", { toolId: "host:unpublish", source: "host", effect: "read", inputSchema: { type: "object" }, authoring: false })
+  expect(await run.createAgentVersion(human, {
+    agentId, expectedLatestNumber: 1, instructions: "i", skillVersionIds: [], model: { capability: "schema.capability" },
+    tools: ["host:unpublish"], autonomy: "propose", outputs: ["revision"],
+  })).toMatchObject({ ok: false, error: { code: "invalid_input" } })
+})

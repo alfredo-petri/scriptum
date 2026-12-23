@@ -4,6 +4,7 @@ import { checkDefinition, checkDocument, DOCUMENT_FORMAT } from "./blocks.js";
 import { AGENTS_STORE, ANY_LANGUAGE } from "./types.js";
 import { AGENTS_STORE_PRIMITIVES } from "./agents/contracts.js";
 import { AgentsRetentionRequiredError, AgentsStoreRequiredError } from "./agents/errors.js";
+import { validateToolInputSchema } from "./agents/json-schema.js";
 import { AGENT_DEFAULTS, INHERIT_LIMIT_KEYS, INSTANCE_ONLY_LIMIT_KEYS, MAX_PERIOD_MICROS, MAX_SAFE_BIGINT, safeNumberOrNull, toBigInt } from "./agents/constants.js";
 import { bytes as jsonBytes, defaultLimits, digest, id, schemas, validateDocument, zodIssues } from "./validation.js";
 import { packageVersion } from "./version.js";
@@ -2428,11 +2429,13 @@ export function createScriptum(options) {
                         fail("invalid_input", "MCP tools must be external");
                     if (described.effect !== "read" && described.effect !== "external")
                         fail("invalid_input", "Invalid tool effect");
-                    if (!isRecord(described.inputSchema))
-                        fail("invalid_input", "Invalid tool input schema");
+                    const checkedSchema = validateToolInputSchema(described.inputSchema);
+                    if (!checkedSchema.ok) {
+                        return fail("invalid_input", "Tool input schema is outside the supported JSON Schema subset", [{ path: "tools", message: checkedSchema.message }]);
+                    }
                     const descriptor = {
-                        toolId, source: described.source, effect: described.effect, inputSchema: described.inputSchema,
-                        authoring: false, hash: digest({ toolId, source: described.source, effect: described.effect, inputSchema: described.inputSchema, description: described.description ?? null }),
+                        toolId, source: described.source, effect: described.effect, inputSchema: checkedSchema.value,
+                        authoring: false, hash: digest({ toolId, source: described.source, effect: described.effect, inputSchema: checkedSchema.value, description: described.description ?? null }),
                     };
                     if (described.server !== undefined)
                         descriptor.server = described.server;

@@ -64,6 +64,7 @@ import type {
 import { AGENTS_STORE, ANY_LANGUAGE } from "./types.ts"
 import { AGENTS_STORE_PRIMITIVES, type AgentProposalRecord, type AgentVersionRecord, type AgentRecord, type ApprovalRecord, type BudgetPeriodRecord, type BudgetScopeRecord, type RetentionDecisionRecord, type RunAttemptRecord, type RunRecord, type RunStepRecord, type SkillRecord, type SkillVersionRecord } from "./agents/contracts.ts"
 import { AgentsRetentionRequiredError, AgentsStoreRequiredError } from "./agents/errors.ts"
+import { validateToolInputSchema } from "./agents/json-schema.ts"
 import { AGENT_DEFAULTS, INHERIT_LIMIT_KEYS, INSTANCE_ONLY_LIMIT_KEYS, MAX_PERIOD_MICROS, MAX_SAFE_BIGINT, safeNumberOrNull, toBigInt, type EffectiveAgentLimits } from "./agents/constants.ts"
 import { bytes as jsonBytes, defaultLimits, digest, id, schemas, validateDocument, zodIssues } from "./validation.ts"
 import { packageVersion } from "./version.ts"
@@ -2529,10 +2530,13 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
           if (described.authoring === true || isAuthoringToolName(toolId)) fail("invalid_input", "Authoring tools cannot be registered for a run")
           if (described.source === "mcp" && described.effect === "read") fail("invalid_input", "MCP tools must be external")
           if (described.effect !== "read" && described.effect !== "external") fail("invalid_input", "Invalid tool effect")
-          if (!isRecord(described.inputSchema)) fail("invalid_input", "Invalid tool input schema")
+          const checkedSchema = validateToolInputSchema(described.inputSchema)
+          if (!checkedSchema.ok) {
+            return fail("invalid_input", "Tool input schema is outside the supported JSON Schema subset", [{ path: "tools", message: checkedSchema.message }])
+          }
           const descriptor: Record<string, unknown> = {
-            toolId, source: described.source, effect: described.effect, inputSchema: described.inputSchema,
-            authoring: false, hash: digest({ toolId, source: described.source, effect: described.effect, inputSchema: described.inputSchema, description: described.description ?? null }),
+            toolId, source: described.source, effect: described.effect, inputSchema: checkedSchema.value,
+            authoring: false, hash: digest({ toolId, source: described.source, effect: described.effect, inputSchema: checkedSchema.value, description: described.description ?? null }),
           }
           if (described.server !== undefined) descriptor.server = described.server
           if (described.description !== undefined) descriptor.description = described.description
