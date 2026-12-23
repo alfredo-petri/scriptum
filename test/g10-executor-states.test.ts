@@ -43,7 +43,7 @@ function failing(error: unknown) {
 let time: ReturnType<typeof controlledTimers>
 let onWait: ((ms: number) => unknown) | undefined
 beforeEach(() => { onWait = undefined; time = controlledTimers(ms => onWait ? onWait(ms) : time.advance(ms)) })
-afterEach(() => { expect(time.restore()).toEqual([]) })
+afterEach(async () => { expect(await time.restore()).toEqual([]) })
 const retryAfter = (seconds: number, statusCode = 429) => failure({ statusCode, responseHeaders: { "retry-after": String(seconds) } })
 
 it.each(Object.entries(ambiguous))("state: %s that never goes away is called three times with growing waits, charged once per call and ended once", async (_, error) => {
@@ -456,7 +456,7 @@ it("item 7: a pause leaves neither its timer nor its listener behind, whether it
   const f = await fixture(w)
   const quiet = refusals["an overload (529)"]
   expect(await execute(w, f, await f.start(), { model: scripted(failing(quiet).turn, failing(quiet).turn, say()) })).toMatchObject({ outcome: "succeeded" })
-  expect(time.restore()).toEqual([])
+  expect(await time.restore()).toEqual([])
   time = controlledTimers(() => shutdown.abort())
   const shutdown = new AbortController()
   expect(await execute(w, f, await f.start(), { model: scripted(failing(quiet).turn), signal: shutdown.signal })).toMatchObject({ outcome: "cancelled" })

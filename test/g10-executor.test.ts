@@ -180,7 +180,7 @@ const providerError = (statusCode: number | undefined, headers: Record<string, s
 /** Outages take no real time here: the waits themselves are tested in `g10-executor-states`. */
 async function inOutage<T>(work: (waits: number[]) => Promise<T>): Promise<T> {
   const time = controlledTimers()
-  try { return await work(time.waits) } finally { expect(time.restore()).toEqual([]) }
+  try { return await work(time.waits) } finally { expect(await time.restore()).toEqual([]) }
 }
 
 it.each([[429], [503], [529]])("G10: a %s error before an answer is repeated inside the same step", async status => {
@@ -538,7 +538,7 @@ it("G10: running out of active time aborts the model and ends the run by deadlin
   const runId = await f.start()
   const time = controlledTimers()
   const model = scripted(hanging(() => { w.clock.advance(1_000); time.advance(1_000) }))
-  try { expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "failed", endReason: "deadline", steps: 1 }) } finally { expect(time.restore()).toEqual([]) }
+  try { expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "failed", endReason: "deadline", steps: 1 }) } finally { expect(await time.restore()).toEqual([]) }
   await expectEnded(w, f.org.id, runId, "failed", "deadline")
 })
 
@@ -558,7 +558,7 @@ it.each(["revocation", "lost lease", "cancellation without a notice"] as const)(
   }
   time.advance(2_000)
   const result = await running
-  expect(time.restore()).toEqual([])
+  expect(await time.restore()).toEqual([])
   expect(model.doGenerateCalls).toHaveLength(1)
   if (cause === "revocation") {
     expect(result).toEqual({ outcome: "failed", endReason: "revoked", steps: 0 })
@@ -688,7 +688,7 @@ it("round 1 item 5: a pending tools.describe is aborted by the deadline without 
     try {
       time.advance(1_000)
       early = await Promise.race([running, new Promise(resolve => setTimeout(resolve, 500, "still-waiting"))])
-    } finally { time.restore(); pending.resolve() }
+    } finally { pending.resolve(); await time.restore() }
     const result = early === "still-waiting" ? await running : early
     expect(early).toMatchObject({ outcome: "failed", steps: 0 })
     expect(result).toEqual(early)

@@ -150,12 +150,15 @@ export function controlledTimers(onWait?: (ms: number) => unknown) {
       removeEventListener.apply(this, args)
     }),
   ]
+  // An abort already released the listeners that wait for it once.
+  const open = () => [...pending.values(), ...listeners.filter(({ signal }) => !signal.aborted)].map(({ from }) => from)
   return {
     waits, advance,
-    restore() {
+    /** Ends the control and returns what the executor left open, once a lease renewal that was in flight has answered. */
+    async restore() {
+      try { await vi.waitFor(() => { if (open().length > 0) throw new Error("open") }, { timeout: 2_000, interval: 5 }) } catch { /* what stays open is returned */ }
       for (const spy of spies) spy.mockRestore()
-      // An abort already released the listeners that wait for it once.
-      return [...pending.values(), ...listeners.filter(({ signal }) => !signal.aborted)].map(({ from }) => from)
+      return open()
     },
   }
 }
