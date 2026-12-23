@@ -254,7 +254,10 @@ function meteredModel(attempt, model, call, onAnswer) {
 function resolvedModel({ resolveModel }, { snapshot }) {
     try {
         const model = resolveModel.languageModel(snapshot.model);
-        return typeof model === "object" && model !== null && model.provider === snapshot.model.provider && model.modelId === snapshot.model.modelId ? model : null;
+        if (typeof model !== "object" || model === null || model.provider !== snapshot.model.provider || model.modelId !== snapshot.model.modelId)
+            return null;
+        // Adapting an older specification makes the SDK log a warning that no option silences: once here, not once per step.
+        return wrapLanguageModel({ model, middleware: [] });
     }
     catch {
         return null;
@@ -408,7 +411,7 @@ async function runStep(attempt, model, memory, messages, stepIndex) {
         async repairToolCall({ toolCall }) {
             if (unknownTool || !step.aliases.has(toolCall.toolName))
                 return null;
-            await step.rejectInput(toolCall.toolName, toolCall.toolCallId);
+            await step.rejectInput(toolCall.toolName, toolCall.toolCallId, attempt.signal);
             return { ...toolCall, input: "{}" };
         },
         // Prompts and answers belong to the host: no global integration or logger of the SDK receives them.

@@ -233,11 +233,11 @@ export async function buildStepTools(input, onStop) {
     }
     const step = {
         tools: {}, aliases, unanswered, blocked: false,
-        async rejectInput(alias, toolCallId) {
+        async rejectInput(alias, toolCallId, signal) {
             if (seen.has(toolCallId))
                 return;
             seen.add(toolCallId);
-            rejected.set(toolCallId, await answer({ toolCallId, tool: aliases.get(alias), stepIndex, notJson: true }));
+            rejected.set(toolCallId, await answer({ toolCallId, tool: aliases.get(alias), stepIndex, notJson: true, signal }));
         },
     };
     for (const [alias, id] of aliases) {

@@ -50,7 +50,7 @@ const result = await runScriptumAgent({
 | `failed` with `retryAt` | `code` is `retry_later`: the provider asked for a longer wait. The run goes on. | Enqueue it for [`retryAt`](#failures-of-the-provider). |
 | `failed` without `endReason` | This attempt stopped and the run did not: `code` is `lease`, `budget_unconfigured`, `access_denied`, `unavailable` or another error code. | Fix the cause; [`reapRuns`](agents.md#host-jobs) requeues the run. |
 
-A programming error, such as a broken store, is thrown, after trying to record the usage of an answer that had arrived. Errors, events and telemetry never carry prompts, answers, arguments or outputs, and the telemetry and warning loggers of the AI SDK stay off for these calls.
+A programming error, such as a broken store, is thrown, after trying to record the usage of an answer that had arrived. Errors, events and telemetry never carry prompts, answers, arguments or outputs, and the telemetry and warning loggers of the AI SDK stay off for these calls. One exception: a model of the older v2 specification makes the SDK log one compatibility warning per attempt, with its provider and model ID only. Set `globalThis.AI_SDK_LOG_WARNINGS = false` to silence it.
 
 ## What happens in a step
 

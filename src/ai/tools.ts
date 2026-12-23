@@ -207,7 +207,7 @@ export interface StepTools {
   /** Set by the executor before any call runs when the answer names a tool that does not exist. */
   blocked: boolean
   /** Registers a call whose arguments are not JSON; its answer is given when the SDK executes it. */
-  rejectInput(alias: string, toolCallId: string): Promise<void>
+  rejectInput(alias: string, toolCallId: string, signal: AbortSignal): Promise<void>
 }
 
 /** Rechecks every frozen descriptor with the host; nothing is returned unless all of them still match. */
@@ -256,10 +256,10 @@ export async function buildStepTools(input: CreateRunToolsInput, onStop: (stop: 
 
   const step: StepTools = {
     tools: {}, aliases, unanswered, blocked: false,
-    async rejectInput(alias, toolCallId) {
+    async rejectInput(alias, toolCallId, signal) {
       if (seen.has(toolCallId)) return
       seen.add(toolCallId)
-      rejected.set(toolCallId, await answer({ toolCallId, tool: aliases.get(alias)!, stepIndex, notJson: true }))
+      rejected.set(toolCallId, await answer({ toolCallId, tool: aliases.get(alias)!, stepIndex, notJson: true, signal }))
     },
   }
   for (const [alias, id] of aliases) {

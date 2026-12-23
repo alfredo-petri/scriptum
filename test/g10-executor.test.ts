@@ -721,6 +721,39 @@ it("G10: prompts, answers and warnings never reach the global integrations or th
   for (const spy of logged) { expect(spy).not.toHaveBeenCalled(); spy.mockRestore() }
 })
 
+it("item 6: a call with broken arguments is registered under the stop signal of the worker", async () => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const shutdown = new AbortController()
+  const spy = vi.spyOn(one, "callRunTool").mockImplementation(async () => { shutdown.abort(); return { ok: false as const, error: { code: "unavailable" as const, message: "down", retryable: true } } })
+  try {
+    expect(await execute(w, f, runId, { model: scripted(ask(["broken", "read_task_variant", "{"])), signal: shutdown.signal })).toMatchObject({ outcome: "cancelled", steps: 1, usage: { costMicros: 200 } })
+    await new Promise(done => setTimeout(done, 700))
+    expect(spy.mock.calls).toMatchObject([[f.worker, { toolCallId: "broken", inputError: true }]])
+  } finally { spy.mockRestore() }
+})
+
+it("item 6: a model of the v2 specification makes the SDK warn once per attempt, with the provider and the model only", async () => {
+  const f = await fixture(w, { instructions: "PRIVATE-INSTRUCTIONS" })
+  const runId = await f.start()
+  const warned: unknown[] = []
+  const turns = [
+    { content: [{ type: "tool-call" as const, toolCallId: "r", toolName: "read_task_variant", input: '{"language":"pt-BR"}' }], finishReason: "tool-calls" as const },
+    { content: [{ type: "text" as const, text: "PRIVATE-ANSWER" }], finishReason: "stop" as const },
+  ]
+  const model: Exclude<ReturnType<LanguageModelResolver["languageModel"]>, string> = {
+    specificationVersion: "v2", provider: unitModel.provider, modelId: unitModel.modelId, supportedUrls: {},
+    doGenerate: async () => ({ ...turns.shift()!, usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 }, warnings: [] }),
+    doStream: async () => { throw new Error("Not used") },
+  }
+  globalThis.AI_SDK_LOG_WARNINGS = warning => { warned.push(warning) }
+  try {
+    expect(await execute(w, f, runId, { resolveModel: { languageModel: () => model } })).toMatchObject({ outcome: "succeeded", steps: 2, usage: { costMicros: 400 } })
+  } finally { globalThis.AI_SDK_LOG_WARNINGS = undefined }
+  expect(warned).toEqual([{ warnings: [expect.objectContaining({ type: "compatibility" })], provider: unitModel.provider, model: unitModel.modelId }])
+  expect(JSON.stringify(warned)).not.toContain("PRIVATE")
+})
+
 it("G10: a handler that ignores the cancellation does not hold the worker, and its late answer is not recorded", async () => {
   const f = await fixture(w)
   const runId = await f.start()
