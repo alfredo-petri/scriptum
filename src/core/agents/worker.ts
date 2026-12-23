@@ -462,9 +462,10 @@ export function createWorkerCommands(deps: WorkerDependencies): Commands {
       }], at)
       const settled = { costMicros }
       if (isFinalRun(run)) return { value: settledView(settled, outcomeOf(run)) }
+      const overStepCeiling = data.usage !== null && (data.usage.inputTokens > deps.maxTokensPerStep || data.usage.outputTokens > deps.maxTokensPerStep)
       const endReason: EndReason | null = scope.revoked ? "revoked"
         : agent.state === "archived" ? "agent_archived"
-          : expiredReason(run, at) ?? (costMicros > step.reservedMicros ? "budget_exhausted"
+          : expiredReason(run, at) ?? (overStepCeiling || costMicros > step.reservedMicros ? "budget_exhausted"
             : data.finishReason === "error" ? "worker_failed" : null)
       if (endReason) return { value: settledView(settled, await failRun(scope, endReason)) }
       if (!pending) {

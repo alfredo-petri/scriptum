@@ -146,6 +146,8 @@ export function schemas(limits, languages) {
     const lease = { runId: id, leaseToken: z.string().min(1).max(200) };
     const stepIndex = z.number().int().min(0).max(1_000_000);
     const tokens = z.number().int().min(0).max(limits.maxTokensPerStep ?? AGENT_DEFAULTS.maxTokensPerStep);
+    // Real usage settles up to the absolute ceiling even above the configured per-step ceiling (amendment E6).
+    const settledTokens = z.number().int().min(0).max(MAX_TOKENS_PER_STEP);
     return {
         language,
         content,
@@ -232,7 +234,7 @@ export function schemas(limits, languages) {
         settleStep: z.object({
             ...lease,
             stepIndex,
-            usage: z.object({ inputTokens: tokens, outputTokens: tokens }).strict().nullable(),
+            usage: z.object({ inputTokens: settledTokens, outputTokens: settledTokens }).strict().nullable(),
             durationMs: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
             finishReason: z.enum(["stop", "length", "content-filter", "tool-calls", "error", "other"]),
         }).strict(),

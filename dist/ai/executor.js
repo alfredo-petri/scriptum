@@ -1,11 +1,13 @@
 import { generateText, isStepCount, wrapLanguageModel } from "ai";
-import { END_REASONS } from "../core/agents/constants.js";
+import { END_REASONS, MAX_TOKENS_PER_STEP } from "../core/agents/constants.js";
 import { briefing, callIndex, instructionsOf, progressNote, reminder, restored, restoredCall, results, savable, withoutUnanswered, } from "./conversation.js";
 import { buildStepTools, mediate, portsOf, retried, RunToolsError, toolAliases, ToolChangedError, untilAborted } from "./tools.js";
 /** Repetitions of a model call that failed before any answer, inside the reservation of its step. */
 const MODEL_RETRIES = 2;
 const RETRY_DELAY_MS = 1_000;
 const MAX_RETRY_DELAY_MS = 60_000;
+/** Only these provider answers say that no request was charged, so only they are repeated inside the step. */
+const RETRYABLE_STATUS = new Set([429, 503, 529]);
 /** Shortest lease that Scriptum grants: the first renewal cannot wait for more than a part of it. */
 const SHORTEST_LEASE_MS = 10_000;
 const MAX_TIMER_MS = 2_147_483_647;
@@ -20,20 +22,39 @@ function refusal({ code, reason }) {
 }
 /** The AI SDK marks an error as retryable when the provider was unreachable, overloaded or limiting the rate. */
 const isRetryable = (error) => error instanceof Error && error.isRetryable === true;
-function retryDelay(error, attempt) {
+/** `retry-after-ms`, `retry-after` in seconds or an HTTP date; above 60 s the executor does not wait inside the step. */
+function retryDelay(error, attempt, now) {
     const headers = error.responseHeaders ?? {};
-    const header = (name) => Number.parseFloat(Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1] ?? "");
-    const asked = [header("retry-after-ms"), header("retry-after") * 1_000].find(delay => delay >= 0 && delay <= MAX_RETRY_DELAY_MS);
-    return asked ?? RETRY_DELAY_MS * 2 ** attempt;
+    const header = (name) => Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1]?.trim();
+    const numeric = (raw, factor = 1) => {
+        if (raw === undefined || !/^\d+(\.\d+)?$/.test(raw))
+            return null;
+        return Number(raw) * factor;
+    };
+    const delay = (ms) => ms > MAX_RETRY_DELAY_MS ? "too-long" : ms;
+    const milliseconds = numeric(header("retry-after-ms"));
+    if (milliseconds !== null)
+        return delay(milliseconds);
+    const after = header("retry-after");
+    const seconds = numeric(after, 1_000);
+    if (seconds !== null)
+        return delay(seconds);
+    if (after !== undefined && /^[A-Za-z]/.test(after)) {
+        const date = Date.parse(after);
+        if (!Number.isNaN(date))
+            return delay(Math.max(0, date - now.getTime()));
+    }
+    return RETRY_DELAY_MS * 2 ** attempt;
 }
-const tokens = (value, ceiling) => value !== undefined && Number.isSafeInteger(value) && value >= 0 ? Math.min(value, ceiling) : null;
+const tokens = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_TOKENS_PER_STEP ? value : null;
+const aboveAbsoluteCeiling = (value) => typeof value === "number" && Number.isFinite(value) && value > MAX_TOKENS_PER_STEP;
 const FINISH_REASONS = ["stop", "length", "content-filter", "tool-calls", "error", "other"];
 const finishReasonOf = (reason) => (FINISH_REASONS.includes(reason) ? reason : "other");
 /**
  * Input tokens of a step, from the size of what is sent. Text takes three to four bytes per token, so two leave room for
  * dense scripts and the format of the provider; only the output of the step has an exact ceiling.
  */
-const estimateTokens = (sent, ceiling) => Math.min(ceiling, Math.ceil(Buffer.byteLength(JSON.stringify(sent), "utf8") / 2));
+const estimateTokens = (sent) => Math.ceil(Buffer.byteLength(JSON.stringify(sent), "utf8") / 2);
 class Attempt {
     controller = new AbortController();
     options;
@@ -96,10 +117,17 @@ class Attempt {
     }
     armDeadline(remainingMs) {
         clearTimeout(this.deadline);
-        this.deadline = setTimeout(() => {
-            this.outOfTime = true;
-            this.halt({ outcome: "failed", code: "deadline" });
-        }, Math.min(remainingMs, MAX_TIMER_MS));
+        const expiresAt = performance.now() + remainingMs;
+        const arm = () => {
+            const left = expiresAt - performance.now();
+            if (left <= 0) {
+                this.outOfTime = true;
+                this.halt({ outcome: "failed", code: "deadline" });
+                return;
+            }
+            this.deadline = setTimeout(arm, Math.min(left, MAX_TIMER_MS));
+        };
+        arm();
     }
     armBeat(delayMs) {
         clearTimeout(this.beat);
@@ -112,8 +140,12 @@ class Attempt {
     }
     async renew() {
         const timer = this.beat;
-        const renewed = await retried(() => this.options.scriptum.renewLease(this.options.context, this.lease));
-        if (this.beat !== timer || this.halted)
+        const renewed = await this.orAbort(retried(() => this.options.scriptum.renewLease(this.options.context, this.lease))).catch(error => {
+            if (this.signal.aborted)
+                return null;
+            throw error;
+        });
+        if (renewed === null || this.beat !== timer || this.halted)
             return;
         // Instants come from the clock of the instance, so they are compared with the same clock.
         const now = this.ports.now().getTime();
@@ -165,17 +197,34 @@ function meteredModel(attempt, model, call, onAnswer) {
                         try {
                             attempt.signal.throwIfAborted();
                             const answer = await attempt.orAbort(Promise.resolve(doGenerate()));
-                            const ceiling = attempt.ports.maxTokensPerStep;
-                            const [inputTokens, outputTokens] = [tokens(answer.usage?.inputTokens?.total, ceiling), tokens(answer.usage?.outputTokens?.total, ceiling)];
+                            const raw = [answer.usage?.inputTokens?.total, answer.usage?.outputTokens?.total];
+                            const [inputTokens, outputTokens] = [tokens(raw[0]), tokens(raw[1])];
                             call.answered = true;
                             call.usage = inputTokens === null || outputTokens === null ? null : { inputTokens, outputTokens };
+                            // Above the absolute ceiling the real value cannot be recorded: charge the reservation as unknown usage and end the run.
+                            call.unusableUsage = raw.some(aboveAbsoluteCeiling);
                             onAnswer(answer.content.flatMap(part => part.type === "tool-call" ? [part.toolName] : []));
                             return answer;
                         }
                         catch (error) {
-                            if (attempt.signal.aborted || call.answered || retry === MODEL_RETRIES || !isRetryable(error))
+                            if (attempt.signal.aborted || call.answered)
                                 throw error;
-                            await attempt.pause(retryDelay(error, retry));
+                            const retryable = isRetryable(error);
+                            if (!retryable)
+                                throw error;
+                            const status = error.statusCode;
+                            if (!RETRYABLE_STATUS.has(status)) {
+                                call.newStep = true;
+                                throw error;
+                            }
+                            if (retry === MODEL_RETRIES)
+                                throw error;
+                            const wait = retryDelay(error, retry, attempt.ports.now());
+                            if (wait === "too-long") {
+                                call.newStep = true;
+                                throw error;
+                            }
+                            await attempt.pause(wait);
                         }
                     }
                 }
@@ -286,15 +335,20 @@ async function runStep(attempt, model, memory, messages, stepIndex) {
     const { options, claim, ports } = attempt;
     let step;
     try {
-        step = await buildStepTools({ ...options, ...attempt.lease, stepIndex, snapshot: claim.snapshot }, stop => {
+        step = await attempt.orAbort(buildStepTools({ ...options, ...attempt.lease, stepIndex, snapshot: claim.snapshot }, stop => {
             if ("endReason" in stop)
                 return attempt.halt(over(stop.endReason));
             if ("crash" in stop)
                 attempt.crash ??= { error: stop.crash };
             attempt.halt("error" in stop ? refusal(stop.error) : { outcome: "failed" });
-        });
+        }));
     }
     catch (error) {
+        if (attempt.signal.aborted) {
+            if (attempt.outOfTime)
+                return attempt.finish("worker_error");
+            return attempt.halted ?? { outcome: "failed" };
+        }
         if (error instanceof ToolChangedError)
             return attempt.finish("tool_changed");
         if (!(error instanceof RunToolsError))
@@ -304,12 +358,23 @@ async function runStep(attempt, model, memory, messages, stepIndex) {
     }
     const instructions = instructionsOf(claim);
     const schemas = await Promise.all(Object.values(step.tools).map(({ description, inputSchema }) => [description, inputSchema.jsonSchema]));
-    const reserved = await retried(() => options.scriptum.reserveStep(options.context, {
-        ...attempt.lease, stepIndex, estimatedInputTokens: estimateTokens([instructions, messages, schemas], ports.maxTokensPerStep),
-    }));
+    const estimatedInputTokens = estimateTokens([instructions, messages, schemas]);
+    if (estimatedInputTokens > ports.maxTokensPerStep)
+        return attempt.finish("model_error");
+    let reserved;
+    try {
+        reserved = await attempt.orAbort(retried(() => options.scriptum.reserveStep(options.context, {
+            ...attempt.lease, stepIndex, estimatedInputTokens,
+        })));
+    }
+    catch (error) {
+        if (!attempt.signal.aborted)
+            throw error;
+        return attempt.outOfTime ? attempt.finish("worker_error") : attempt.halted ?? { outcome: "failed" };
+    }
     if (!reserved.ok)
         return refusal(reserved.error);
-    const call = { answered: false, usage: null, durationMs: 0 };
+    const call = { answered: false, usage: null, durationMs: 0, unusableUsage: false, newStep: false };
     let unknownTool = false;
     const generated = await generateText({
         model: meteredModel(attempt, model, call, names => {
@@ -335,14 +400,16 @@ async function runStep(attempt, model, memory, messages, stepIndex) {
         if (attempt.halted && !attempt.outOfTime)
             return attempt.halted;
         // Nothing tells what an unanswered call cost, so the reserved value stands.
-        const run = await attempt.settle(stepIndex, call, attempt.outOfTime ? "other" : "error");
+        const run = await attempt.settle(stepIndex, call, attempt.outOfTime || call.newStep ? "other" : "error");
         if ("code" in run)
             return refusal(run);
         if (attempt.outOfTime)
             return run.endReason ? over(run.endReason) : attempt.finish("worker_error");
+        if (call.newStep && !run.endReason)
+            return null;
         return run.endReason ? over(run.endReason, run.endReason === "worker_failed" ? "model_error" : undefined) : attempt.finish("model_error");
     }
-    const finishReason = generated ? finishReasonOf(generated.finishReason) : "other";
+    const finishReason = call.unusableUsage ? "error" : generated ? finishReasonOf(generated.finishReason) : "other";
     if (generated)
         messages.push(...withoutUnanswered(generated.response.messages, step.unanswered));
     if (!attempt.halted?.endReason && finishReason !== "error")
@@ -373,9 +440,17 @@ async function execute(attempt) {
     const { options } = attempt;
     if (attempt.halted)
         return attempt.halted;
-    const claimed = await retried(() => options.scriptum.claimRun(options.context, {
-        runId: options.runId, ...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }),
-    }));
+    let claimed;
+    try {
+        claimed = await attempt.orAbort(retried(() => options.scriptum.claimRun(options.context, {
+            runId: options.runId, ...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }),
+        })));
+    }
+    catch (error) {
+        if (!attempt.signal.aborted)
+            throw error;
+        return attempt.halted ?? { outcome: "failed" };
+    }
     if (!claimed.ok)
         return refusal(claimed.error);
     attempt.claim = claimed.value;

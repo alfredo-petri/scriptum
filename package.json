@@ -40,7 +40,8 @@
     "test:docs": "DOCS_ROOT=\"$PWD\" pnpm --dir \"${MORPHEUS_DIR:-../morpheus}\" test && vitest run -c vitest.docs.config.ts",
     "check:consumer": "node scripts/consumer-check.ts",
     "release:version": "changeset version && node scripts/sync-version.ts",
-    "check:dist": "rm -rf dist && pnpm build && git diff --exit-code -- dist && test -z \"$(git status --porcelain -- dist)\""
+    "check:dist": "rm -rf dist && pnpm build && git diff --exit-code -- dist && test -z \"$(git status --porcelain -- dist)\"",
+    "test:executor": "vitest run test/g10-executor.test.ts test/g10-memory.test.ts test/g10-run-tools.test.ts"
   },
   "dependencies": {
     "drizzle-orm": "0.45.4",
@@ -62,7 +63,7 @@
     "vitest": "4.1.12"
   },
   "peerDependencies": {
-    "ai": "7.1.16",
+    "ai": "~7.1.16",
     "pg": "^8.23.1"
   },
   "peerDependenciesMeta": {

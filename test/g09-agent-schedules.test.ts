@@ -174,6 +174,109 @@ it("G09: a revoked owner suspends the schedule; another person resumes it withou
   expect((await row(f, scheduleId)).ownerId).toBe(f.editor.actor.id)
 })
 
+async function suspendedSchedule() {
+  const f = await scheduled()
+  const scheduleId = await f.create()
+  await w.world.policy.revoke(f.org.id, delegator(f.org), ["agent.run"], ["pt-BR"])
+  expect(await due()).toEqual({ ...none, failed: 1 })
+  w.world.policy.grant(f.org.id, delegator(f.org), ["agent.run"], ["pt-BR"])
+  await one.advancePolicyVersion(f.org.id)
+  expect(await row(f, scheduleId)).toMatchObject({ state: "suspended" })
+  return { f, scheduleId }
+}
+
+it("round 1 item 7: concurrent resumes serialize on the row: one reactivates and the other conflicts", async () => {
+  const { f, scheduleId } = await suspendedSchedule()
+  const paused = holdBefore(w, "updateAgentSchedule", 0)
+  const first = one.resumeAgentSchedule(f.editor, { scheduleId })
+  await paused.arrived
+  const second = two.resumeAgentSchedule(f.editor, { scheduleId })
+  await untilBlocked(w)
+  paused.release()
+  const [won, lost] = await Promise.all([first, second])
+  expect(unwrap(won)).toEqual({ scheduleId, state: "active" })
+  expect(refusal(lost)).toBe("conflict")
+  expect(await row(f, scheduleId)).toMatchObject({ state: "active", suspensionReason: null })
+  expect(await w.world.db.fresh("SELECT count(*)::int AS n FROM scriptum_agent_schedule_resumptions WHERE organization_id = $1 AND schedule_id = $2", [f.org.id, scheduleId])).toEqual([{ n: 1 }])
+  expect(await events(w, f.org.id, "agent_schedule.resumed")).toHaveLength(1)
+})
+
+it("round 1 item 7: resume and cancel serialize when resume commits first", async () => {
+  const { f, scheduleId } = await suspendedSchedule()
+  const paused = holdBefore(w, "updateAgentSchedule", 0)
+  const resuming = one.resumeAgentSchedule(f.editor, { scheduleId })
+  await paused.arrived
+  const cancelling = two.cancelAgentSchedule(f.editor, { scheduleId })
+  await untilBlocked(w)
+  paused.release()
+  expect(unwrap(await resuming)).toEqual({ scheduleId, state: "active" })
+  expect(unwrap(await cancelling)).toEqual({ scheduleId, state: "cancelled" })
+  expect(await row(f, scheduleId)).toMatchObject({ state: "cancelled", taskInput: null, nextRunAt: null })
+  expect(await w.world.db.fresh("SELECT count(*)::int AS n FROM scriptum_agent_schedule_resumptions WHERE organization_id = $1 AND schedule_id = $2", [f.org.id, scheduleId])).toEqual([{ n: 1 }])
+  expect(await events(w, f.org.id, "agent_schedule.resumed")).toHaveLength(1)
+  expect(await events(w, f.org.id, "agent_schedule.cancelled")).toHaveLength(1)
+})
+
+it("round 1 item 7: resume and cancel serialize when cancel commits first", async () => {
+  const { f, scheduleId } = await suspendedSchedule()
+  const paused = holdBefore(w, "updateAgentSchedule", 1)
+  const cancelling = two.cancelAgentSchedule(f.editor, { scheduleId })
+  await paused.arrived
+  const resuming = one.resumeAgentSchedule(f.editor, { scheduleId })
+  await untilBlocked(w)
+  paused.release()
+  expect(unwrap(await cancelling)).toEqual({ scheduleId, state: "cancelled" })
+  expect(refusal(await resuming)).toBe("conflict")
+  expect(await row(f, scheduleId)).toMatchObject({ state: "cancelled", taskInput: null, nextRunAt: null })
+  expect(await w.world.db.fresh("SELECT count(*)::int AS n FROM scriptum_agent_schedule_resumptions WHERE organization_id = $1 AND schedule_id = $2", [f.org.id, scheduleId])).toEqual([{ n: 0 }])
+  expect(await events(w, f.org.id, "agent_schedule.resumed")).toHaveLength(0)
+  expect(await events(w, f.org.id, "agent_schedule.cancelled")).toHaveLength(1)
+})
+
+it("round 1 item 7: resume and archiveAgent serialize when resume commits first", async () => {
+  const { f, scheduleId } = await suspendedSchedule()
+  const paused = holdBefore(w, "updateAgentSchedule", 0)
+  const resuming = one.resumeAgentSchedule(f.editor, { scheduleId })
+  await paused.arrived
+  const archiving = two.archiveAgent(f.editor, { agentId: f.agentId, expectedCurrentVersionId: f.agentVersionId })
+  await untilBlocked(w)
+  paused.release()
+  expect(unwrap(await resuming)).toEqual({ scheduleId, state: "active" })
+  expect(unwrap(await archiving)).toMatchObject({ agentId: f.agentId, state: "archived" })
+  expect(await row(f, scheduleId)).toMatchObject({ state: "active", taskInput: expect.any(Object) })
+  expect(await due()).toEqual({ ...none, skipped: 1 })
+  expect(unwrap(await one.reapRuns({}))).toMatchObject({ schedules: { cancelled: 1 } })
+  expect(await row(f, scheduleId)).toMatchObject({ state: "cancelled", taskInput: null })
+})
+
+it("round 1 item 7: resume and archiveAgent serialize when archiveAgent commits first", async () => {
+  const { f, scheduleId } = await suspendedSchedule()
+  const paused = holdBefore(w, "archiveAgent", 1)
+  const archiving = two.archiveAgent(f.editor, { agentId: f.agentId, expectedCurrentVersionId: f.agentVersionId })
+  await paused.arrived
+  const resuming = one.resumeAgentSchedule(f.editor, { scheduleId })
+  await untilBlocked(w)
+  paused.release()
+  expect(unwrap(await archiving)).toMatchObject({ agentId: f.agentId, state: "archived" })
+  expect(refusal(await resuming)).toBe("conflict:agent_archived")
+  expect(await row(f, scheduleId)).toMatchObject({ state: "suspended", taskInput: expect.any(Object) })
+  expect(await events(w, f.org.id, "agent_schedule.resumed")).toHaveLength(0)
+  expect(unwrap(await one.reapRuns({}))).toMatchObject({ schedules: { cancelled: 1 } })
+  expect(await row(f, scheduleId)).toMatchObject({ state: "cancelled", taskInput: null })
+})
+
+it("round 1 item 7: an instance that read a due window before another one confirmed skips it when it finally locks", async () => {
+  const f = await scheduled()
+  await f.create()
+  const paused = holdBefore(w, "lockPolicyVersion", 0)
+  const first = due(one)
+  await paused.arrived
+  expect(await due(two)).toEqual({ ...none, created: 1 })
+  paused.release()
+  expect(await first).toEqual({ ...none, skipped: 1 })
+  expect(await runsOf(f)).toHaveLength(1)
+})
+
 it.each([["revocation", 1], ["occurrence", 0]])("G09: the owner is authorized under the locked version when the %s commits first", async (_, holder) => {
   const f = await scheduled()
   await f.create()

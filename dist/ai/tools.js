@@ -75,6 +75,23 @@ function checkedResult(raw) {
     return exact ? { status, bytes, output } : { status: "error", bytes: 0 };
 }
 /** Waits for a call to the host, but not much longer than the signal. */
+/** Waits for a host call, but stops as soon as the signal aborts; a late answer is ignored. */
+export async function abortable(work, signal) {
+    if (!signal)
+        return work;
+    if (signal.aborted)
+        return "aborted";
+    const stopped = Promise.withResolvers();
+    const stop = () => stopped.resolve("aborted");
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+        return await Promise.race([work, stopped.promise]);
+    }
+    finally {
+        signal.removeEventListener("abort", stop);
+    }
+}
+/** Waits for a call to the host, with a grace period after the signal aborts. */
 export async function untilAborted(work, signal) {
     if (!signal)
         return work;
@@ -104,7 +121,9 @@ export async function mediate(host, call) {
     for (;;) {
         if (signal?.aborted)
             return { aborted: true };
-        const asked = await retried(() => scriptum.callRunTool(context, request));
+        const asked = await abortable(retried(() => scriptum.callRunTool(context, request)), signal);
+        if (asked === "aborted")
+            return { aborted: true };
         if (!asked.ok)
             return refused(asked.error);
         const answer = asked.value;

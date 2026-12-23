@@ -3,7 +3,7 @@ import { APICallError, registerTelemetry } from "ai"
 import { AgentsCapabilityError, type Scriptum } from "../src/index.ts"
 import { runScriptumAgent, type LanguageModelResolver } from "../src/ai/index.ts"
 import {
-  budget, createAgentsWorld, delegator, events, expectEnded, fixture, inStore, revokeExecution, runRow, terminalEvents, unitModel,
+  budget, createAgentsWorld, delegator, events, expectEnded, fixture, inStore, refusal, revokeExecution, runRow, terminalEvents, unitModel,
   type AgentsWorld, type Fixture, type Service,
 } from "./support/agents.ts"
 import { answer, ask, cancellations, execute, externalTool, hanging, ok, received, say, scripted } from "./support/executor.ts"
@@ -19,7 +19,8 @@ afterAll(async () => {
 })
 
 const calls = (f: Fixture, runId: string) => inStore(w, async tx => (await tx.listRunToolCalls(f.org.id, runId)).map(({ toolCallId, tool, situation, status, bytes }) => ({ toolCallId, tool, situation, status, bytes })))
-const steps = (f: Fixture, runId: string) => inStore(w, tx => tx.listRunSteps(f.org.id, runId))
+const stepsOf = (agents: AgentsWorld, f: Fixture, runId: string) => inStore(agents, tx => tx.listRunSteps(f.org.id, runId))
+const steps = (f: Fixture, runId: string) => stepsOf(w, f, runId)
 const approvalOf = async (f: Fixture, runId: string) => unwrap(await one.getRun(f.editor, { runId })).approvals.find(item => item.state === "pending")!
 const decide = async (f: Fixture, runId: string, decision: "approved" | "denied") => unwrap(await one.decideApproval(f.editor, { approvalId: (await approvalOf(f, runId)).approvalId, decision }))
 const read = (toolCallId = "read") => [toolCallId, "read_task_variant", { language: "pt-BR" }] as [string, string, unknown]
@@ -181,6 +182,75 @@ it("G10: a transient provider error is repeated inside the step, under one reser
   expect(await budget(w, f.org.id)).toEqual({ settled: 200, reserved: 0 })
 })
 
+const providerError = (statusCode: number | undefined, headers: Record<string, string> = { "retry-after-ms": "1" }) => new APICallError({
+  message: "PROVIDER-SECRET", url: "https://provider.test/v1?key=PROVIDER-SECRET", requestBodyValues: {}, isRetryable: true, responseHeaders: headers,
+  ...(statusCode === undefined ? {} : { statusCode }),
+})
+
+it.each([[429], [503], [529]])("G10: a %s error before an answer is repeated inside the same step", async status => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const model = scripted(failing(providerError(status)), failing(providerError(status)), say())
+  expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "succeeded", steps: 1, usage: { inputTokens: 100, outputTokens: 50, costMicros: 200 } })
+  expect(model.doGenerateCalls).toHaveLength(3)
+  expect(await steps(f, runId)).toMatchObject([{ inputTokens: 100, finishReason: "stop" }])
+})
+
+it.each([[408, "request timeout"], [409, "conflict"], [500, "server error"], [502, "bad gateway"], [504, "gateway timeout"], [undefined, "transport or timeout"]])(
+  "G10: a retryable %s (%s) before an answer settles the reservation as unknown and opens a new step",
+  async (status, _label) => {
+    const f = await fixture(w)
+    const runId = await f.start()
+    const model = scripted(failing(providerError(status)), say())
+    expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "succeeded", endReason: "completed", steps: 2, usage: { inputTokens: 100, outputTokens: 50 } })
+    expect(model.doGenerateCalls).toHaveLength(2)
+    const [failedStep, answered] = await steps(f, runId)
+    expect(failedStep).toMatchObject({ stepIndex: 0, inputTokens: null, outputTokens: null, finishReason: "other", costMicros: failedStep!.reservedMicros })
+    expect(answered).toMatchObject({ stepIndex: 1, inputTokens: 100, outputTokens: 50, finishReason: "stop", costMicros: 200 })
+    expect(await budget(w, f.org.id)).toEqual({ settled: failedStep!.reservedMicros + 200, reserved: 0 })
+  },
+)
+
+it("G10: another retryable failure spends one of maxSteps when the next step is reserved", async () => {
+  const f = await fixture(w, { limits: { maxSteps: 1 } })
+  const runId = await f.start()
+  const model = scripted(failing(providerError(500)), say())
+  expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "failed", endReason: "step_limit", steps: 1 })
+  expect(model.doGenerateCalls).toHaveLength(1)
+  await expectEnded(w, f.org.id, runId, "failed", "step_limit")
+})
+
+it.each([[{ "retry-after-ms": "250" }, 250], [{ "retry-after": "2" }, 2_000], ["http-date", 5_000]] as const)(
+  "G10: retry-after accepts %s as milliseconds, seconds or an HTTP date",
+  async (header, expectedDelay) => {
+    const f = await fixture(w)
+    const runId = await f.start()
+    const headers = header === "http-date" ? { "retry-after": new Date(w.clock.current + expectedDelay).toUTCString() } : header
+    const model = scripted(failing(providerError(429, headers)), say())
+    const timers = vi.spyOn(globalThis, "setTimeout")
+    try {
+      expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "succeeded", steps: 1 })
+      expect(model.doGenerateCalls).toHaveLength(2)
+      expect(timers.mock.calls.some(([, ms]) => ms === expectedDelay)).toBe(true)
+    } finally { timers.mockRestore() }
+  },
+)
+
+it.each([["seconds", "120"], ["date", "Sun, 10 May 2026 14:00:00 GMT"], ["milliseconds", "120000"]])(
+  "G10: retry-after above 60 s (%s) is not waited for; the reservation settles and a new step continues",
+  async (_, value) => {
+    const f = await fixture(w)
+    const runId = await f.start()
+    const header = _ === "seconds" ? { "retry-after": value } : _ === "milliseconds" ? { "retry-after-ms": value } : { "retry-after": value }
+    const model = scripted(failing(providerError(429, header)), say())
+    expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "succeeded", endReason: "completed", steps: 2 })
+    expect(model.doGenerateCalls).toHaveLength(2)
+    const [failedStep, answered] = await steps(f, runId)
+    expect(failedStep).toMatchObject({ inputTokens: null, finishReason: "other", costMicros: failedStep!.reservedMicros })
+    expect(answered).toMatchObject({ inputTokens: 100, finishReason: "stop" })
+  },
+)
+
 it("G10: stopping a worker during retry-after releases the timer and never calls the provider again", async () => {
   const f = await fixture(w)
   const runId = await f.start()
@@ -240,6 +310,116 @@ it("G10: unknown usage charges the reservation; usage above it ends the run as b
   expect(await execute(w, f, over, { model })).toMatchObject({ outcome: "failed", endReason: "budget_exhausted", usage: { costMicros: 500_020 } })
   expect(model.doGenerateCalls).toHaveLength(1)
   await expectEnded(w, f.org.id, over, "failed", "budget_exhausted")
+})
+
+it("round 1 blocking: real usage above maxTokensPerStep is kept in full up to the absolute ceiling and ends the run", async () => {
+  const narrow = await createAgentsWorld({ instances: 1, limits: { maxTokensPerStep: 20_000 } })
+  try {
+    const f = await fixture(narrow)
+    const over = await f.start()
+    const model = scripted({ ...ask(read()), usage: answer([], "stop", { input: 80_000, output: 10 }).usage })
+    narrow.world.telemetry.length = 0
+    expect(await execute(narrow, f, over, { model })).toMatchObject({
+      outcome: "failed", endReason: "budget_exhausted", steps: 1,
+      usage: { inputTokens: 80_000, outputTokens: 10, costMicros: 80_020 },
+    })
+    expect(model.doGenerateCalls).toHaveLength(1)
+    expect(await stepsOf(narrow, f, over)).toMatchObject([{ stepIndex: 0, inputTokens: 80_000, outputTokens: 10, costMicros: 80_020 }])
+    expect(narrow.world.telemetry.filter(event => event.command === "settleStep")).toMatchObject([
+      { usage: { inputTokens: 80_000, outputTokens: 10, costMicros: 80_020, durationMs: expect.any(Number) } },
+    ])
+    expect(await budget(narrow, f.org.id)).toEqual({ settled: 80_020, reserved: 0 })
+    const ledger = await narrow.world.db.fresh<{ amount_micros: string }>("SELECT amount_micros::text FROM scriptum_budget_ledger WHERE organization_id = $1 AND kind = 'settle' ORDER BY agent_id NULLS LAST", [f.org.id])
+    expect(ledger.map(row => row.amount_micros)).toEqual(["80020", "80020"])
+    await expectEnded(narrow, f.org.id, over, "failed", "budget_exhausted")
+  } finally { await narrow.close() }
+})
+
+it("round 1 blocking: a step input estimate above the ceiling ends the run with a typed result and no model call", async () => {
+  const narrow = await createAgentsWorld({ instances: 1, limits: { maxTokensPerStep: 20_000 } })
+  try {
+    const f = await fixture(narrow, { instructions: "x".repeat(50_000) })
+    const runId = await f.start()
+    const model = scripted(say())
+    expect(await execute(narrow, f, runId, { model })).toEqual({ outcome: "failed", code: "model_error", endReason: "worker_failed", steps: 0 })
+    expect(model.doGenerateCalls).toEqual([])
+    expect(await stepsOf(narrow, f, runId)).toEqual([])
+    expect(await narrow.world.db.fresh("SELECT count(*)::int AS n FROM scriptum_budget_ledger WHERE organization_id = $1 AND kind = 'reserve'", [f.org.id])).toEqual([{ n: 0 }])
+    await expectEnded(narrow, f.org.id, runId, "failed", "worker_failed")
+  } finally { await narrow.close() }
+})
+
+it("round 1 blocking: usage exactly at the per-step ceiling follows the normal path", async () => {
+  const narrow = await createAgentsWorld({ instances: 1, limits: { maxTokensPerStep: 20_000, maxOutputTokens: 20_000 } })
+  narrow.models.set("quality", { ...unitModel, maxOutputTokens: 20_000 })
+  try {
+    const f = await fixture(narrow)
+    const runId = await f.start()
+    const model = scripted(answer([{ type: "text", text: "Done" }], "stop", { input: 20_000, output: 0 }))
+    expect(await execute(narrow, f, runId, { model })).toMatchObject({
+      outcome: "succeeded", endReason: "completed", steps: 1,
+      usage: { inputTokens: 20_000, outputTokens: 0, costMicros: 20_000 },
+    })
+    expect(await stepsOf(narrow, f, runId)).toMatchObject([{ inputTokens: 20_000, outputTokens: 0, costMicros: 20_000 }])
+    expect(await budget(narrow, f.org.id)).toEqual({ settled: 20_000, reserved: 0 })
+  } finally { await narrow.close() }
+})
+
+it("round 1 blocking: a 256-token ceiling accepts the real 800-token usage instead of truncating it", async () => {
+  const narrow = await createAgentsWorld({ instances: 1, limits: { maxTokensPerStep: 256, maxOutputTokens: 256 } })
+  narrow.models.set("quality", { ...unitModel, maxOutputTokens: 256 })
+  try {
+    const f = await fixture(narrow, { tools: [], instructions: "" })
+    const runId = await f.start()
+    const model = scripted(answer([{ type: "text", text: "Done" }], "stop", { input: 800, output: 10 }))
+    expect(await execute(narrow, f, runId, { model })).toMatchObject({
+      outcome: "failed", endReason: "budget_exhausted", steps: 1,
+      usage: { inputTokens: 800, outputTokens: 10, costMicros: 820 },
+    })
+    expect(await stepsOf(narrow, f, runId)).toMatchObject([{ inputTokens: 800, outputTokens: 10, costMicros: 820 }])
+    expect(await budget(narrow, f.org.id)).toEqual({ settled: 820, reserved: 0 })
+  } finally { await narrow.close() }
+})
+
+it("round 1 blocking: a reported token above the absolute ceiling is unknown usage, never a truncated real value", async () => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const model = scripted({ ...say("Done"), usage: answer([], "stop", { input: 1_000_000_001, output: 10 }).usage })
+  const result = await execute(w, f, runId, { model })
+  const [step] = await steps(f, runId)
+  expect(step).toMatchObject({ inputTokens: null, outputTokens: null, finishReason: "error", costMicros: step!.reservedMicros })
+  expect(result).toMatchObject({ outcome: "failed", code: "model_error", endReason: "worker_failed", steps: 1, usage: { inputTokens: 0, outputTokens: 0, costMicros: step!.reservedMicros } })
+  await expectEnded(w, f.org.id, runId, "failed", "worker_failed")
+  expect(JSON.stringify([result, await steps(f, runId), w.world.telemetry])).not.toContain("1000000001")
+})
+
+it("round 1 blocking: usage above the configured ceiling ends the run as budget_exhausted even when the reservation would cover it", async () => {
+  const narrow = await createAgentsWorld({ instances: 1, limits: { maxTokensPerStep: 20_000 } })
+  try {
+    const f = await fixture(narrow)
+    const runId = await f.start()
+    const claimed = await f.claim(runId)
+    const reserved = unwrap(await narrow.services[0]!.reserveStep(f.worker, { runId, leaseToken: claimed.leaseToken, stepIndex: 0, estimatedInputTokens: 20_000 }))
+    expect(reserved.reservedMicros).toBeGreaterThan(20_001)
+    const settled = unwrap(await narrow.services[0]!.settleStep(f.worker, { runId, leaseToken: claimed.leaseToken, stepIndex: 0, usage: { inputTokens: 20_001, outputTokens: 0 }, durationMs: 1, finishReason: "stop" }))
+    expect(settled).toMatchObject({ costMicros: 20_001, run: { state: "failed", endReason: "budget_exhausted" } })
+    expect(await budget(narrow, f.org.id)).toEqual({ settled: 20_001, reserved: 0 })
+    await expectEnded(narrow, f.org.id, runId, "failed", "budget_exhausted")
+  } finally { await narrow.close() }
+})
+
+it("round 1 blocking: settleStep records usage above the configured ceiling up to 1e9 and refuses above it", async () => {
+  const narrow = await createAgentsWorld({ instances: 1, limits: { maxTokensPerStep: 256, maxOutputTokens: 256 } })
+  narrow.models.set("quality", { ...unitModel, maxOutputTokens: 256 })
+  try {
+    const f = await fixture(narrow)
+    const run = await f.open()
+    const settled = unwrap(await narrow.services[0]!.settleStep(f.worker, { runId: run.runId, leaseToken: run.leaseToken, stepIndex: 0, usage: { inputTokens: 800, outputTokens: 0 }, durationMs: 1, finishReason: "stop" }))
+    expect(settled).toMatchObject({ costMicros: 800, run: { state: "failed", endReason: "budget_exhausted" } })
+    expect(await inStore(narrow, tx => tx.listRunSteps(f.org.id, run.runId))).toMatchObject([{ inputTokens: 800, costMicros: 800 }])
+    const other = await f.open()
+    expect(refusal(await narrow.services[0]!.settleStep(f.worker, { runId: other.runId, leaseToken: other.leaseToken, stepIndex: 0, usage: { inputTokens: 1_000_000_001, outputTokens: 0 }, durationMs: 1, finishReason: "stop" }))).toBe("invalid_input")
+  } finally { await narrow.close() }
 })
 
 it("G10: maxSteps, a spent budget and a missing budget stop before the model", async () => {
@@ -347,6 +527,39 @@ it("G10: stopping the worker does not end the run; the next one continues it", a
   expect(await steps(f, runId)).toMatchObject([{ stepIndex: 0, attempt: 1 }, { stepIndex: 1, attempt: 2 }])
 })
 
+it("round 1 item 6: a timeout above 2_147_483_647 ms does not fire a false deadline when the timer clamps", async () => {
+  const long = await createAgentsWorld({ instances: 1, limits: { timeoutMs: 31_536_000_000, maxRunAgeMs: 31_536_000_000 } })
+  try {
+    const f = await fixture(long)
+    const runId = await f.start()
+    const arrived = Promise.withResolvers<void>()
+    const shutdown = new AbortController()
+    const model = scripted(hanging(arrived.resolve))
+    const timers = vi.spyOn(globalThis, "setTimeout")
+    let handle: NodeJS.Timeout | undefined
+    try {
+      const running = execute(long, f, runId, { model, signal: shutdown.signal })
+      await arrived.promise
+      const index = timers.mock.calls.findLastIndex(([, ms]) => ms === 2_147_483_647)
+      const scheduled = timers.mock.results[index]
+      expect(scheduled?.type).toBe("return")
+      handle = scheduled!.value as NodeJS.Timeout
+      const callback = timers.mock.calls[index]![0] as () => void
+      callback()
+      const early = await Promise.race([running, new Promise(resolve => setTimeout(resolve, 100, "still-running"))])
+      expect(early).toBe("still-running")
+      clearTimeout(handle)
+      shutdown.abort()
+      expect(await running).toEqual({ outcome: "cancelled", steps: 0 })
+      expect(model.doGenerateCalls).toHaveLength(1)
+    } finally {
+      if (handle) clearTimeout(handle)
+      shutdown.abort()
+      timers.mockRestore()
+    }
+  } finally { await long.close() }
+})
+
 it("G10: running out of active time aborts the model and ends the run by deadline", async () => {
   const f = await fixture(w, { limits: { timeoutMs: 1_000 } })
   const runId = await f.start()
@@ -423,6 +636,91 @@ it("G10: a refused executor or claim is told apart from a run that is over", asy
   expect(await execute(w, f, runId, { model: scripted() })).toEqual({ outcome: "failed", code: "lease", steps: 0 })
   unwrap(await one.cancelRun(f.editor, { runId }))
   expect(await execute(w, f, runId, { model: scripted() })).toEqual({ outcome: "cancelled", endReason: "cancelled", steps: 0 })
+})
+
+const lookupTool = {
+  toolId: "host:lookup", source: "host", effect: "read", description: "Look up a glossary term", authoring: false,
+  inputSchema: { type: "object", properties: { term: { type: "string", maxLength: 40 }, limit: { type: "integer", minimum: 1 } }, required: ["term"] },
+} as const
+
+async function worldWithPendingDescribe(limits: Record<string, number> = {}) {
+  const pending = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const state = { hangOn: 0, calls: 0 }
+  const agents = await createAgentsWorld({
+    instances: 1, limits,
+    agents: {
+      tools: { describe: async ({ toolId }: { toolId: string }) => {
+        if (toolId !== "host:lookup") return null
+        state.calls += 1
+        if (state.hangOn > 0 && state.calls === state.hangOn) { entered.resolve(); await pending.promise }
+        return lookupTool
+      } },
+    },
+  })
+  return { agents, pending, entered: entered.promise, state }
+}
+
+it("round 1 item 5: a pending tools.describe is aborted by the worker signal without a reservation and releases the watch", async () => {
+  const { agents, pending, entered, state } = await worldWithPendingDescribe()
+  try {
+    const f = await fixture(agents, { tools: ["read_task_variant", "host:lookup"] })
+    const runId = await f.start()
+    state.calls = 0
+    state.hangOn = 1
+    const host = cancellations()
+    const shutdown = new AbortController()
+    const model = scripted(say())
+    const reserve = vi.spyOn(agents.services[0]!, "reserveStep")
+    const running = execute(agents, f, runId, { model, cancellation: host.port, signal: shutdown.signal })
+    await entered
+    expect(host.watching.size).toBe(1)
+    shutdown.abort()
+    let early: unknown
+    try {
+      early = await Promise.race([running, new Promise(resolve => setTimeout(resolve, 150, "still-waiting"))])
+    } finally { pending.resolve() }
+    const result = early === "still-waiting" ? await running : early
+    expect(early).toEqual({ outcome: "cancelled", steps: 0 })
+    expect(result).toEqual({ outcome: "cancelled", steps: 0 })
+    expect(reserve).not.toHaveBeenCalled()
+    expect(model.doGenerateCalls).toHaveLength(0)
+    expect(await stepsOf(agents, f, runId)).toEqual([])
+    expect(host.watching.size).toBe(0)
+  } finally {
+    pending.resolve()
+    await agents.close()
+  }
+})
+
+it("round 1 item 5: a pending tools.describe is aborted by the deadline without a reservation and releases the watch", async () => {
+  const { agents, pending, entered, state } = await worldWithPendingDescribe({ timeoutMs: 1_000 })
+  try {
+    const f = await fixture(agents, { tools: ["read_task_variant", "host:lookup"] })
+    const runId = await f.start()
+    state.calls = 0
+    state.hangOn = 2
+    const host = cancellations()
+    const model = scripted(say())
+    const reserve = vi.spyOn(agents.services[0]!, "reserveStep")
+    const running = execute(agents, f, runId, { model, cancellation: host.port })
+    await entered
+    expect(host.watching.size).toBe(1)
+    let early: unknown
+    try {
+      early = await Promise.race([running, new Promise(resolve => setTimeout(resolve, 1_500, "still-waiting"))])
+    } finally { pending.resolve() }
+    const result = early === "still-waiting" ? await running : early
+    expect(early).toMatchObject({ outcome: "failed", steps: 0 })
+    expect(result).toEqual(early)
+    expect(reserve).not.toHaveBeenCalled()
+    expect(model.doGenerateCalls).toHaveLength(0)
+    expect(await stepsOf(agents, f, runId)).toEqual([])
+    expect(host.watching.size).toBe(0)
+  } finally {
+    pending.resolve()
+    await agents.close()
+  }
 })
 
 it("G10: only the object returned by createScriptum is accepted, and a defect of the store reaches the host", async () => {

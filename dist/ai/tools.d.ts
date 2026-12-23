@@ -50,6 +50,9 @@ export type Mediation = Omit<CreateRunToolsInput, "stepIndex" | "snapshot"> & {
     ports: AgentPorts;
 };
 /** Waits for a call to the host, but not much longer than the signal. */
+/** Waits for a host call, but stops as soon as the signal aborts; a late answer is ignored. */
+export declare function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T | "aborted">;
+/** Waits for a call to the host, with a grace period after the signal aborts. */
 export declare function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T | "aborted">;
 /**
  * The only way from a tool call to an effect. Scriptum authorizes, validates and records the call first; a host or MCP

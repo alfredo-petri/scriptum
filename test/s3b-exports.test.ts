@@ -7,7 +7,7 @@ import type { AgentsRunner, AgentsStoreTransaction } from "../src/index.ts"
 const root = resolve(import.meta.dirname, "..")
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
   exports: Record<string, { types: string; default: string }>; dependencies: Record<string, string>
-  devDependencies: Record<string, string>; peerDependencies: Record<string, string>; peerDependenciesMeta: Record<string, { optional?: boolean }>
+  scripts: Record<string, string>; devDependencies: Record<string, string>; peerDependencies: Record<string, string>; peerDependenciesMeta: Record<string, { optional?: boolean }>
 }
 
 /** Single export list of spec 004: values and types, by subpath. Any change here is a change of the public contract. */
@@ -76,7 +76,7 @@ it("item 7: the public documentation comments sit on what they describe", () => 
 })
 
 it("G10: the AI SDK is an optional peer that only ./ai imports", () => {
-  expect(manifest.peerDependencies.ai).toBe("7.1.16")
+  expect(manifest.peerDependencies.ai).toBe("~7.1.16")
   expect(manifest.devDependencies.ai).toBe("7.1.16")
   expect(manifest.peerDependenciesMeta.ai).toEqual({ optional: true })
   expect(manifest.dependencies).not.toHaveProperty("ai")
@@ -84,6 +84,20 @@ it("G10: the AI SDK is an optional peer that only ./ai imports", () => {
     .filter(file => /\.(js|d\.ts)$/.test(file) && /from "(ai|@ai-sdk)[/"]|import\("(ai|@ai-sdk)/.test(readFileSync(join(root, "dist", file), "utf8")))
   expect(importers.length).toBeGreaterThan(0)
   expect(importers.filter(file => !file.startsWith("ai/"))).toEqual([])
+})
+
+it("round 1 item 3: CI runs the executor suite with 7.1.16 and the latest 7.1.x, and the clean consumer checks both modes", () => {
+  const workflow = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8")
+  expect(workflow).toContain("Executor on AI SDK")
+  expect(workflow).toContain("latest 7.1.x")
+  expect(workflow).toContain('ai@${{ matrix.spec }}')
+  expect(workflow).toContain("pnpm test:executor")
+  expect(manifest.scripts["test:executor"]).toContain("test/g10-executor.test.ts")
+  expect(manifest.scripts["test:executor"]).toContain("test/g10-memory.test.ts")
+  expect(manifest.scripts["test:executor"]).toContain("test/g10-run-tools.test.ts")
+  const consumer = readFileSync(join(root, "scripts", "consumer-check.ts"), "utf8")
+  expect(consumer).toContain("The AI SDK was installed in a project that did not ask for it")
+  expect(consumer).toContain("peerDependencies.ai")
 })
 
 it("doubles written for 0.5 still compile", () => {

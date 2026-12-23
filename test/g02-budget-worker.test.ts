@@ -175,7 +175,7 @@ it("G02: settling belongs to the attempt that reserved, once; costMicros from th
   expect(await budget(w, f.org.id)).toEqual(before)
   const settle = { ...run, stepIndex: 0, usage, ...done }
   expect(refusal(await one.settleStep(f.worker, { ...settle, usage: { ...usage, costMicros: 1 } as never }))).toBe("invalid_input")
-  expect(refusal(await one.settleStep(f.worker, { ...settle, usage: { inputTokens: 1_000_001, outputTokens: 0 } }))).toBe("invalid_input")
+  expect(refusal(await one.settleStep(f.worker, { ...settle, usage: { inputTokens: 1_000_000_001, outputTokens: 0 } }))).toBe("invalid_input")
   expect(refusal(await one.settleStep(f.worker, { ...settle, leaseToken: "another" }))).toBe("conflict:lease")
   const first = unwrap(await one.settleStep(f.worker, settle))
   const after = await budget(w, f.org.id)

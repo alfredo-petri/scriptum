@@ -110,7 +110,8 @@ it("G09: the published schemas carry the languages and limits of the service", (
   expect(named.map(tool => tool.name)).toEqual(Object.keys(commands))
   for (const tool of named) {
     expect(tool.authoring).toBe(true)
-    expect(tool.annotations).toMatchObject({ readOnlyHint: tool.name === "list_agent_schedules", destructiveHint: false })
+    expect(tool.annotations).toMatchObject({ readOnlyHint: tool.name === "list_agent_schedules", destructiveHint: tool.name === "cancel_agent_schedule" })
+    if (tool.name === "cancel_agent_schedule") expect(tool.description).toMatch(/confirm with a person first/i)
   }
   const schema = (name: string) => named.find(tool => tool.name === name)!.inputSchema as unknown as { properties: Record<string, Record<string, unknown>> }
   const { task, intervalMinutes, limits: narrowed } = schema("create_agent_schedule").properties

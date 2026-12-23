@@ -2,7 +2,7 @@ import { agentPorts } from "../core/agents/capability.js";
 import { AgentsCapabilityError } from "../core/agents/errors.js";
 import { effectiveLimits, inputJsonSchema, schemas } from "../core/validation.js";
 /** Tools that a host must confirm with a person: they withdraw content, stop work or erase data. */
-const DESTRUCTIVE = new Set(["unpublish", "archive_agent", "set_budget", "cancel_run", "purge_run"]);
+const DESTRUCTIVE = new Set(["unpublish", "archive_agent", "set_budget", "cancel_run", "purge_run", "cancel_agent_schedule"]);
 export function createAuthoringTools(scriptum, options) {
     if (options.schedules === true && options.agents !== true)
         throw new AgentsCapabilityError("schedules_requires_agents");
@@ -92,7 +92,7 @@ export function createAuthoringTools(scriptum, options) {
     return [
         ...automation,
         tool("create_agent_schedule", "Create agent schedule", "Start a run of a fixed agent version at every interval, in your name. The task names no revision: each run takes the current ones.", input.createAgentSchedule, "write", scheduler.createAgentSchedule),
-        tool("cancel_agent_schedule", "Cancel agent schedule", "Stop a schedule for good and erase its task; the runs it started go on.", input.agentScheduleRef, "idempotent-write", scheduler.cancelAgentSchedule),
+        tool("cancel_agent_schedule", "Cancel agent schedule", "Stop a schedule for good and erase its task; the runs it started go on. Confirm with a person first.", input.agentScheduleRef, "idempotent-write", scheduler.cancelAgentSchedule),
         tool("resume_agent_schedule", "Resume agent schedule", "Reactivate a schedule suspended because its owner lost access; the owner stays the same.", input.agentScheduleRef, "write", scheduler.resumeAgentSchedule),
         tool("list_agent_schedules", "List agent schedules", "List schedule metadata, never the task, where you may read the whole task.", input.agentScheduleList, "read", scheduler.listAgentSchedules),
     ];
