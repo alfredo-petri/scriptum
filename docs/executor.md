@@ -86,6 +86,8 @@ While the model or a tool works, the executor renews the lease. A lost lease, a 
 
 **What your host does with `retry_later`:** enqueue the run for `retryAt`, or do nothing and let [`reapRuns`](agents.md#host-jobs) emit `run.queued` after it. Resuming spends one of `maxAttempts`; on the last attempt the run ends with `model_error` instead of waiting. A wait that would reach the age limit of the run (`maxRunAgeMs`) ends it at once with `max_age`. Meanwhile `cancelRun` works at any time, and `reapRuns` ends the run if its agent is archived.
 
+That a 503 costs nothing is an assumption: providers use it for a request they did not start, but a proxy may also answer it for one that was already running. Such a charge would be missing from the budget, so compare with the invoice of your provider if you see many 503.
+
 If the process dies while it waits after a refusal, nobody can say that the open reservation cost nothing: `reapRuns` charges it.
 
 ## Memory
