@@ -142,14 +142,27 @@ it("state: without an attempt left a long retry-after ends the run at once, and 
   expect(await budget(w, f.org.id)).toEqual(free)
 })
 
-it("state: a wait longer than the life of the run ends with it", async () => {
+it.each([["past the end of its life", 10 ** 15], ["exactly at the end of its life", 600]])("state: a wait %s ends the run at once, without holding the lease", async (_, seconds) => {
   const f = await fixture(w)
   const runId = await f.start({ limits: { maxRunAgeMs: 600_000, timeoutMs: 60_000, approvalMs: 60_000 } })
-  const start = w.clock.current
-  expect(await execute(w, f, runId, { model: scripted(failing(retryAfter(10 ** 15)).turn) })).toMatchObject({ code: "retry_later", retryAt: new Date(start + 600_000) })
-  w.clock.current = start + 600_000
-  expect(await execute(w, f, runId, { model: scripted() })).toEqual({ outcome: "failed", endReason: "max_age", steps: 0 })
+  expect(await execute(w, f, runId, { model: scripted(failing(retryAfter(seconds)).turn) })).toEqual({ outcome: "failed", endReason: "max_age", steps: 1, usage: nothing })
   await expectEnded(w, f.org.id, runId, "failed", "max_age")
+  expect(await budget(w, f.org.id)).toEqual(free)
+})
+
+it("state: a run that waits for the provider ends as soon as its agent is archived", async () => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  expect(await execute(w, f, runId, { model: scripted(failing(retryAfter(3_600)).turn) })).toMatchObject({ code: "retry_later" })
+  unwrap(await one.archiveAgent(f.editor, { agentId: f.agentId, expectedCurrentVersionId: f.agentVersionId }))
+  unwrap(await two.reapRuns({}))
+  await expectEnded(w, f.org.id, runId, "failed", "agent_archived")
+  // A worker that is still in the middle of its attempt keeps its lease; only the wait ends early.
+  const g = await fixture(w)
+  const { runId: working } = await g.open()
+  unwrap(await one.archiveAgent(g.editor, { agentId: g.agentId, expectedCurrentVersionId: g.agentVersionId }))
+  unwrap(await two.reapRuns({}))
+  expect(await runRow(w, g.org.id, working)).toMatchObject({ state: "running", endReason: null })
 })
 
 it.each([["an uncharged refusal", 429, false], ["an ambiguous failure", 500, true]] as const)("state: the signal stops the wait after %s at once", async (_, status, charges) => {

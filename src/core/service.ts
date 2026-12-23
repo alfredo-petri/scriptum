@@ -68,7 +68,7 @@ import {
 import { AGENT_DEFAULTS, INHERIT_LIMIT_KEYS, MAX_PERIOD_MICROS, MAX_SAFE_BIGINT, MAX_SCHEDULE_INTERVAL_MINUTES, periodOf, safeNumberOrNull, type EffectiveAgentLimits, type EndReason } from "./agents/constants.ts"
 import { AgentsRetentionRequiredError, AgentsStoreRequiredError } from "./agents/errors.ts"
 import { validateToolInputSchema } from "./agents/json-schema.ts"
-import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, queuedEvent, runLimits, settleSteps, type RunLimits } from "./agents/lifecycle.ts"
+import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, isHeldRun, queuedEvent, runLimits, settleSteps, type RunLimits } from "./agents/lifecycle.ts"
 import { descriptorHash, isFixedTool } from "./agents/tools.ts"
 import { createScheduler, endAgentSchedule, type QueuedRun } from "./agents/scheduler.ts"
 import { createWorkerCommands, runTotals } from "./agents/worker.ts"
@@ -1476,7 +1476,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
       }
       const expired = expiredReason(run, at)
       if (expired) return terminate(expired)
-      if (agent?.state === "archived" && run.state !== "running") return terminate("agent_archived")
+      if (agent?.state === "archived" && (run.state !== "running" || isHeldRun(run))) return terminate("agent_archived")
       const leaseLost = run.state === "running" && (run.leaseExpiresAt === null || run.leaseExpiresAt <= at)
       if (leaseLost && run.currentAttempt >= runLimits(run).maxAttempts) return terminate("attempts_exhausted")
 

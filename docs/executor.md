@@ -84,7 +84,7 @@ While the model or a tool works, the executor renews the lease. A lost lease, a 
 - **Three calls in a row without an answer** end the run with `model_error`. An answer starts the count again.
 - **A `retry-after` above 60 seconds** stops the attempt without another call: `{ outcome: "failed", code: "retry_later", retryAt }`, without `endReason`. The run stays `running` and keeps its lease until `retryAt`, so an early `runScriptumAgent` only gets `code: "lease"`: no model call, no cost and no attempt spent. Active time does not run meanwhile.
 
-**What your host does with `retry_later`:** enqueue the run for `retryAt`, or do nothing and let [`reapRuns`](agents.md#host-jobs) emit `run.queued` after it. Resuming spends one of `maxAttempts`; on the last attempt the run ends with `model_error` instead of waiting. `retryAt` never passes the age limit of the run (`maxRunAgeMs`), and `cancelRun` works at any time.
+**What your host does with `retry_later`:** enqueue the run for `retryAt`, or do nothing and let [`reapRuns`](agents.md#host-jobs) emit `run.queued` after it. Resuming spends one of `maxAttempts`; on the last attempt the run ends with `model_error` instead of waiting. A wait that would reach the age limit of the run (`maxRunAgeMs`) ends it at once with `max_age`. Meanwhile `cancelRun` works at any time, and `reapRuns` ends the run if its agent is archived.
 
 If the process dies while it waits after a refusal, nobody can say that the open reservation cost nothing: `reapRuns` charges it.
 

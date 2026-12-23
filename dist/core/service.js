@@ -8,7 +8,7 @@ import { AGENT_SCHEDULER_PRIMITIVES, AGENTS_STORE_PRIMITIVES, } from "./agents/c
 import { AGENT_DEFAULTS, INHERIT_LIMIT_KEYS, MAX_PERIOD_MICROS, MAX_SAFE_BIGINT, MAX_SCHEDULE_INTERVAL_MINUTES, periodOf, safeNumberOrNull } from "./agents/constants.js";
 import { AgentsRetentionRequiredError, AgentsStoreRequiredError } from "./agents/errors.js";
 import { validateToolInputSchema } from "./agents/json-schema.js";
-import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, queuedEvent, runLimits, settleSteps } from "./agents/lifecycle.js";
+import { activeMsAt, atReservedValue, endRun, expiredReason, isFinalRun, isHeldRun, queuedEvent, runLimits, settleSteps } from "./agents/lifecycle.js";
 import { descriptorHash, isFixedTool } from "./agents/tools.js";
 import { createScheduler, endAgentSchedule } from "./agents/scheduler.js";
 import { createWorkerCommands, runTotals } from "./agents/worker.js";
@@ -1333,7 +1333,7 @@ export function createScriptum(options) {
             const expired = expiredReason(run, at);
             if (expired)
                 return terminate(expired);
-            if (agent?.state === "archived" && run.state !== "running")
+            if (agent?.state === "archived" && (run.state !== "running" || isHeldRun(run)))
                 return terminate("agent_archived");
             const leaseLost = run.state === "running" && (run.leaseExpiresAt === null || run.leaseExpiresAt <= at);
             if (leaseLost && run.currentAttempt >= runLimits(run).maxAttempts)

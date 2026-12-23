@@ -226,7 +226,7 @@ it.each([[{ "retry-after-ms": "1250" }, 1_250], [{ "retry-after": "2" }, 2_000],
   },
 )
 
-it.each([["seconds", { "retry-after": "120" }], ["date", { "retry-after": "Sun, 10 May 2099 14:00:00 GMT" }], ["milliseconds", { "retry-after-ms": "120000" }]])(
+it.each([["seconds", { "retry-after": "120" }], ["date", { "retry-after": "Mon, 11 May 2026 12:00:00 GMT" }], ["milliseconds", { "retry-after-ms": "120000" }]])(
   "G10: retry-after above 60 s as %s stops the attempt instead of being ignored",
   async (_, headers) => {
     const f = await fixture(w)

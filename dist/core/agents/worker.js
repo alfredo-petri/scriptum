@@ -292,7 +292,7 @@ export function createWorkerCommands(deps) {
     });
     /**
      * Internal to the executor, as a renewal with its own deadline. The active clock stops, because nobody works until
-     * then; the run cannot outlive its age limit, so neither can the wait.
+     * then. A wait that reaches the age limit of the run would only end there, so the run ends now.
      */
     const holdLease = (ctx, { until, ...raw }) => command("renewLease", ctx, async (meter) => {
         guardEnabled();
@@ -302,10 +302,13 @@ export function createWorkerCommands(deps) {
             if (blocked)
                 return blocked;
             const { tx, org, run, at } = scope;
-            const leaseExpiresAt = new Date(Math.min(until.getTime(), run.createdAt.getTime() + runLimits(run).maxRunAgeMs));
-            await tx.updateRun(org, run.id, { leaseExpiresAt, activeMs: activeMsAt(run, at), activeSince: null });
-            await tx.renewRunAttempt(org, run.id, run.currentAttempt, leaseExpiresAt);
-            return { value: { leaseExpiresAt } };
+            if (until.getTime() >= run.createdAt.getTime() + runLimits(run).maxRunAgeMs) {
+                await failRun(scope, "max_age");
+                return refuse("conflict", "The run would reach its age limit before that instant", "max_age");
+            }
+            await tx.updateRun(org, run.id, { leaseExpiresAt: until, activeMs: activeMsAt(run, at), activeSince: null });
+            await tx.renewRunAttempt(org, run.id, run.currentAttempt, until);
+            return { value: { leaseExpiresAt: until } };
         });
     });
     /** Largest output grant whose whole step fits what is left, or null below the useful minimum. */

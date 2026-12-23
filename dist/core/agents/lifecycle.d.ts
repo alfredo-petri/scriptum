@@ -7,6 +7,8 @@ export type RunLimits = {
 /** Limits frozen in the run; rows always carry every key, defaults only cover manual SQL. */
 export declare function runLimits(run: Pick<RunRecord, "limits">): RunLimits;
 export declare const isFinalRun: (run: Pick<RunRecord, "state">) => boolean;
+/** Only `holdLease` stops the clock of a running run: nobody works on it, and the lease just keeps others away. */
+export declare const isHeldRun: (run: Pick<RunRecord, "state" | "activeSince">) => boolean;
 /** Active time counts only while a lease holds the run: a dead worker stops the clock at its lease expiry. */
 export declare function activeMsAt(run: RunRecord, at: Date): number;
 /** Terminal deadline already reached, the global age first. */
