@@ -107,7 +107,6 @@ function checkedResult(raw: ExternalToolResult): ExternalToolResult {
   return exact ? { status, bytes, output } : { status: "error", bytes: 0 }
 }
 
-/** Waits for a call to the host, but not much longer than the signal. */
 /** Waits for a host call, but stops as soon as the signal aborts; a late answer is ignored. */
 export async function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T | "aborted"> {
   if (!signal) return work

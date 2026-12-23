@@ -74,7 +74,6 @@ function checkedResult(raw) {
     const exact = typeof output === "string" && Buffer.byteLength(output, "utf8") === bytes && bytes <= OUTPUT_BYTES;
     return exact ? { status, bytes, output } : { status: "error", bytes: 0 };
 }
-/** Waits for a call to the host, but not much longer than the signal. */
 /** Waits for a host call, but stops as soon as the signal aborts; a late answer is ignored. */
 export async function abortable(work, signal) {
     if (!signal)

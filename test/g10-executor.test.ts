@@ -393,6 +393,16 @@ it("round 1 blocking: a reported token above the absolute ceiling is unknown usa
   expect(JSON.stringify([result, await steps(f, runId), w.world.telemetry])).not.toContain("1000000001")
 })
 
+it("round 1 blocking: usage above the absolute ceiling ends the run before any tool of the answer runs", async () => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const model = scripted({ ...ask(read("first")), usage: answer([], "stop", { input: 1_000_000_001, output: 10 }).usage })
+  expect(await execute(w, f, runId, { model })).toMatchObject({ outcome: "failed", code: "model_error", endReason: "worker_failed", steps: 1 })
+  expect(model.doGenerateCalls).toHaveLength(1)
+  expect(await calls(f, runId)).toEqual([])
+  await expectEnded(w, f.org.id, runId, "failed", "worker_failed")
+})
+
 it("round 1 blocking: usage above the configured ceiling ends the run as budget_exhausted even when the reservation would cover it", async () => {
   const narrow = await createAgentsWorld({ instances: 1, limits: { maxTokensPerStep: 20_000 } })
   try {

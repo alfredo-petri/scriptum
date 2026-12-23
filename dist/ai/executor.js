@@ -203,6 +203,8 @@ function meteredModel(attempt, model, call, onAnswer) {
                             call.usage = inputTokens === null || outputTokens === null ? null : { inputTokens, outputTokens };
                             // Above the absolute ceiling the real value cannot be recorded: charge the reservation as unknown usage and end the run.
                             call.unusableUsage = raw.some(aboveAbsoluteCeiling);
+                            if (call.unusableUsage)
+                                throw new Error("The provider reported usage above the absolute ceiling");
                             onAnswer(answer.content.flatMap(part => part.type === "tool-call" ? [part.toolName] : []));
                             return answer;
                         }
