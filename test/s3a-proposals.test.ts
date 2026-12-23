@@ -56,7 +56,10 @@ beforeAll(async () => {
   service = world.instances[0] as typeof service
   store = createPostgresStore({ pool: world.db.pool() }) as AgentsStore
 })
-afterAll(async () => { await world?.close() })
+afterAll(async () => {
+  expect(world.lockViolations).toEqual([])
+  await world?.close()
+})
 
 it("S3a proposals: revision run proposals read/decision views have exact keys and keep result on decision", async () => {
   const org = organization(world)

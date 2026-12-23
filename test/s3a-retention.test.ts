@@ -84,7 +84,10 @@ beforeAll(async () => {
   service = world.instances[0] as typeof service
   store = createPostgresStore({ pool: world.db.pool() }) as AgentsStore
 })
-afterAll(async () => { await world?.close() })
+afterAll(async () => {
+  expect(world.lockViolations).toEqual([])
+  await world?.close()
+})
 
 it("S3a retention: purgeRun clears content once after durable decision, keeps proposals, and is idempotent", async () => {
   const org = organization(world)

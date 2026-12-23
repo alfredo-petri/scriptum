@@ -137,6 +137,7 @@ it("S3a reapRuns: expired lease and orphan step requeue to awaiting_approval, ex
     ).events
     expect(events2.filter(e => e.type === "run.queued")).toHaveLength(2)
     expect(events2.filter(e => e.type === "approval.expired")).toHaveLength(2)
+    expect(f.world.lockViolations).toEqual([])
   } finally { await f.world.close() }
 }, 30_000)
 
@@ -193,6 +194,7 @@ it("S3a reapRuns: max_age/deadline precedence, attempts_exhausted and approved a
       await f.service.listEvents({ organizationId: f.org.id, after: null, limit: 100 }),
     ).events.filter(e => e.type === "run.failed")
     expect(events.map(e => e.data.endReason).sort()).toEqual(["attempts_exhausted", "deadline", "max_age"])
+    expect(f.world.lockViolations).toEqual([])
   } finally { await f.world.close() }
 }, 30_000)
 
@@ -237,5 +239,6 @@ it("S3a reapRuns: archived agent runs end agent_archived with agents.enabled fal
     const legacyStore: Store = { transaction: async work => work({} as never) }
     const legacy = createScriptum({ store: legacyStore, policy: f.world.policy, blocks, languages: ["en"], agents: { retention: false }, clock: f.clock })
     expect(await legacy.reapRuns({ limit: 10 })).toMatchObject({ ok: false, error: { code: "unavailable", retryable: true } })
+    expect(f.world.lockViolations).toEqual([])
   } finally { await f.world.close() }
 }, 30_000)

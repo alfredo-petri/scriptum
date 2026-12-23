@@ -50,7 +50,10 @@ beforeAll(async () => {
   world = await createWorld(1, { agents: { enabled: true, models, tools } })
   service = world.instances[0] as typeof service
 })
-afterAll(async () => { await world?.close() })
+afterAll(async () => {
+  expect(world.lockViolations).toEqual([])
+  await world?.close()
+})
 
 it("S3a runs: startRun freezes revision task, idempotency, limits and budget check; catalog runs", async () => {
   const org = organization(world)

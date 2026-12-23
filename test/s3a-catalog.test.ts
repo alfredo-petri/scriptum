@@ -37,7 +37,10 @@ beforeAll(async () => {
   })
   run = service as typeof service & AgentsRunner
 })
-afterAll(async () => { await world?.close() })
+afterAll(async () => {
+  expect(world.lockViolations).toEqual([])
+  await world?.close()
+})
 
 function ctx(worldOrg: ReturnType<typeof organization>, id: string): Context {
   world.policy.grant(worldOrg.id, `actor:${id}`, ["agent.manage", "agent.read"], ["*"])

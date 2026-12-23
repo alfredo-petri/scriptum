@@ -17,7 +17,10 @@ beforeAll(async () => {
   world = await createWorld(1, { agents: { enabled: true, models, tools } })
   service = world.instances[0] as typeof service
 })
-afterAll(async () => { await world?.close() })
+afterAll(async () => {
+  expect(world.lockViolations).toEqual([])
+  await world?.close()
+})
 
 function grantBudget(ctx: Context) {
   world.policy.grant(ctx.organizationId, `actor:${ctx.actor.id}`, [...budgetActions], ["*", "en", "pt-BR", "es"])
