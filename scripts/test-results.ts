@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import {
   databaseProjects, databaseEnabled, expectedRemovals, expectedSkips, postgresVersions, projectNames, projects,
-  resultFile, shards, type ExpectedTestException, type ProjectName,
+  projectOfFile, resultFile, shards, type ExpectedTestException, type ProjectName,
 } from "../test/projects.ts"
 
 const root = resolve(import.meta.dirname, "..")
@@ -162,6 +162,39 @@ const countsOf = (entries: readonly TestIdentity[]): CountMap => {
   return result
 }
 
+type EnvKey = "16" | "18" | "single"
+type ProjectEnvCoverage = Map<ProjectName, Map<EnvKey, number>>
+interface IdentityCoverage {
+  identity: TestIdentity
+  projects: ProjectEnvCoverage
+}
+
+const envLabel = (env: EnvKey) => env === "single" ? "single" : `PG${env}`
+const projectEnvironments = (project: ProjectName): EnvKey[] =>
+  databaseEnabled(project) ? [...postgresVersions] as EnvKey[] : ["single"]
+const structuralError = /^(?:missing result:|unreadable result:|missing file |unexpected file |duplicate file )/
+
+function coverageLabel(projectsCoverage: ProjectEnvCoverage): string {
+  const parts: string[] = []
+  for (const project of [...projectsCoverage.keys()].sort()) {
+    const envs = projectsCoverage.get(project)!
+    const ordered = (["16", "18", "single"] as EnvKey[]).filter(env => envs.has(env))
+    if (ordered.length === 0) continue
+    parts.push(`${project}[${ordered.map(env => `${envLabel(env)}x${envs.get(env)!}`).join(", ")}]`)
+  }
+  return parts.length > 0 ? parts.join(" + ") : "none"
+}
+
+function baseCoverage(projectsCounts: Map<ProjectName, number>): ProjectEnvCoverage {
+  const result: ProjectEnvCoverage = new Map()
+  for (const [project, count] of projectsCounts) {
+    const envs = new Map<EnvKey, number>()
+    for (const env of projectEnvironments(project)) envs.set(env, count)
+    result.set(project, envs)
+  }
+  return result
+}
+
 export function compareWithBase(rows: ResultSummary[], inventory: TestInventory | undefined, removals = expectedRemovals): {
   errors: string[]
   lines: string[]
@@ -176,64 +209,83 @@ export function compareWithBase(rows: ResultSummary[], inventory: TestInventory 
     errors.push("ambiguous base test inventory identity: results-base-inventory.json")
     return { errors, lines }
   }
-  const base = countsOf(inventory.tests)
+
+  const removedKeys = new Set<string>()
+  const baseIdentities = new Map<string, { identity: TestIdentity; projects: Map<ProjectName, number> }>()
+  for (const item of inventory.tests) {
+    const identity = parseIdentity(item)!
+    const rawProject = (item as { project?: unknown }).project
+    let origin: ProjectName | undefined
+    if (rawProject !== undefined) {
+      if (typeof rawProject !== "string" || !projectNames.includes(rawProject as ProjectName)) {
+        errors.push(`base inventory has unknown or invalid project ${JSON.stringify(rawProject)}: ${displayIdentity(identity)}`)
+        continue
+      }
+      origin = rawProject as ProjectName
+    } else {
+      origin = projectOfFile(identity.file)
+      if (!origin) {
+        errors.push(`legacy base inventory test without project metadata cannot be mapped: ${displayIdentity(identity)}`)
+        removedKeys.add(identityKey(identity))
+        continue
+      }
+    }
+    const key = identityKey(identity)
+    const record = baseIdentities.get(key) ?? { identity, projects: new Map<ProjectName, number>() }
+    record.projects.set(origin, (record.projects.get(origin) ?? 0) + 1)
+    baseIdentities.set(key, record)
+  }
+
   const scopes = new Map<string, { project: ProjectName; shard: number; rows: ResultSummary[] }>()
+  const projectEnvPresent = new Set<string>()
+  const projectEnvUnavailable = new Set<string>()
+  const projectEnvCoverage = new Map<string, CountMap>()
   for (const row of rows) {
     const key = `${row.project}|${row.shard}`
     const scope = scopes.get(key) ?? { project: row.project, shard: row.shard, rows: [] }
     scope.rows.push(row)
     scopes.set(key, scope)
-  }
-  const baseByScope = new Map<string, CountMap>()
-  const unmapped: CountMap = new Map()
-  for (const entry of base.values()) {
-    const project = projectNames.find(name => projects[name].includes(entry.identity.file))
-    const shard = project ? shards[project].findIndex(list => list.includes(entry.identity.file)) + 1 : 0
-    if (!project || shard <= 0) {
-      unmapped.set(identityKey(entry.identity), { ...entry })
+    const env: EnvKey = row.postgres ? row.postgres as EnvKey : "single"
+    const envKey = `${row.project}|${env}`
+    projectEnvPresent.add(envKey)
+    if (row.errors.some(error => structuralError.test(error))) {
+      projectEnvUnavailable.add(envKey)
       continue
     }
-    const key = `${project}|${shard}`
-    const map = baseByScope.get(key) ?? new Map()
-    map.set(identityKey(entry.identity), { ...entry })
-    baseByScope.set(key, map)
-  }
-  const expectedLines: string[] = []
-  const removedKeys = new Set<string>()
-  for (const entry of [...unmapped.values()].sort((a, b) => identityKey(a.identity).localeCompare(identityKey(b.identity)))) {
-    const declared = removals.find(item => sameExceptionIdentity(item, entry.identity) && item.reason.trim().length > 0)
-    if (declared) expectedLines.push(`${displayIdentity(entry.identity)} — ${declared.reason}`)
-    else {
-      errors.push(`test removed versus base ${inventory.ref}: ${displayIdentity(entry.identity)}`)
-      removedKeys.add(identityKey(entry.identity))
+    const counts = countsOf(row.discovered)
+    const existing = projectEnvCoverage.get(envKey) ?? new Map()
+    for (const [keyIdentity, entry] of counts) {
+      const current = existing.get(keyIdentity)
+      if (current) current.count += entry.count
+      else existing.set(keyIdentity, { identity: entry.identity, count: entry.count })
     }
+    projectEnvCoverage.set(envKey, existing)
   }
-  const added = new Map<string, { identity: TestIdentity; count: number }>()
-  for (const [scopeKey, scope] of [...scopes].sort(([a], [b]) => a.localeCompare(b))) {
-    const envs: Array<string | undefined> = databaseEnabled(scope.project) ? [...postgresVersions] : [undefined]
-    const rowByEnv = new Map<string, ResultSummary>()
+
+  for (const [, scope] of [...scopes].sort(([a], [b]) => a.localeCompare(b))) {
+    const envs = projectEnvironments(scope.project)
+    const rowByEnv = new Map<EnvKey, ResultSummary>()
     let unavailable = false
     for (const env of envs) {
-      const row = scope.rows.find(item => item.postgres === env)
+      const row = scope.rows.find(item => (item.postgres ? item.postgres as EnvKey : "single") === env)
       if (!row) {
-        errors.push(`missing result scope: ${scope.project} shard ${scope.shard}${env ? ` PostgreSQL ${env}` : ""}`)
+        errors.push(`missing result scope: ${scope.project} shard ${scope.shard}${env === "single" ? "" : ` PostgreSQL ${env}`}`)
         unavailable = true
         continue
       }
-      if (row.errors.some(error => /^(?:missing result:|unreadable result:|missing file |unexpected file |duplicate file )/.test(error))) {
+      if (row.errors.some(error => structuralError.test(error))) {
         unavailable = true
         continue
       }
-      rowByEnv.set(env ?? "single", row)
+      rowByEnv.set(env, row)
     }
-    if (unavailable || rowByEnv.size === 0) continue
-    const countsByEnv = new Map<string, CountMap>()
+    if (unavailable || rowByEnv.size !== envs.length) continue
+    const countsByEnv = new Map<EnvKey, CountMap>()
     for (const [env, row] of rowByEnv) countsByEnv.set(env, countsOf(row.discovered))
-    const envNames = [...countsByEnv.keys()]
-    if (envNames.length > 1) {
-      const reference = envNames[0]!
+    if (envs.length > 1) {
+      const reference = envs[0]!
       const referenceCounts = countsByEnv.get(reference)!
-      for (const env of envNames.slice(1)) {
+      for (const env of envs.slice(1)) {
         const current = countsByEnv.get(env)!
         const keys = new Set([...referenceCounts.keys(), ...current.keys()])
         for (const key of [...keys].sort()) {
@@ -248,50 +300,181 @@ export function compareWithBase(rows: ResultSummary[], inventory: TestInventory 
         }
       }
     }
-    const baseScope = baseByScope.get(scopeKey) ?? new Map<string, { identity: TestIdentity; count: number }>()
-    for (const [env, row] of rowByEnv) {
-      const current = countsByEnv.get(env)!
-      for (const [key, expected] of [...baseScope].sort(([a], [b]) => a.localeCompare(b))) {
-        const found = current.get(key)?.count ?? 0
-        const declared = removals.find(item =>
-          item.project === scope.project && sameExceptionIdentity(item, expected.identity) && item.reason.trim().length > 0)
+  }
+
+  const currentIdentities = new Map<string, IdentityCoverage>()
+  for (const [key, counts] of projectEnvCoverage) {
+    const separator = key.indexOf("|")
+    const project = key.slice(0, separator) as ProjectName
+    const env = key.slice(separator + 1) as EnvKey
+    for (const [identityKeyValue, entry] of counts) {
+      const record = currentIdentities.get(identityKeyValue) ?? { identity: entry.identity, projects: new Map() }
+      const envs = record.projects.get(project) ?? new Map<EnvKey, number>()
+      envs.set(env, (envs.get(env) ?? 0) + entry.count)
+      record.projects.set(project, envs)
+      currentIdentities.set(identityKeyValue, record)
+    }
+  }
+
+  const envInfo = (identityKeyValue: string, env: EnvKey): { unavailable: boolean; count: number } => {
+    let unavailable = false
+    let count = 0
+    for (const project of projectNames) {
+      const key = `${project}|${env}`
+      if (!projectEnvPresent.has(key)) continue
+      if (projectEnvUnavailable.has(key)) {
+        unavailable = true
+        continue
+      }
+      count += projectEnvCoverage.get(key)?.get(identityKeyValue)?.count ?? 0
+    }
+    return { unavailable, count }
+  }
+  const projectComplete = (identityKeyValue: string, project: ProjectName, expectedCount: number): boolean => {
+    const envs = projectEnvironments(project)
+    for (const env of envs) {
+      if (!projectEnvPresent.has(`${project}|${env}`)) return false
+      if (projectEnvUnavailable.has(`${project}|${env}`)) return false
+      const count = projectEnvCoverage.get(`${project}|${env}`)?.get(identityKeyValue)?.count ?? 0
+      if (count !== expectedCount) return false
+    }
+    return true
+  }
+
+  const expectedLines: string[] = []
+  const skipCoverageKeys = new Set<string>()
+  for (const [identityKeyValue, base] of [...baseIdentities].sort(([a], [b]) => a.localeCompare(b))) {
+    for (const [origin, baseCount] of [...base.projects].sort(([a], [b]) => a.localeCompare(b))) {
+      const declared = removals.find(item =>
+        item.project === origin && sameExceptionIdentity(item, base.identity) && item.reason.trim().length > 0)
+      const required = projectEnvironments(origin)
+      const infos = required.map(env => ({ env, ...envInfo(identityKeyValue, env) }))
+      if (infos.some(info => info.unavailable)) {
+        skipCoverageKeys.add(identityKeyValue)
+        continue
+      }
+      let status: "satisfied" | "lostAll" | "partial"
+      let counts: Array<[EnvKey, number]> = []
+      if (required.length === 1 && required[0] === "single") {
+        const single = infos[0]!.count
+        if (single === baseCount) {
+          status = "satisfied"
+        } else if (single > 0) {
+          status = "partial"
+          counts = [["single", single]]
+        } else {
+          const pg16 = envInfo(identityKeyValue, "16")
+          const pg18 = envInfo(identityKeyValue, "18")
+          if (pg16.unavailable || pg18.unavailable) {
+            skipCoverageKeys.add(identityKeyValue)
+            continue
+          }
+          if (pg16.count === baseCount && pg18.count === baseCount) {
+            status = "satisfied"
+          } else if (pg16.count === 0 && pg18.count === 0) {
+            status = "lostAll"
+          } else {
+            status = "partial"
+            counts = [["16", pg16.count], ["18", pg18.count]]
+          }
+        }
+      } else {
+        const pg16 = envInfo(identityKeyValue, "16").count
+        const pg18 = envInfo(identityKeyValue, "18").count
+        if (pg16 === baseCount && pg18 === baseCount) {
+          status = "satisfied"
+        } else if (pg16 === 0 && pg18 === 0) {
+          status = "lostAll"
+        } else {
+          status = "partial"
+          counts = [["16", pg16], ["18", pg18]]
+        }
+      }
+
+      if (status === "satisfied") {
+        if (declared) errors.push(`declared removal hides presence in base project ${origin}: ${displayIdentity(base.identity)} has ${baseCount} occurrences`)
+        continue
+      }
+      if (status === "lostAll") {
+        removedKeys.add(identityKeyValue)
+        const destinationRecord = currentIdentities.get(identityKeyValue)
+        const destinations = destinationRecord
+          ? [...destinationRecord.projects.keys()].filter(project => projectComplete(identityKeyValue, project, baseCount)).sort()
+          : []
+        const destinationProjects = destinationRecord ? [...destinationRecord.projects.keys()] : []
+        const hasAnyCoverage = destinationProjects.length > 0
         if (declared) {
-          if (found !== 0) {
-            errors.push(`declared removal hides partial presence in ${scope.project} shard ${scope.shard}${env === "single" ? "" : ` PostgreSQL ${env}`}: ${displayIdentity(expected.identity)} has ${found} of ${expected.count} occurrences`)
+          if (projectEnvUnavailable.size > 0) {
+            errors.push(`declared removal cannot be authorized while report coverage is unavailable in base project ${origin}: ${displayIdentity(base.identity)}`)
+            continue
+          }
+          if (hasAnyCoverage && destinations.length === destinationProjects.length) continue
+          if (hasAnyCoverage) {
+            const label = coverageLabel(destinationRecord!.projects)
+            errors.push(`declared removal cannot hide incomplete destination coverage from base project ${origin}: ${displayIdentity(base.identity)} current coverage ${label}`)
+          } else {
+            expectedLines.push(`${displayIdentity(base.identity)} — ${declared.reason}`)
           }
           continue
         }
-        if (found !== expected.count) {
-          if (found === 0 && expected.count > 0) {
-            errors.push(`test removed versus base ${inventory.ref} in ${scope.project} shard ${scope.shard}${env === "single" ? "" : ` PostgreSQL ${env}`}: ${displayIdentity(expected.identity)} expected ${expected.count}, found 0`)
-          } else {
-            errors.push(`case identity or multiplicity differs from base in ${scope.project} shard ${scope.shard}${env === "single" ? "" : ` PostgreSQL ${env}`}: ${displayIdentity(expected.identity)} expected ${expected.count}, found ${found}`)
-          }
-          if (found < expected.count) removedKeys.add(identityKey(expected.identity))
+        if (destinations.length === destinationProjects.length && destinations.length > 0) {
+          errors.push(`test removed versus base ${inventory.ref} in base project ${origin}: ${displayIdentity(base.identity)} moved to ${destinations.join(", ")} without authorization`)
+        } else if (hasAnyCoverage) {
+          const label = coverageLabel(destinationRecord!.projects)
+          errors.push(`test removed versus base ${inventory.ref} in base project ${origin}: ${displayIdentity(base.identity)} has incomplete destination coverage ${label}`)
+        } else {
+          errors.push(`test removed versus base ${inventory.ref} in base project ${origin}: ${displayIdentity(base.identity)} expected ${baseCount}, found 0`)
+        }
+        continue
+      }
+      if (declared) {
+        const highest = Math.max(...counts.map(([, count]) => count))
+        errors.push(`declared removal hides partial presence in base project ${origin}: ${displayIdentity(base.identity)} has ${highest} of ${baseCount} occurrences`)
+        continue
+      }
+      for (const [env, found] of counts) {
+        if (found === baseCount) continue
+        if (found < baseCount) removedKeys.add(identityKeyValue)
+        const suffix = env === "single" ? "" : ` PostgreSQL ${env}`
+        if (found === 0 && baseCount > 0) {
+          errors.push(`test removed versus base ${inventory.ref} in base project ${origin}${suffix}: ${displayIdentity(base.identity)} expected ${baseCount}, found 0`)
+        } else {
+          errors.push(`case identity or multiplicity differs from base in base project ${origin}${suffix}: ${displayIdentity(base.identity)} expected ${baseCount}, found ${found}`)
         }
       }
     }
-    const baseKeys = new Set(baseScope.keys())
-    const referenceCounts = countsByEnv.get(envNames[0]!)!
-    const reference = envNames[0]!
-    for (const [key, entry] of referenceCounts) {
-      if (baseKeys.has(key)) continue
-      added.set(identityKey(entry.identity), { identity: entry.identity, count: entry.count })
+  }
+
+  const added = new Map<string, { identity: TestIdentity; count: number }>()
+  for (const [identityKeyValue, record] of [...currentIdentities].sort(([a], [b]) => a.localeCompare(b))) {
+    if (baseIdentities.has(identityKeyValue)) continue
+    const counts = [...record.projects.values()].flatMap(envs => [...envs.values()])
+    const count = Math.max(...counts)
+    added.set(identityKeyValue, { identity: record.identity, count })
+    for (const project of record.projects.keys()) {
       const declared = removals.find(item =>
-        item.project === scope.project && sameExceptionIdentity(item, entry.identity) && item.reason.trim().length > 0)
+        item.project === project && sameExceptionIdentity(item, record.identity) && item.reason.trim().length > 0)
       if (declared) {
-        errors.push(`declared removal is present in ${scope.project} shard ${scope.shard}${reference === "single" ? "" : ` PostgreSQL ${reference}`}: ${displayIdentity(entry.identity)} (${entry.count} occurrences)`)
+        errors.push(`declared removal is present in ${project}: ${displayIdentity(record.identity)} (${count} occurrences)`)
       }
     }
-    for (const [key, expected] of [...baseScope].sort(([a], [b]) => a.localeCompare(b))) {
-      const declared = removals.find(item =>
-        item.project === scope.project && sameExceptionIdentity(item, expected.identity) && item.reason.trim().length > 0)
-      if (!declared) continue
-      if (envNames.some(env => (countsByEnv.get(env)?.get(key)?.count ?? 0) > 0)) continue
-      expectedLines.push(`${displayIdentity(expected.identity)} — ${declared.reason}`)
-    }
   }
-  lines.push(`Compared with base ${inventory.ref.slice(0, 12)}: ${added.size} added, ${removedKeys.size + expectedLines.length} removed versus base.`)
+
+  const coverageLines: string[] = []
+  for (const [identityKeyValue, base] of [...baseIdentities].sort(([a], [b]) => a.localeCompare(b))) {
+    if (skipCoverageKeys.has(identityKeyValue)) continue
+    const before = coverageLabel(baseCoverage(base.projects))
+    const current = currentIdentities.get(identityKeyValue)
+    const after = current ? coverageLabel(current.projects) : "none"
+    if (before === after) continue
+    const reasons = [...new Set(removals
+      .filter(item => sameExceptionIdentity(item, base.identity) && base.projects.has(item.project) && item.reason.trim().length > 0)
+      .map(item => item.reason))]
+    coverageLines.push(`${displayIdentity(base.identity)}: ${before} -> ${after}${reasons.length > 0 ? ` — declared: ${reasons.join("; ")}` : ""}`)
+  }
+
+  lines.push(`Compared with base ${inventory.ref.slice(0, 12)}: ${added.size} added, ${removedKeys.size} removed versus base.`)
+  for (const line of coverageLines.sort()) lines.push(`Coverage change: ${line}`)
   for (const entry of [...expectedLines].sort()) lines.push(`Expected removal declared: ${entry}`)
   for (const entry of [...added.values()].sort((a, b) => identityKey(a.identity).localeCompare(identityKey(b.identity)))) {
     lines.push(`Added versus base: ${displayIdentity(entry.identity)}${entry.count > 1 ? ` (x${entry.count})` : ""}`)
@@ -313,18 +496,44 @@ export function compareCandidateInventory(rows: ResultSummary[], inventory: Test
     errors.push("ambiguous candidate test inventory identity: results-candidate-inventory.json")
     return { errors, lines }
   }
-  const candidate = countsOf(inventory.tests)
   const candidateScopes = new Map<string, CountMap>()
-  for (const entry of candidate.values()) {
-    const project = projectNames.find(name => projects[name].includes(entry.identity.file))
-    const shard = project ? shards[project].findIndex(list => list.includes(entry.identity.file)) + 1 : 0
-    if (!project || shard <= 0) {
-      errors.push(`candidate inventory test is not mapped to a project or shard: ${displayIdentity(entry.identity)}`)
+  for (const item of inventory.tests) {
+    const identity = parseIdentity(item)!
+    const rawProject = (item as { project?: unknown }).project
+    let mapped: ProjectName | undefined
+    if (rawProject !== undefined) {
+      if (typeof rawProject !== "string" || !projectNames.includes(rawProject as ProjectName)) {
+        errors.push(`candidate inventory has unknown or invalid project ${JSON.stringify(rawProject)}: ${displayIdentity(identity)}`)
+        continue
+      }
+      const expectedProject = projectOfFile(identity.file)
+      if (!expectedProject) {
+        errors.push(`candidate inventory test is not mapped to a project or shard: ${displayIdentity(identity)}`)
+        continue
+      }
+      if (expectedProject !== rawProject) {
+        errors.push(`candidate inventory project ${rawProject} disagrees with map project ${expectedProject}: ${displayIdentity(identity)}`)
+        continue
+      }
+      mapped = expectedProject
+    } else {
+      mapped = projectOfFile(identity.file)
+      if (!mapped) {
+        errors.push(`candidate inventory test is not mapped to a project or shard: ${displayIdentity(identity)}`)
+        continue
+      }
+    }
+    const shard = shards[mapped].findIndex(list => list.includes(identity.file)) + 1
+    if (shard <= 0) {
+      errors.push(`candidate inventory test is not mapped to a project or shard: ${displayIdentity(identity)}`)
       continue
     }
-    const key = `${project}|${shard}`
+    const key = `${mapped}|${shard}`
     const map = candidateScopes.get(key) ?? new Map()
-    map.set(identityKey(entry.identity), { ...entry })
+    const identityKeyValue = identityKey(identity)
+    const current = map.get(identityKeyValue)
+    if (current) current.count += 1
+    else map.set(identityKeyValue, { identity, count: 1 })
     candidateScopes.set(key, map)
   }
   const rowsByScope = new Map<string, ResultSummary[]>()
@@ -338,7 +547,7 @@ export function compareCandidateInventory(rows: ResultSummary[], inventory: Test
     for (const env of envs) {
       const row = scopeRows.find(item => item.postgres === env)
       if (!row) continue
-      if (row.errors.some(error => /^(?:missing result:|unreadable result:|missing file |unexpected file |duplicate file )/.test(error))) continue
+      if (row.errors.some(error => structuralError.test(error))) continue
       const discovered = countsOf(row.discovered)
       const candidateCounts = candidateScopes.get(scopeKey) ?? new Map()
       const keys = new Set([...candidateCounts.keys(), ...discovered.keys()])

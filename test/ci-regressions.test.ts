@@ -11,7 +11,7 @@ import {
 } from "../scripts/test-results.ts"
 import { discoverTestFiles } from "./project-guard.ts"
 import {
-  postgresVersions, projectNames, projects, shards, type ExpectedTestException, type ProjectName,
+  databaseEnabled, postgresVersions, projectNames, projects, shards, type ExpectedTestException, type ProjectName,
 } from "./projects.ts"
 
 const root = resolve(import.meta.dirname, "..")
@@ -31,6 +31,7 @@ function tempDir(prefix = "p3-reg-") {
 
 const nodeModules = join(root, "node_modules")
 const FIXTURE_FILE = "test/p18-teardown.test.ts"
+const NODE_FIXTURE_FILE = "test/test-projects.test.ts"
 
 function fixtureRepo(prefix = "scriptum-fixture-") {
   const repo = tempDir(prefix)
@@ -99,6 +100,19 @@ function fixtureExpected(): ExpectedResult[] {
   }))
 }
 
+function expectedEntriesFor(file: string, project: ProjectName, shard: number): ExpectedResult[] {
+  if (!databaseEnabled(project)) {
+    return [{ project, shard, filename: `fixture-${project}-${shard}.json`, files: [file] }]
+  }
+  return [...postgresVersions].map(postgres => ({
+    project,
+    shard,
+    postgres,
+    filename: `fixture-${project}-${shard}-pg${postgres}.json`,
+    files: [file],
+  }))
+}
+
 function evaluateRealFixture(
   repo: string,
   baseRef: string,
@@ -106,16 +120,20 @@ function evaluateRealFixture(
   options: {
     skips?: readonly ExpectedTestException[]
     removals?: readonly ExpectedTestException[]
-    mutate?: (postgres: string, report: FixtureReport) => void
+    entries?: ExpectedResult[]
+    includeCandidate?: boolean
+    omitResults?: boolean
+    mutate?: (postgres: string | undefined, report: FixtureReport) => void
   } = {},
 ) {
   const directory = tempDir()
   const raw = join(directory, "raw.json")
   const baseReport = fixtureResult(repo, raw)
-  const entries = fixtureExpected()
+  const entries = options.entries ?? fixtureExpected()
   for (const entry of entries) {
+    if (options.omitResults) continue
     const report = structuredClone(baseReport)
-    options.mutate?.(entry.postgres!, report)
+    options.mutate?.(entry.postgres, report)
     writeFileSync(join(directory, entry.filename), JSON.stringify(report))
   }
   const skips = options.skips ?? []
@@ -124,7 +142,9 @@ function evaluateRealFixture(
   const baseInventory = fixtureInventory(repo, baseRef)
   const candidateInventory = fixtureInventory(repo, candidateRef)
   const compared = compareWithBase(rows, baseInventory, removals)
-  const candidate = compareCandidateInventory(rows, candidateInventory)
+  const candidate = options.includeCandidate === false
+    ? { errors: [], lines: [] }
+    : compareCandidateInventory(rows, candidateInventory)
   return {
     rows, baseInventory, candidateInventory,
     errors: [...rows.flatMap(row => row.errors), ...compared.errors, ...candidate.errors],
@@ -629,7 +649,7 @@ it("dynamic skip case", ctx => { ctx.skip() })
   const noReason = evaluateRealFixture(repo, sha, sha, { skips: [{ ...declaration[0]!, reason: "   " }] })
   expect(noReason.errors.some(error => error.includes("dynamic skip case"))).toBe(true)
 
-  const mutateStatus = (target: string, status: string) => (postgres: string, report: FixtureReport) => {
+  const mutateStatus = (target: string, status: string) => (postgres: string | undefined, report: FixtureReport) => {
     if (postgres !== "16") return
     const assertion = report.testResults[0]!.assertionResults.find(item => item.title === target)!
     assertion.status = status
@@ -843,6 +863,195 @@ it("rejects replacing a skipped title across revisions for removal and unauthori
     },
   })
   expect(duplicate.errors.some(error => error.includes("review publish") && error.includes("expected 1, found 2"))).toBe(true)
+})
+
+it("named base origins survive project moves, require exact origin authorization and keep the destination covered", () => {
+  const { repo, write, commit } = fixtureRepo("scriptum-origin-")
+  const writeConfig = (name?: string) => write("vitest.config.ts", `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { ${name ? `name: "${name}", ` : ""}include: ["test/**/*.test.ts"], exclude: ["test/docs/**"] } })
+`)
+  writeConfig("postgres")
+  write(NODE_FIXTURE_FILE, `import { expect, it } from "vitest"\nit("moved case", () => { expect(1).toBe(1) })\n`)
+  const base = commit("named postgres base")
+  writeConfig("node")
+  write(NODE_FIXTURE_FILE, `import { expect, it } from "vitest"\nit("moved case", () => { expect(1).toBe(1) })\nit("new node case", () => { expect(1).toBe(1) })\n`)
+  const candidate = commit("moved to node with addition")
+  const shard = shards.node.findIndex(list => list.includes(NODE_FIXTURE_FILE)) + 1
+  const entries = expectedEntriesFor(NODE_FIXTURE_FILE, "node", shard)
+  const removal = (project: ProjectName, reason: string) => ({
+    project, file: NODE_FIXTURE_FILE, groups: [], title: "moved case", reason,
+  })
+
+  const undeclared = evaluateRealFixture(repo, base, candidate, { entries })
+  expect(undeclared.errors.some(error => error.includes("base project postgres") && error.includes("moved case") && error.includes("moved to node"))).toBe(true)
+  const wrong = evaluateRealFixture(repo, base, candidate, { entries, removals: [removal("docs", "wrong origin")] })
+  expect(wrong.errors.some(error => error.includes("base project postgres") && error.includes("moved case"))).toBe(true)
+  const authorized = evaluateRealFixture(repo, base, candidate, { entries, removals: [removal("postgres", "moved to node")] })
+  expect(authorized.errors).toEqual([])
+  expect(authorized.lines.some(line => line.includes("Added versus base") && line.includes("new node case"))).toBe(true)
+  expect(authorized.lines.some(line => line.includes("Coverage change") && line.includes("postgres[PG16x1, PG18x1]") && line.includes("node[singlex1]") && line.includes("moved to node"))).toBe(true)
+
+  const missingDestination = evaluateRealFixture(repo, base, candidate, {
+    entries,
+    removals: [removal("postgres", "moved to node")],
+    mutate: (_postgres, report) => {
+      report.testResults[0]!.assertionResults = report.testResults[0]!.assertionResults.filter(item => item.title !== "moved case")
+    },
+  })
+  expect(missingDestination.errors.some(error => error.includes("moved case"))).toBe(true)
+  const missingReport = evaluateRealFixture(repo, base, candidate, {
+    entries,
+    removals: [removal("postgres", "moved to node")],
+    omitResults: true,
+  })
+  expect(missingReport.errors.some(error => error.includes("missing result") || error.includes("cannot be authorized while report coverage is unavailable"))).toBe(true)
+
+  const historical = evaluateRealFixture(repo, candidate, candidate, { entries, removals: [removal("postgres", "historical")] })
+  expect(historical.errors).toEqual([])
+  expect(historical.lines.some(line => line.includes("Coverage change") || line.includes("Expected removal declared"))).toBe(false)
+  const nextBaseInventory = historical.candidateInventory
+  const historicalDelete = compareWithBase([], nextBaseInventory, [removal("postgres", "historical")])
+  expect(historicalDelete.errors.some(error => error.includes("base project node") && error.includes("moved case"))).toBe(true)
+  const newCaseRemoval = { project: "node" as ProjectName, file: NODE_FIXTURE_FILE, groups: [], title: "new node case", reason: "retired new case" }
+  const nodeDelete = compareWithBase([], nextBaseInventory, [removal("node", "retired in node"), newCaseRemoval])
+  expect(nodeDelete.errors).toEqual([])
+  expect(nodeDelete.lines.some(line => line.includes("Expected removal declared") && line.includes("moved case") && line.includes("retired in node"))).toBe(true)
+})
+
+it("partial PG16/18 loss is not hidden by an origin authorization", () => {
+  const { repo, write, commit } = fixtureRepo("scriptum-partial-origin-")
+  write(FIXTURE_FILE, `import { expect, it } from "vitest"\nit("partial case", () => { expect(1).toBe(1) })\n`)
+  const sha = commit("partial fixture")
+  const declaration = { project: "postgres" as ProjectName, file: FIXTURE_FILE, groups: [], title: "partial case", reason: "drop environment" }
+  const partial = evaluateRealFixture(repo, sha, sha, {
+    removals: [declaration],
+    mutate: (postgres, report) => {
+      if (postgres !== "18") return
+      report.testResults[0]!.assertionResults = report.testResults[0]!.assertionResults.filter(item => item.title !== "partial case")
+    },
+  })
+  expect(partial.errors.some(error => error.includes("declared removal hides partial presence") && error.includes("partial case"))).toBe(true)
+})
+
+it("whole file removal requires the exact origin project even without a new map entry", () => {
+  const { repo, write, commit } = fixtureRepo("scriptum-file-removal-")
+  write("vitest.config.ts", `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { name: "node", include: ["scripts/**/*.test.ts"] } })
+`)
+  write("scripts/removed.test.ts", `import { expect, it } from "vitest"\nit("removed case", () => { expect(1).toBe(1) })\n`)
+  const sha = commit("removed file fixture")
+  const inventory = collectBaseInventory(sha, { root: repo, nodeModules })
+  const declaration = (project: ProjectName, reason: string) => ({
+    project, file: "scripts/removed.test.ts", groups: [], title: "removed case", reason,
+  })
+  const wrong = compareWithBase([], inventory, [declaration("docs", "wrong origin")])
+  expect(wrong.errors.some(error => error.includes("base project node") && error.includes("removed case") && error.includes("removed.test.ts"))).toBe(true)
+  const exact = compareWithBase([], inventory, [declaration("node", "retired in node")])
+  expect(exact.errors).toEqual([])
+  expect(exact.lines.some(line => line.includes("Expected removal declared") && line.includes("removed case") && line.includes("retired in node"))).toBe(true)
+})
+
+it("legacy unnamed base falls back only on real absence and shard redistribution is not a removal", () => {
+  const legacy = fixtureRepo("scriptum-legacy-")
+  legacy.write("vitest.config.ts", `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { include: ["test/**/*.test.ts"], exclude: ["test/docs/**"] } })
+`)
+  legacy.write(NODE_FIXTURE_FILE, `import { expect, it } from "vitest"\nit("legacy case", () => { expect(1).toBe(1) })\n`)
+  const legacyBase = legacy.commit("legacy unnamed base")
+  legacy.write("vitest.config.ts", `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { name: "node", include: ["test/**/*.test.ts"], exclude: ["test/docs/**"] } })
+`)
+  const namedCandidate = legacy.commit("named candidate")
+  const nodeShard = shards.node.findIndex(list => list.includes(NODE_FIXTURE_FILE)) + 1
+  const legacyResult = evaluateRealFixture(legacy.repo, legacyBase, namedCandidate, { entries: expectedEntriesFor(NODE_FIXTURE_FILE, "node", nodeShard) })
+  expect(legacyResult.errors).toEqual([])
+  expect(legacyResult.lines.some(line => line.includes("0 added, 0 removed"))).toBe(true)
+
+  const balanced = fixtureRepo("scriptum-rebalance-")
+  balanced.write(FIXTURE_FILE, `import { expect, it } from "vitest"\nit("balanced case", () => { expect(1).toBe(1) })\n`)
+  const sha = balanced.commit("rebalance fixture")
+  const actualShard = shards.postgres.findIndex(list => list.includes(FIXTURE_FILE)) + 1
+  const otherShard = actualShard === 1 ? 2 : 1
+  const entries: ExpectedResult[] = [...postgresVersions].map(postgres => ({
+    project: "postgres" as ProjectName,
+    shard: otherShard,
+    postgres,
+    filename: `fixture-rebalance-pg${postgres}.json`,
+    files: [FIXTURE_FILE],
+  }))
+  const rebalanced = evaluateRealFixture(balanced.repo, sha, sha, { entries, includeCandidate: false })
+  expect(rebalanced.errors).toEqual([])
+  expect(rebalanced.lines.some(line => line.includes("0 added, 0 removed"))).toBe(true)
+  expect(rebalanced.lines.some(line => line.includes("Coverage change"))).toBe(false)
+})
+
+it("moving to amplified coverage passes without authorization and exposes the coverage change", () => {
+  const { repo, write, commit } = fixtureRepo("scriptum-amplified-")
+  write("vitest.config.ts", `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { name: "node", include: ["test/**/*.test.ts"], exclude: ["test/docs/**"] } })
+`)
+  write(FIXTURE_FILE, `import { expect, it } from "vitest"\nit("amplified case", () => { expect(1).toBe(1) })\n`)
+  const base = commit("node named base")
+  write("vitest.config.ts", `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { name: "postgres", include: ["test/**/*.test.ts"], exclude: ["test/docs/**"] } })
+`)
+  const candidate = commit("postgres amplified destination")
+  const result = evaluateRealFixture(repo, base, candidate)
+  expect(result.errors).toEqual([])
+  expect(result.lines.some(line => line.includes("0 added, 0 removed"))).toBe(true)
+  expect(result.lines.some(line => line.includes("Coverage change") && line.includes("node[singlex1]") && line.includes("postgres[PG16x1, PG18x1]") && line.includes("amplified case"))).toBe(true)
+})
+
+it("keeps origin authorization from hiding destination multiplicity loss", () => {
+  const { repo, write, commit } = fixtureRepo("scriptum-origin-multiplicity-")
+  write("vitest.config.ts", `import { defineConfig } from "vitest/config"\nexport default defineConfig({ test: { name: "postgres", include: ["test/**/*.test.ts"], exclude: ["test/docs/**"] } })\n`)
+  write(NODE_FIXTURE_FILE, `import { expect, it } from "vitest"\nit("repeated case", () => { expect(1).toBe(1) })\nit("repeated case", () => { expect(1).toBe(1) })\n`)
+  const base = commit("postgres base with duplicate title")
+  write("vitest.config.ts", `import { defineConfig } from "vitest/config"\nexport default defineConfig({ test: { name: "node", include: ["test/**/*.test.ts"], exclude: ["test/docs/**"] } })\n`)
+  write(NODE_FIXTURE_FILE, `import { expect, it } from "vitest"\nit("repeated case", () => { expect(1).toBe(1) })\n`)
+  const candidate = commit("node destination drops one duplicate")
+  const shard = shards.node.findIndex(list => list.includes(NODE_FIXTURE_FILE)) + 1
+  const entries = expectedEntriesFor(NODE_FIXTURE_FILE, "node", shard)
+  const declaration = { project: "postgres" as ProjectName, file: NODE_FIXTURE_FILE, groups: [], title: "repeated case", reason: "moved with one duplicate" }
+  const partial = evaluateRealFixture(repo, base, candidate, { entries, removals: [declaration] })
+  expect(partial.errors.some(error => error.includes("repeated case") && error.includes("incomplete destination coverage"))).toBe(true)
+
+  write(NODE_FIXTURE_FILE, `import { expect, it } from "vitest"\nit("repeated case", () => { expect(1).toBe(1) })\nit("repeated case", () => { expect(1).toBe(1) })\n`)
+  const complete = commit("node destination preserves both duplicates")
+  const undeclared = evaluateRealFixture(repo, base, complete, { entries })
+  expect(undeclared.errors.some(error => error.includes("repeated case") && error.includes("moved to node without authorization"))).toBe(true)
+  const authorized = evaluateRealFixture(repo, base, complete, { entries, removals: [declaration] })
+  expect(authorized.errors).toEqual([])
+})
+
+it("rejects unknown base project names and inconsistent or invalid candidate projects", () => {
+  const invalidBase = fixtureRepo("scriptum-invalid-base-")
+  invalidBase.write("vitest.config.ts", `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { name: "mystery", include: ["test/**/*.test.ts"], exclude: ["test/docs/**"] } })
+`)
+  invalidBase.write(NODE_FIXTURE_FILE, `import { expect, it } from "vitest"\nit("invalid base case", () => { expect(1).toBe(1) })\n`)
+  const invalidBaseSha = invalidBase.commit("invalid base project")
+  const invalidBaseInventory = collectBaseInventory(invalidBaseSha, { root: invalidBase.repo, nodeModules })
+  const invalidBaseResult = compareWithBase([], invalidBaseInventory)
+  expect(invalidBaseResult.errors.some(error => error.includes("unknown or invalid project") && error.includes("mystery"))).toBe(true)
+
+  const mismatch = fixtureRepo("scriptum-candidate-mismatch-")
+  mismatch.write("vitest.config.ts", `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { name: "node", include: ["test/**/*.test.ts"], exclude: ["test/docs/**"] } })
+`)
+  mismatch.write(FIXTURE_FILE, `import { expect, it } from "vitest"\nit("mismatch case", () => { expect(1).toBe(1) })\n`)
+  const mismatchSha = mismatch.commit("candidate project mismatch")
+  const mismatchInventory = collectBaseInventory(mismatchSha, { root: mismatch.repo, nodeModules })
+  const mismatchResult = compareCandidateInventory([], mismatchInventory)
+  expect(mismatchResult.errors.some(error => error.includes("candidate inventory project node disagrees with map project postgres"))).toBe(true)
+
+  mismatch.write("vitest.config.ts", `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { name: "mystery", include: ["test/**/*.test.ts"], exclude: ["test/docs/**"] } })
+`)
+  const unknownSha = mismatch.commit("candidate unknown project")
+  const unknownInventory = collectBaseInventory(unknownSha, { root: mismatch.repo, nodeModules })
+  const unknownResult = compareCandidateInventory([], unknownInventory)
+  expect(unknownResult.errors.some(error => error.includes("unknown or invalid project") && error.includes("mystery"))).toBe(true)
 })
 
 it("CI concurrency uses per-PR cancellation only on pull requests and unique runs elsewhere", () => {
