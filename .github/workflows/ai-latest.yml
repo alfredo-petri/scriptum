@@ -15,7 +15,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ai-latest-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('ai-latest-pr-{0}', github.event.pull_request.number) || format('ai-latest-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   executor:

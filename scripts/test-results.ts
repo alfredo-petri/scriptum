@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs"
 import { join, relative, resolve, sep } from "node:path"
 import {
-  databaseProjects, expectedRemovals, expectedSkips, postgresVersions, projectNames, projects, resultFile, shards, type ProjectName,
+  databaseProjects, databaseEnabled, expectedRemovals, expectedSkips, postgresVersions, projectNames, projects,
+  resultFile, shards, type ProjectName,
 } from "../test/projects.ts"
 
 const root = resolve(import.meta.dirname, "..")
@@ -55,6 +56,7 @@ export interface ResultSummary extends ExpectedResult {
   failed: RejectedTest[]
   declaredSkips: RejectedTest[]
   discovered: Array<{ file: string; test: string }>
+  reportedFiles: string[]
   errors: string[]
 }
 
@@ -109,14 +111,154 @@ export function readInventory(file: string): TestInventory {
   return data
 }
 
-const projectOf = (file: string): ProjectName | undefined =>
-  projectNames.find(project => projects[project].includes(file))
+type CountMap = Map<string, { file: string; test: string; count: number }>
+const caseKey = (file: string, test: string) => JSON.stringify([file, test])
+const countsOf = (entries: Array<{ file: string; test: string }>): CountMap => {
+  const result: CountMap = new Map()
+  for (const entry of entries) {
+    const key = caseKey(entry.file, entry.test)
+    const current = result.get(key)
+    if (current) current.count += 1
+    else result.set(key, { file: entry.file, test: entry.test, count: 1 })
+  }
+  return result
+}
+export function compareWithBase(rows: ResultSummary[], inventory: TestInventory | undefined, removals = expectedRemovals): {
+  errors: string[]
+  lines: string[]
+} {
+  const errors: string[] = []
+  const lines: string[] = []
+  if (!inventory) {
+    errors.push("missing base test inventory: results-base-inventory.json")
+    return { errors, lines }
+  }
+  const base = countsOf(inventory.tests.map(test => ({ file: test.file, test: test.name })))
+  const scopes = new Map<string, { project: ProjectName; shard: number; rows: ResultSummary[] }>()
+  for (const row of rows) {
+    const key = `${row.project}|${row.shard}`
+    const scope = scopes.get(key) ?? { project: row.project, shard: row.shard, rows: [] }
+    scope.rows.push(row)
+    scopes.set(key, scope)
+  }
+  const baseByScope = new Map<string, CountMap>()
+  const unmapped: Map<string, { file: string; test: string; count: number }[]> = new Map()
+  for (const entry of base.values()) {
+    const project = projectNames.find(name => projects[name].includes(entry.file))
+    const shard = project ? shards[project].findIndex(list => list.includes(entry.file)) + 1 : 0
+    if (!project || shard <= 0) {
+      unmapped.set(entry.file, [...(unmapped.get(entry.file) ?? []), entry])
+      continue
+    }
+    const key = `${project}|${shard}`
+    const map = baseByScope.get(key) ?? new Map()
+    map.set(caseKey(entry.file, entry.test), { ...entry })
+    baseByScope.set(key, map)
+  }
+  const expectedLines: string[] = []
+  const removedKeys = new Set<string>()
+  for (const [file, entries] of [...unmapped].sort(([a], [b]) => a.localeCompare(b))) {
+    for (const entry of entries.sort((a, b) => a.test.localeCompare(b.test))) {
+      const declared = removals.find(item =>
+        item.file === file && item.test === entry.test && item.reason.trim().length > 0)
+      if (declared) expectedLines.push(`${file} — ${entry.test} — ${declared.reason}`)
+      else {
+        errors.push(`test removed versus base ${inventory.ref}: ${file}: ${entry.test}`)
+        removedKeys.add(`${file} :: ${entry.test}`)
+      }
+    }
+  }
+  const addedKeys = new Set<string>()
+  for (const [scopeKey, scope] of [...scopes].sort(([a], [b]) => a.localeCompare(b))) {
+    const envs: Array<string | undefined> = databaseEnabled(scope.project) ? [...postgresVersions] : [undefined]
+    const rowByEnv = new Map<string, ResultSummary>()
+    let unavailable = false
+    for (const env of envs) {
+      const row = scope.rows.find(item => item.postgres === env)
+      if (!row) {
+        errors.push(`missing result scope: ${scope.project} shard ${scope.shard}${env ? ` PostgreSQL ${env}` : ""}`)
+        unavailable = true
+        continue
+      }
+      if (row.errors.some(error => /^(?:missing result:|unreadable result:|missing file |unexpected file |duplicate file )/.test(error))) {
+        unavailable = true
+        continue
+      }
+      rowByEnv.set(env ?? "single", row)
+    }
+    if (unavailable || rowByEnv.size === 0) continue
+    const countsByEnv = new Map<string, CountMap>()
+    for (const [env, row] of rowByEnv) countsByEnv.set(env, countsOf(row.discovered))
+    const envNames = [...countsByEnv.keys()]
+    if (envNames.length > 1) {
+      const reference = envNames[0]!
+      const referenceCounts = countsByEnv.get(reference)!
+      for (const env of envNames.slice(1)) {
+        const current = countsByEnv.get(env)!
+        const keys = new Set([...referenceCounts.keys(), ...current.keys()])
+        for (const key of [...keys].sort()) {
+          const left = referenceCounts.get(key)
+          const right = current.get(key)
+          const leftCount = left?.count ?? 0
+          const rightCount = right?.count ?? 0
+          if (leftCount !== rightCount) {
+            const entry = left ?? right!
+            errors.push(`environment mismatch in ${scope.project} shard ${scope.shard}: ${entry.file}: ${entry.test} has ${leftCount} in PostgreSQL ${reference} and ${rightCount} in PostgreSQL ${env}`)
+          }
+        }
+      }
+    }
+    const baseScope = baseByScope.get(scopeKey) ?? new Map<string, { file: string; test: string; count: number }>()
+    for (const [env, row] of rowByEnv) {
+      const current = countsByEnv.get(env)!
+      for (const [key, expected] of [...baseScope].sort(([a], [b]) => a.localeCompare(b))) {
+        const found = current.get(key)?.count ?? 0
+        const declared = removals.find(item =>
+          item.project === scope.project && item.file === expected.file && item.test === expected.test && item.reason.trim().length > 0)
+        if (declared) {
+          if (found !== 0) {
+            errors.push(`declared removal hides partial presence in ${scope.project} shard ${scope.shard}${env === "single" ? "" : ` PostgreSQL ${env}`}: ${expected.file}: ${expected.test} has ${found} of ${expected.count} occurrences`)
+          }
+          continue
+        }
+        if (found !== expected.count) {
+          errors.push(`case identity or multiplicity differs from base in ${scope.project} shard ${scope.shard}${env === "single" ? "" : ` PostgreSQL ${env}`}: ${expected.file}: ${expected.test} expected ${expected.count}, found ${found}`)
+          if (found < expected.count) removedKeys.add(`${expected.file} :: ${expected.test}`)
+        }
+      }
+    }
+    const baseKeys = new Set(baseScope.keys())
+    const referenceCounts = countsByEnv.get(envNames[0]!)!
+    const reference = envNames[0]!
+    for (const key of referenceCounts.keys()) {
+      if (baseKeys.has(key)) continue
+      const entry = referenceCounts.get(key)!
+      addedKeys.add(`${entry.file} :: ${entry.test}${entry.count > 1 ? ` (x${entry.count})` : ""}`)
+      const declared = removals.find(item =>
+        item.project === scope.project && item.file === entry.file && item.test === entry.test && item.reason.trim().length > 0)
+      if (declared) {
+        errors.push(`declared removal is present in ${scope.project} shard ${scope.shard}${reference === "single" ? "" : ` PostgreSQL ${reference}`}: ${entry.file}: ${entry.test} (${entry.count} occurrences)`)
+      }
+    }
+    for (const [key, expected] of [...baseScope].sort(([a], [b]) => a.localeCompare(b))) {
+      const declared = removals.find(item =>
+        item.project === scope.project && item.file === expected.file && item.test === expected.test && item.reason.trim().length > 0)
+      if (!declared) continue
+      if (envNames.some(env => (countsByEnv.get(env)?.get(key)?.count ?? 0) > 0)) continue
+      expectedLines.push(`${expected.file} — ${expected.test} — ${declared.reason}`)
+    }
+  }
+  lines.push(`Compared with base ${inventory.ref.slice(0, 12)}: ${addedKeys.size} added, ${removedKeys.size + expectedLines.length} removed versus base.`)
+  for (const entry of [...expectedLines].sort()) lines.push(`Expected removal declared: ${entry}`)
+  for (const entry of [...addedKeys].sort()) lines.push(`Added versus base: ${entry}`)
+  return { errors, lines }
+}
 
 export function summarizeResult(expected: ExpectedResult, directory: string): ResultSummary {
   const file = join(directory, expected.filename)
   const errors: string[] = []
   const base: ResultSummary = {
-    ...expected, tests: 0, failures: 0, skipped: 0, durationMs: 0, failed: [], declaredSkips: [], discovered: [], errors,
+    ...expected, tests: 0, failures: 0, skipped: 0, durationMs: 0, failed: [], declaredSkips: [], discovered: [], reportedFiles: [], errors,
   }
   let report: TestReport | undefined
   try {
@@ -129,11 +271,13 @@ export function summarizeResult(expected: ExpectedResult, directory: string): Re
   const fileResults = report.testResults ?? []
   const actualFiles = fileResults.map(result => normalize(result.name)).sort()
   const wanted = [...expected.files].sort()
-  if (actualFiles.join("\n") !== wanted.join("\n")) {
-    const missing = wanted.filter(item => !actualFiles.includes(item))
-    const extra = actualFiles.filter(item => !wanted.includes(item))
-    if (missing.length) errors.push(`missing files in ${expected.project} shard ${expected.shard}: ${missing.join(", ")}`)
-    if (extra.length) errors.push(`unexpected files in ${expected.project} shard ${expected.shard}: ${extra.join(", ")}`)
+  const reportedCounts = new Map<string, number>()
+  for (const name of actualFiles) reportedCounts.set(name, (reportedCounts.get(name) ?? 0) + 1)
+  const wantedSet = new Set(wanted)
+  for (const item of wanted) if (!reportedCounts.has(item)) errors.push(`missing file in ${expected.project} shard ${expected.shard}: ${item}`)
+  for (const [item, count] of reportedCounts) {
+    if (!wantedSet.has(item)) errors.push(`unexpected file in ${expected.project} shard ${expected.shard}: ${item}`)
+    if (count > 1) errors.push(`duplicate file in ${expected.project} shard ${expected.shard}: ${item} (${count} results)`)
   }
   const failed: RejectedTest[] = []
   const declaredSkips: RejectedTest[] = []
@@ -178,41 +322,7 @@ export function summarizeResult(expected: ExpectedResult, directory: string): Re
   const end = fileResults.reduce((max, result) => Math.max(max, result.endTime ?? 0), 0)
   const start = report.startTime ?? fileResults.reduce((min, result) => Math.min(min, result.startTime ?? Infinity), Infinity)
   const durationMs = Number.isFinite(start) && end > start ? end - start : 0
-  return { ...base, tests, failures, skipped, durationMs, failed, declaredSkips, discovered }
-}
-
-export function compareWithBase(rows: ResultSummary[], inventory: TestInventory | undefined): {
-  errors: string[]
-  lines: string[]
-} {
-  const errors: string[] = []
-  const lines: string[] = []
-  if (!inventory) {
-    errors.push("missing base test inventory: results-base-inventory.json")
-    return { errors, lines }
-  }
-  const current = new Set<string>()
-  for (const row of rows) for (const test of row.discovered) current.add(`${test.file} :: ${test.test}`)
-  const missingFiles = new Set(rows
-    .filter(row => row.errors.some(error => error.startsWith("missing result:") || error.startsWith("unreadable result:")))
-    .flatMap(row => row.files))
-  const base = new Set(inventory.tests.map(test => `${test.file} :: ${test.name}`))
-  const added = [...current].filter(key => !base.has(key))
-  const expected: string[] = []
-  for (const key of [...base].sort()) {
-    if (current.has(key)) continue
-    const [file = "", name = ""] = key.split(" :: ")
-    if (missingFiles.has(file)) continue
-    const declared = expectedRemovals.find(entry =>
-      entry.file === file && entry.test === name && entry.reason.trim().length > 0 &&
-      (projectOf(file) === undefined || projectOf(file) === entry.project))
-    if (declared) expected.push(`${file} — ${name} — ${declared.reason}`)
-    else errors.push(`test removed versus base ${inventory.ref}: ${file}: ${name}`)
-  }
-  lines.push(`Compared with base ${inventory.ref.slice(0, 12)}: ${added.length} added, ${expected.length + errors.filter(error => error.startsWith("test removed versus base")).length} removed versus base.`)
-  for (const test of added.sort()) lines.push(`Added versus base: ${test}`)
-  for (const entry of expected) lines.push(`Expected removal declared: ${entry}`)
-  return { errors, lines }
+  return { ...base, tests, failures, skipped, durationMs, failed, declaredSkips, discovered, reportedFiles: actualFiles }
 }
 
 export function markdownSummary(rows: ResultSummary[], errors: string[] = [], notes: string[] = []): string {

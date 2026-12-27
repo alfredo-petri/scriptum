@@ -22,6 +22,7 @@ export const databaseEnabled = (project: ProjectName) => databaseProjects.includ
 export const shards: Record<ProjectName, readonly (readonly string[])[]> = {
   node: [
     [
+      "test/ci-regressions.test.ts",
       "test/h11-check-dist.test.ts",
       "test/s3b-exports.test.ts",
       "test/test-projects.test.ts",
@@ -135,6 +136,17 @@ export const projects: Record<ProjectName, readonly string[]> = {
   postgres: shards.postgres.flat(),
   executor: shards.executor.flat(),
   docs: shards.docs.flat(),
+}
+
+export function projectOfFile(file: string): ProjectName | undefined {
+  return projectNames.find(project => projects[project].includes(file))
+}
+
+export function shardOfFile(file: string): { project: ProjectName; shard: number } | undefined {
+  const project = projectOfFile(file)
+  if (!project) return undefined
+  const index = shards[project].findIndex(shard => shard.includes(file))
+  return index < 0 ? undefined : { project, shard: index + 1 }
 }
 
 export const resultFile = (project: ProjectName, shard: number, postgres?: string) =>
