@@ -25,6 +25,7 @@ export const shards: Record<ProjectName, readonly (readonly string[])[]> = {
       "test/h11-check-dist.test.ts",
       "test/s3b-exports.test.ts",
       "test/test-projects.test.ts",
+      "test/zz-gate-proof.test.ts",
     ],
   ],
   dom: [
