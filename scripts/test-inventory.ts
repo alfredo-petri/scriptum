@@ -89,7 +89,8 @@ export function collectBaseInventory(baseRef: string, options: CollectBaseOption
     const collectedFiles = new Set([...main.modules, ...docs.modules])
     const missing = discovered.filter(file => !collectedFiles.has(file))
     if (missing.length > 0) throw new Error(`test files missing from collection: ${missing.join(", ")}`)
-    const tests = [...main.tests, ...docs.tests]
+    const docsTests = docs.tests.map(test => ({ ...test, project: test.project || "docs" }))
+    const tests = [...main.tests, ...docsTests]
     return {
       ref: commit,
       tests: tests.sort((a, b) => JSON.stringify([a.file, a.groups, a.title]).localeCompare(JSON.stringify([b.file, b.groups, b.title]))),

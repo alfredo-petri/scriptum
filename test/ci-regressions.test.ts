@@ -32,6 +32,14 @@ function tempDir(prefix = "p3-reg-") {
 const nodeModules = join(root, "node_modules")
 const FIXTURE_FILE = "test/p18-teardown.test.ts"
 const NODE_FIXTURE_FILE = "test/test-projects.test.ts"
+const DOM_FIXTURE_FILE = "test/c07-tiptap-proof.test.ts"
+const EXECUTOR_FIXTURE_FILE = "test/m02-credits.test.ts"
+
+function fixtureConfig(name: string, environment?: string): string {
+  return `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { name: "${name}",${environment ? ` environment: "${environment}",` : ""} include: ["test/**/*.test.ts"], exclude: ["test/docs/**"] } })
+`
+}
 
 function fixtureRepo(prefix = "scriptum-fixture-") {
   const repo = tempDir(prefix)
@@ -389,7 +397,7 @@ export default defineConfig({ test: { include: ["test/docs/**/*.spec.ts"] } })
   expect(inventory.tests).toEqual(expect.arrayContaining([
     { file: "scripts/probe.spec.ts", groups: [], title: "fixture outside test one" },
     { file: "scripts/probe.spec.ts", groups: [], title: "fixture outside test two" },
-    { file: "test/docs/docs-probe.spec.ts", groups: [], title: "docs fixture alternative extension" },
+    { file: "test/docs/docs-probe.spec.ts", groups: [], title: "docs fixture alternative extension", project: "docs" },
   ]))
   expect(collectBaseInventory(headCommit, { root: repo, nodeModules: join(root, "node_modules") }).tests).toEqual([])
 
@@ -1052,6 +1060,193 @@ export default defineConfig({ test: { name: "mystery", include: ["test/**/*.test
   const unknownInventory = collectBaseInventory(unknownSha, { root: mismatch.repo, nodeModules })
   const unknownResult = compareCandidateInventory([], unknownInventory)
   expect(unknownResult.errors.some(error => error.includes("unknown or invalid project") && error.includes("mystery"))).toBe(true)
+})
+
+it("models Vitest runtime separately from PostgreSQL environments across project transitions", () => {
+  const scenario = (
+    prefix: string, file: string, baseName: string, baseEnv: string | undefined,
+    candidateName: ProjectName, candidateEnv: string | undefined,
+  ) => {
+    const fixture = fixtureRepo(prefix)
+    fixture.write("vitest.config.ts", fixtureConfig(baseName, baseEnv))
+    fixture.write(file, `import { expect, it } from "vitest"\nit("runtime case", () => { expect(1).toBe(1) })\n`)
+    const base = fixture.commit(`${baseName} base`)
+    fixture.write("vitest.config.ts", fixtureConfig(candidateName, candidateEnv))
+    const candidate = fixture.commit(`${candidateName} candidate`)
+    const shard = shards[candidateName].findIndex(list => list.includes(file)) + 1
+    if (shard <= 0) throw new Error(`${file} is not mapped to ${candidateName}`)
+    return { repo: fixture.repo, base, candidate, entries: expectedEntriesFor(file, candidateName, shard), removal: (project: ProjectName, reason: string) => ({
+      project, file, groups: [], title: "runtime case", reason,
+    }) }
+  }
+
+  const domToPostgres = scenario("scriptum-runtime-dom-pg-", FIXTURE_FILE, "dom", "happy-dom", "postgres", undefined)
+  const domPgUndeclared = evaluateRealFixture(domToPostgres.repo, domToPostgres.base, domToPostgres.candidate, { entries: domToPostgres.entries })
+  expect(domPgUndeclared.errors.some(error => error.includes("base project dom") && error.includes("runtime case") && error.includes("moved to postgres"))).toBe(true)
+  const domPgWrong = evaluateRealFixture(domToPostgres.repo, domToPostgres.base, domToPostgres.candidate, {
+    entries: domToPostgres.entries, removals: [domToPostgres.removal("docs", "wrong origin")],
+  })
+  expect(domPgWrong.errors.some(error => error.includes("base project dom") && error.includes("runtime case"))).toBe(true)
+  const domPgAuthorized = evaluateRealFixture(domToPostgres.repo, domToPostgres.base, domToPostgres.candidate, {
+    entries: domToPostgres.entries, removals: [domToPostgres.removal("dom", "happy-dom environment replaced")],
+  })
+  expect(domPgAuthorized.errors).toEqual([])
+  expect(domPgAuthorized.lines.some(line => line.includes("Coverage change") && line.includes("dom[PG16x1, PG18x1] (happy-dom)") && line.includes("postgres[PG16x1, PG18x1] (node)") && line.includes("happy-dom environment replaced"))).toBe(true)
+  const domPgPartial = evaluateRealFixture(domToPostgres.repo, domToPostgres.base, domToPostgres.candidate, {
+    entries: domToPostgres.entries, removals: [domToPostgres.removal("dom", "happy-dom environment replaced")],
+    mutate: (postgres, report) => {
+      if (postgres !== "18") return
+      report.testResults[0]!.assertionResults = report.testResults[0]!.assertionResults.filter(item => item.title !== "runtime case")
+    },
+  })
+  expect(domPgPartial.errors.some(error => error.includes("incomplete destination coverage") && error.includes("runtime case"))).toBe(true)
+
+  const postgresToDom = scenario("scriptum-runtime-pg-dom-", DOM_FIXTURE_FILE, "postgres", undefined, "dom", "happy-dom")
+  const pgDomUndeclared = evaluateRealFixture(postgresToDom.repo, postgresToDom.base, postgresToDom.candidate, { entries: postgresToDom.entries })
+  expect(pgDomUndeclared.errors.some(error => error.includes("base project postgres") && error.includes("runtime case") && error.includes("moved to dom"))).toBe(true)
+  const pgDomWrong = evaluateRealFixture(postgresToDom.repo, postgresToDom.base, postgresToDom.candidate, {
+    entries: postgresToDom.entries, removals: [postgresToDom.removal("dom", "wrong candidate origin")],
+  })
+  expect(pgDomWrong.errors.some(error => error.includes("base project postgres") && error.includes("runtime case"))).toBe(true)
+  const pgDomAuthorized = evaluateRealFixture(postgresToDom.repo, postgresToDom.base, postgresToDom.candidate, {
+    entries: postgresToDom.entries, removals: [postgresToDom.removal("postgres", "node runtime replaced")],
+  })
+  expect(pgDomAuthorized.errors).toEqual([])
+  expect(pgDomAuthorized.lines.some(line => line.includes("Coverage change") && line.includes("postgres[PG16x1, PG18x1] (node)") && line.includes("dom[PG16x1, PG18x1] (happy-dom)") && line.includes("node runtime replaced"))).toBe(true)
+
+  const nodeToDom = scenario("scriptum-runtime-node-dom-", DOM_FIXTURE_FILE, "node", undefined, "dom", "happy-dom")
+  const nodeDomUndeclared = evaluateRealFixture(nodeToDom.repo, nodeToDom.base, nodeToDom.candidate, { entries: nodeToDom.entries })
+  expect(nodeDomUndeclared.errors.some(error => error.includes("base project node") && error.includes("runtime case") && error.includes("moved to dom"))).toBe(true)
+  const nodeDomAuthorized = evaluateRealFixture(nodeToDom.repo, nodeToDom.base, nodeToDom.candidate, {
+    entries: nodeToDom.entries, removals: [nodeToDom.removal("node", "node runtime replaced")],
+  })
+  expect(nodeDomAuthorized.errors).toEqual([])
+  expect(nodeDomAuthorized.lines.some(line => line.includes("Coverage change") && line.includes("node[singlex1] (node)") && line.includes("dom[PG16x1, PG18x1] (happy-dom)"))).toBe(true)
+
+  const domToNode = scenario("scriptum-runtime-dom-node-", NODE_FIXTURE_FILE, "dom", "happy-dom", "node", undefined)
+  const domNodeUndeclared = evaluateRealFixture(domToNode.repo, domToNode.base, domToNode.candidate, { entries: domToNode.entries })
+  expect(domNodeUndeclared.errors.some(error => error.includes("base project dom") && error.includes("runtime case") && error.includes("moved to node"))).toBe(true)
+  const domNodeAuthorized = evaluateRealFixture(domToNode.repo, domToNode.base, domToNode.candidate, {
+    entries: domToNode.entries, removals: [domToNode.removal("dom", "happy-dom runtime removed")],
+  })
+  expect(domNodeAuthorized.errors).toEqual([])
+  expect(domNodeAuthorized.lines.some(line => line.includes("Coverage change") && line.includes("dom[PG16x1, PG18x1] (happy-dom)") && line.includes("node[singlex1] (node)"))).toBe(true)
+
+  const postgresToExecutor = scenario("scriptum-runtime-pg-executor-", EXECUTOR_FIXTURE_FILE, "postgres", undefined, "executor", undefined)
+  const pgExecutor = evaluateRealFixture(postgresToExecutor.repo, postgresToExecutor.base, postgresToExecutor.candidate, { entries: postgresToExecutor.entries })
+  expect(pgExecutor.errors).toEqual([])
+  expect(pgExecutor.lines.some(line => line.includes("Coverage change") && line.includes("postgres[PG16x1, PG18x1] (node)") && line.includes("executor[PG16x1, PG18x1] (node)"))).toBe(true)
+
+  const executorToPostgres = scenario("scriptum-runtime-executor-pg-", FIXTURE_FILE, "executor", undefined, "postgres", undefined)
+  const executorPg = evaluateRealFixture(executorToPostgres.repo, executorToPostgres.base, executorToPostgres.candidate, { entries: executorToPostgres.entries })
+  expect(executorPg.errors).toEqual([])
+  expect(executorPg.lines.some(line => line.includes("Coverage change") && line.includes("executor[PG16x1, PG18x1] (node)") && line.includes("postgres[PG16x1, PG18x1] (node)"))).toBe(true)
+})
+
+it("rejects stale removal declarations across the full project cycle including skipped and added cases", () => {
+  const { repo, write, commit } = fixtureRepo("scriptum-removal-cycle-")
+  const nodeShard = shards.node.findIndex(list => list.includes(NODE_FIXTURE_FILE)) + 1
+  const postgresShard = shards.postgres.findIndex(list => list.includes(FIXTURE_FILE)) + 1
+  const nodeEntries = expectedEntriesFor(NODE_FIXTURE_FILE, "node", nodeShard)
+  const postgresEntries: ExpectedResult[] = [...postgresVersions].map(postgres => ({
+    project: "postgres" as ProjectName,
+    shard: postgresShard,
+    postgres,
+    filename: `fixture-cycle-pg${postgres}.json`,
+    files: [NODE_FIXTURE_FILE],
+  }))
+  const caseFile = (body: string) => `import { expect, it } from "vitest"\n${body}\n`
+  const removal = (project: ProjectName, title: string, reason: string) => ({
+    project, file: NODE_FIXTURE_FILE, groups: [], title, reason,
+  })
+  const skipPostgres = {
+    project: "postgres" as ProjectName, file: NODE_FIXTURE_FILE, groups: [], title: "cycle case", reason: "temporarily skipped in postgres",
+  }
+
+  write("vitest.config.ts", fixtureConfig("postgres"))
+  write(NODE_FIXTURE_FILE, caseFile(`it("cycle case", () => { expect(1).toBe(1) })`))
+  const basePostgres = commit("postgres base")
+
+  write("vitest.config.ts", fixtureConfig("node"))
+  write(NODE_FIXTURE_FILE, caseFile(`it("cycle case", () => { expect(1).toBe(1) })\nit("added case", () => { expect(1).toBe(1) })`))
+  const nodeCandidate = commit("node move with addition")
+  const stale = removal("postgres", "cycle case", "postgres environment retired")
+  const movedWithout = evaluateRealFixture(repo, basePostgres, nodeCandidate, { entries: nodeEntries })
+  expect(movedWithout.errors.some(error => error.includes("base project postgres") && error.includes("cycle case") && error.includes("moved to node"))).toBe(true)
+  const movedDeclared = evaluateRealFixture(repo, basePostgres, nodeCandidate, { entries: nodeEntries, removals: [stale] })
+  expect(movedDeclared.errors).toEqual([])
+  expect(movedDeclared.lines.some(line => line.includes("Coverage change") && line.includes("cycle case") && line.includes("postgres environment retired"))).toBe(true)
+  const movedWithAddedDeclared = evaluateRealFixture(repo, basePostgres, nodeCandidate, {
+    entries: nodeEntries, removals: [stale, removal("node", "added case", "cannot remove addition")],
+  })
+  expect(movedWithAddedDeclared.errors.some(error => error.includes("declared removal") && error.includes("added case") && error.includes("node"))).toBe(true)
+
+  write("vitest.config.ts", fixtureConfig("postgres"))
+  write(NODE_FIXTURE_FILE, caseFile(`it("cycle case", () => { expect(1).toBe(1) })\nit("added case", () => { expect(1).toBe(1) })`))
+  const returnPostgres = commit("clean return to postgres")
+  const returnedClean = evaluateRealFixture(repo, nodeCandidate, returnPostgres, { entries: postgresEntries, includeCandidate: false })
+  expect(returnedClean.errors).toEqual([])
+  expect(returnedClean.lines.some(line => line.includes("Coverage change") && line.includes("node[singlex1]") && line.includes("postgres[PG16x1, PG18x1]"))).toBe(true)
+  const returnedStale = evaluateRealFixture(repo, nodeCandidate, returnPostgres, {
+    entries: postgresEntries, includeCandidate: false, removals: [stale],
+  })
+  expect(returnedStale.errors.some(error => error.includes("declared removal") && error.includes("cycle case") && error.includes("postgres"))).toBe(true)
+
+  write(NODE_FIXTURE_FILE, caseFile(`it.skip("cycle case", () => { expect(1).toBe(1) })\nit("added case", () => { expect(1).toBe(1) })`))
+  const skippedPostgres = commit("skipped return to postgres")
+  const skippedClean = evaluateRealFixture(repo, nodeCandidate, skippedPostgres, {
+    entries: postgresEntries, includeCandidate: false, skips: [skipPostgres],
+  })
+  expect(skippedClean.errors).toEqual([])
+  const skippedStale = evaluateRealFixture(repo, nodeCandidate, skippedPostgres, {
+    entries: postgresEntries, includeCandidate: false, skips: [skipPostgres], removals: [stale],
+  })
+  expect(skippedStale.errors.some(error => error.includes("declared removal") && error.includes("cycle case") && error.includes("postgres"))).toBe(true)
+  const skippedNoSkipDecl = evaluateRealFixture(repo, nodeCandidate, skippedPostgres, {
+    entries: postgresEntries, includeCandidate: false, removals: [stale],
+  })
+  expect(skippedNoSkipDecl.errors.some(error => error.includes("unexpected skipped test") && error.includes("cycle case"))).toBe(true)
+
+  write(NODE_FIXTURE_FILE, caseFile(`it("added case", () => { expect(1).toBe(1) })`))
+  const deletedPostgres = commit("delete cycle case in postgres")
+  const deletedUndeclared = evaluateRealFixture(repo, returnPostgres, deletedPostgres, { entries: postgresEntries, includeCandidate: false })
+  expect(deletedUndeclared.errors.some(error => error.includes("test removed versus base") && error.includes("base project postgres") && error.includes("cycle case"))).toBe(true)
+  const deletedDeclared = evaluateRealFixture(repo, returnPostgres, deletedPostgres, {
+    entries: postgresEntries, includeCandidate: false, removals: [removal("postgres", "cycle case", "new explicit retirement")],
+  })
+  expect(deletedDeclared.errors).toEqual([])
+  expect(deletedDeclared.lines.some(line => line.includes("Expected removal declared") && line.includes("cycle case") && line.includes("new explicit retirement"))).toBe(true)
+  const deletedWrongOrigin = evaluateRealFixture(repo, returnPostgres, deletedPostgres, {
+    entries: postgresEntries, includeCandidate: false, removals: [removal("node", "cycle case", "wrong origin")],
+  })
+  expect(deletedWrongOrigin.errors.some(error => error.includes("base project postgres") && error.includes("cycle case"))).toBe(true)
+})
+
+it("legacy unnamed docs config preserves docs origin while other unnamed legacy tests only fall back by map", () => {
+  const docsFixture = fixtureRepo("scriptum-legacy-docs-")
+  docsFixture.write("vitest.docs.config.ts", `import { defineConfig } from "vitest/config"\nexport default defineConfig({ test: { include: ["test/docs/**/*.test.ts"] } })\n`)
+  docsFixture.write("test/docs/legacy-doc.test.ts", `import { expect, it } from "vitest"\nit("legacy doc case", () => { expect(1).toBe(1) })\n`)
+  const docsSha = docsFixture.commit("legacy unnamed docs config")
+  const docsInventory = collectBaseInventory(docsSha, { root: docsFixture.repo, nodeModules })
+  expect(docsInventory.tests).toHaveLength(1)
+  expect(docsInventory.tests[0]!.project).toBe("docs")
+  const docsDeclaration = { project: "docs" as ProjectName, file: "test/docs/legacy-doc.test.ts", groups: [], title: "legacy doc case", reason: "retired docs file" }
+  const docsDeleted = compareWithBase([], docsInventory, [docsDeclaration])
+  expect(docsDeleted.errors).toEqual([])
+  expect(docsDeleted.lines.some(line => line.includes("Expected removal declared") && line.includes("legacy doc case") && line.includes("retired docs file"))).toBe(true)
+  const wrongDocsOrigin = compareWithBase([], docsInventory, [{ ...docsDeclaration, project: "node" }])
+  expect(wrongDocsOrigin.errors.some(error => error.includes("base project docs") && error.includes("legacy-doc.test.ts"))).toBe(true)
+
+  const unnamedFixture = fixtureRepo("scriptum-legacy-unnamed-")
+  unnamedFixture.write("vitest.config.ts", `import { defineConfig } from "vitest/config"\nexport default defineConfig({ test: { include: ["scripts/**/*.test.ts"] } })\n`)
+  unnamedFixture.write("scripts/unmapped.test.ts", `import { expect, it } from "vitest"\nit("unmapped case", () => { expect(1).toBe(1) })\n`)
+  const unnamedSha = unnamedFixture.commit("unnamed unmapped main config")
+  const unnamedInventory = collectBaseInventory(unnamedSha, { root: unnamedFixture.repo, nodeModules })
+  expect(unnamedInventory.tests[0]!.project).toBeUndefined()
+  const unnamedDeclared = compareWithBase([], unnamedInventory, [{
+    project: "node", file: "scripts/unmapped.test.ts", groups: [], title: "unmapped case", reason: "cannot infer origin",
+  }])
+  expect(unnamedDeclared.errors.some(error => error.includes("cannot be mapped") && error.includes("unmapped case"))).toBe(true)
 })
 
 it("CI concurrency uses per-PR cancellation only on pull requests and unique runs elsewhere", () => {

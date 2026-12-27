@@ -19,6 +19,17 @@ export const expectedRemovals: readonly ExpectedTestException[] = []
 export const databaseProjects: readonly ProjectName[] = ["dom", "postgres", "executor"]
 export const databaseEnabled = (project: ProjectName) => databaseProjects.includes(project)
 
+/** Vitest runtime environment for each project; only dom replaces the default node runtime with happy-dom. */
+export const vitestEnvironments = ["node", "happy-dom"] as const
+export type VitestEnvironment = (typeof vitestEnvironments)[number]
+export const environmentOf: Record<ProjectName, VitestEnvironment> = {
+  node: "node",
+  dom: "happy-dom",
+  postgres: "node",
+  executor: "node",
+  docs: "node",
+}
+
 /** Groups of files run by one Vitest shard. PostgreSQL projects run every shard on both versions. */
 export const shards: Record<ProjectName, readonly (readonly string[])[]> = {
   node: [
