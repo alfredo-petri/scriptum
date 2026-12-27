@@ -3,6 +3,7 @@ import { join, resolve } from "node:path"
 import ts from "typescript"
 import { expect, it } from "vitest"
 import type { AgentsRunner, AgentsStoreTransaction } from "../src/index.ts"
+import { projects } from "./projects.ts"
 
 const root = resolve(import.meta.dirname, "..")
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
@@ -100,7 +101,8 @@ it("E7: every pull request runs the executor on 7.1.16; the latest 7.1.x runs on
   expect(latest.indexOf('pnpm add --save-dev "ai@$latest"')).toBeGreaterThan(0)
   for (const command of ["pnpm type-check", "pnpm test:executor"]) expect(latest.indexOf(command)).toBeGreaterThan(latest.indexOf("ai@$latest"))
   const suites = readdirSync(join(root, "test")).filter(file => /^g10-.*\.test\.ts$/.test(file))
-  for (const suite of suites) expect(manifest.scripts["test:executor"]).toContain(`test/${suite}`)
+  for (const suite of suites) expect(projects.executor).toContain(`test/${suite}`)
+  expect(manifest.scripts["test:executor"]).toBe("vitest run --project executor")
 })
 
 it("doubles written for 0.5 still compile", () => {

@@ -143,13 +143,12 @@ it("announces the package version at the top of the reference manual", () => {
 })
 
 it("runs the documentation contract against Morpheus v0.6.0", () => {
-  const workflow = readFileSync(join(root, ".github", "workflows", "docs.yml"), "utf8")
+  const workflow = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8")
   expect(workflow).toContain("repository: alfredo-petri/morpheus")
   expect(workflow).toContain("ref: v0.6.0")
-  expect(workflow).toContain("path: morpheus")
-  expect(workflow).toContain("package_json_file: morpheus/package.json")
-  expect(workflow).toContain("pnpm --dir morpheus install --frozen-lockfile")
-  expect(workflow).toContain("MORPHEUS_DIR: ${{ github.workspace }}/morpheus")
+  expect(workflow).toContain("path: test-results/morpheus")
+  expect(workflow).toContain("pnpm --dir test-results/morpheus install --frozen-lockfile")
+  expect(workflow).toContain("MORPHEUS_DIR: ${{ github.workspace }}/test-results/morpheus")
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> }
   expect(manifest.scripts["docs:mcp"]).toContain("MORPHEUS_DIR:-../morpheus")
   expect(manifest.scripts["test:docs"]).toContain("MORPHEUS_DIR:-../morpheus")

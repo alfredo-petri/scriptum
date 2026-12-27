@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | **Geral** | [Constituição](../constitution.md) | Princípios e precedência |
 | **Geral** | [Desenvolvimento](desenvolvimento.md) | Processo, qualidade e release |
+| **Geral** | [Testes e CI](testes.md) | Projetos, shards, comandos locais e portão da CI |
 | Projetar publicações, traduções, agentes ou adapters | [Arquitetura](arquitetura.md) | Domínios e decisões |
 | Alterar a fundação ou o leitor | [Spec 001](../specs/001-foundation.md) | Aceite e sequência |
 | Alterar o núcleo editorial | [Spec 002](../specs/002-editorial-core.md) | Aprovada (D-003), emendada pela 003 (Q01, Q19): identidade, revisões, propostas, idempotência e aceite |

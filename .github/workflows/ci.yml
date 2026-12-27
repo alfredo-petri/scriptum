@@ -5,10 +5,136 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  core:
-    name: Core on PostgreSQL ${{ matrix.postgres }}
+  node:
+    name: Node checks, node and docs
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v5
+        with:
+          repository: alfredo-petri/morpheus
+          ref: v0.6.0
+          path: test-results/morpheus
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            test-results/morpheus/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm type-check
+      - run: pnpm check:dist
+      - run: pnpm --dir test-results/morpheus install --frozen-lockfile
+      - name: Run node project
+        run: node scripts/test-run.ts node 1 - -- pnpm test:node --reporter=default --reporter=json --outputFile.json=test-results/results-node-1.json
+      - name: Summarize node shard
+        if: always()
+        run: node scripts/test-summary.ts node 1 -
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-node-1
+          path: |
+            test-results/results-node-1.json
+            test-results/results-node-1.runtime.json
+          if-no-files-found: error
+      - name: Run documentation contract
+        if: always()
+        run: node scripts/test-run.ts docs 1 - -- pnpm test:docs --reporter=default --reporter=json --outputFile.json=test-results/results-docs-1.json
+        env:
+          MORPHEUS_DIR: ${{ github.workspace }}/test-results/morpheus
+      - name: Summarize docs shard
+        if: always()
+        run: node scripts/test-summary.ts docs 1 -
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-docs-1
+          path: |
+            test-results/results-docs-1.json
+            test-results/results-docs-1.runtime.json
+          if-no-files-found: error
+  postgres:
+    name: PostgreSQL ${{ matrix.postgres }} · postgres shard ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["16", "18"]
+        shard: [1, 2]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      SCRIPTUM_TEST_ADMIN_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Base test inventory
+        if: matrix.postgres == '18' && matrix.shard == 1
+        run: node scripts/test-inventory.ts base "${{ github.event.pull_request.base.sha || github.event.before }}" test-results/results-base-inventory.json
+      - name: Candidate test inventory
+        if: matrix.postgres == '18' && matrix.shard == 1
+        run: node scripts/test-inventory.ts candidate test-results/results-candidate-inventory.json
+      - name: Run postgres shard ${{ matrix.shard }} on PostgreSQL ${{ matrix.postgres }}
+        run: node scripts/test-shard.ts postgres ${{ matrix.shard }} --postgres ${{ matrix.postgres }}
+        env:
+          SCRIPTUM_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          SCRIPTUM_DOCKER_CONTEXT: default
+      - name: Summarize shard
+        if: always()
+        run: node scripts/test-summary.ts postgres ${{ matrix.shard }} ${{ matrix.postgres }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-postgres-${{ matrix.shard }}-pg${{ matrix.postgres }}
+          path: |
+            test-results/results-postgres-${{ matrix.shard }}-pg${{ matrix.postgres }}.json
+            test-results/results-postgres-${{ matrix.shard }}-pg${{ matrix.postgres }}.runtime.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.postgres == '18' && matrix.shard == 1
+        with:
+          name: results-base-inventory
+          path: test-results/results-base-inventory.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.postgres == '18' && matrix.shard == 1
+        with:
+          name: results-candidate-inventory
+          path: test-results/results-candidate-inventory.json
+          if-no-files-found: error
+  executor:
+    name: Executor on AI SDK 7.1.16 + dom (PostgreSQL ${{ matrix.postgres }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -29,22 +155,50 @@ jobs:
       SCRIPTUM_TEST_ADMIN_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v5
         with:
           node-version: 26
-          package-manager-cache: false
-      - uses: pnpm/action-setup@v6.1.1
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - run: pnpm type-check
-      - run: pnpm check:dist
-      - run: pnpm test
+      - name: Run dom shard 1 on PostgreSQL ${{ matrix.postgres }}
+        run: node scripts/test-shard.ts dom 1 --postgres ${{ matrix.postgres }}
         env:
-          # The restore test runs pg_dump inside the service container, matching the server version.
           SCRIPTUM_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           SCRIPTUM_DOCKER_CONTEXT: default
+      - name: Summarize dom shard
+        if: always()
+        run: node scripts/test-summary.ts dom 1 ${{ matrix.postgres }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-dom-1-pg${{ matrix.postgres }}
+          path: |
+            test-results/results-dom-1-pg${{ matrix.postgres }}.json
+            test-results/results-dom-1-pg${{ matrix.postgres }}.runtime.json
+          if-no-files-found: error
+      - name: Run executor shard on PostgreSQL ${{ matrix.postgres }}
+        if: always()
+        run: node scripts/test-run.ts executor 1 ${{ matrix.postgres }} -- pnpm test:executor --reporter=default --reporter=json --outputFile.json=test-results/results-executor-1-pg${{ matrix.postgres }}.json
+        env:
+          SCRIPTUM_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          SCRIPTUM_DOCKER_CONTEXT: default
+      - name: Summarize executor shard
+        if: always()
+        run: node scripts/test-summary.ts executor 1 ${{ matrix.postgres }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-executor-1-pg${{ matrix.postgres }}
+          path: |
+            test-results/results-executor-1-pg${{ matrix.postgres }}.json
+            test-results/results-executor-1-pg${{ matrix.postgres }}.runtime.json
+          if-no-files-found: error
   consumer:
     name: Clean project installs the candidate tag
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     services:
       postgres:
         image: postgres:18-alpine
@@ -63,39 +217,32 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+      - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v5
         with:
           node-version: 26
-          package-manager-cache: false
-      - uses: pnpm/action-setup@v6.1.1
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm check:consumer
-  executor:
-    name: Executor on AI SDK 7.1.16
+  ci:
+    name: ci
+    if: ${{ always() }}
+    needs: [node, postgres, executor, consumer]
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 127.0.0.1:5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 30
-    env:
-      SCRIPTUM_TEST_ADMIN_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v8
+        with:
+          path: test-results
+          pattern: results-*
+          merge-multiple: true
       - uses: actions/setup-node@v5
         with:
           node-version: 26
           package-manager-cache: false
-      - uses: pnpm/action-setup@v6.1.1
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm test:executor
+      - name: Gate and summarize
+        run: node scripts/ci-gate.ts
         env:
-          SCRIPTUM_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-          SCRIPTUM_DOCKER_CONTEXT: default
+          NEEDS: ${{ toJSON(needs) }}
