@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import {
   databaseProjects, databaseEnabled, environmentOf, expectedRemovals, expectedSkips, postgresVersions, projectNames,
-  projects, projectOfFile, resultFile, shards, type ExpectedTestException, type ProjectName,
+  projects, projectOfFile, resultFile, shards, vitestEnvironments, type ExpectedTestException, type ProjectName,
 } from "../test/projects.ts"
 
 const root = resolve(import.meta.dirname, "..")
@@ -50,6 +50,7 @@ export interface TestIdentity {
 
 export interface InventoryTest extends TestIdentity {
   project?: string
+  runtime?: string
 }
 
 export interface RejectedTest {
@@ -136,7 +137,13 @@ export function readInventory(file: string): TestInventory {
     if (!identity) throw new Error(`invalid inventory test identity in ${file}`)
     const project = (item as { project?: unknown }).project
     if (project !== undefined && (typeof project !== "string" || project.length === 0)) throw new Error(`invalid inventory project in ${file}`)
-    tests.push({ ...identity, ...(typeof project === "string" ? { project } : {}) })
+    const runtime = (item as { runtime?: unknown }).runtime
+    if (runtime !== undefined && (typeof runtime !== "string" || runtime.length === 0)) throw new Error(`invalid inventory runtime in ${file}`)
+    tests.push({
+      ...identity,
+      ...(typeof project === "string" ? { project } : {}),
+      ...(typeof runtime === "string" ? { runtime } : {}),
+    })
   }
   return { ref: data.ref, tests }
 }
@@ -184,16 +191,71 @@ const projectEnvironments = (project: ProjectName): EnvKey[] =>
 const projectContextId = (project: ProjectName, env: EnvKey) => `${project}|${env}`
 const contextId = (runtime: string, env: EnvKey) => `${runtime}|${env}`
 const structuralError = /^(?:missing result:|unreadable result:|missing file |unexpected file |duplicate file )/
+type RuntimeName = (typeof vitestEnvironments)[number]
+const knownRuntime = (value: unknown): value is RuntimeName =>
+  typeof value === "string" && (vitestEnvironments as readonly string[]).includes(value)
 
-function coverageLabel(projectsCoverage: ProjectEnvCoverage): string {
+/** Extracts one effective runtime per file; missing, unknown or inconsistent metadata is never replaced by the map. */
+function inventoryFileRuntimes(inventory: TestInventory, label: "base" | "candidate", errors: string[]): Map<string, string> {
+  const runtimes = new Map<string, string>()
+  const invalidFiles = new Set<string>()
+  const reportedInconsistent = new Set<string>()
+  for (const item of inventory.tests) {
+    const identity = parseIdentity(item)!
+    const raw = (item as { runtime?: unknown }).runtime
+    if (raw === undefined) {
+      errors.push(`${label} inventory test has missing runtime metadata: ${displayIdentity(identity)}`)
+      continue
+    }
+    if (!knownRuntime(raw)) {
+      errors.push(`${label} inventory test has unknown runtime metadata ${JSON.stringify(raw)}: ${displayIdentity(identity)}`)
+      continue
+    }
+    if (invalidFiles.has(identity.file)) continue
+    const existing = runtimes.get(identity.file)
+    if (existing !== undefined && existing !== raw) {
+      if (!reportedInconsistent.has(identity.file)) {
+        errors.push(`${label} inventory has inconsistent runtime metadata for file ${identity.file}: ${existing} and ${raw}`)
+        reportedInconsistent.add(identity.file)
+      }
+      invalidFiles.add(identity.file)
+      runtimes.delete(identity.file)
+      continue
+    }
+    runtimes.set(identity.file, raw)
+  }
+  return runtimes
+}
+
+function coverageLabel(projectsCoverage: ProjectEnvCoverage, runtimeOfProject?: (project: ProjectName) => string): string {
   const parts: string[] = []
   for (const project of [...projectsCoverage.keys()].sort()) {
     const envs = projectsCoverage.get(project)!
     const ordered = (["16", "18", "single"] as EnvKey[]).filter(env => envs.has(env))
     if (ordered.length === 0) continue
-    parts.push(`${project}[${ordered.map(env => `${envLabel(env)}x${envs.get(env)!}`).join(", ")}] (${environmentOf[project]})`)
+    const runtime = runtimeOfProject?.(project) ?? environmentOf[project]
+    parts.push(`${project}[${ordered.map(env => `${envLabel(env)}x${envs.get(env)!}`).join(", ")}] (${runtime})`)
   }
   return parts.length > 0 ? parts.join(" + ") : "none"
+}
+
+/** Effective runtime must agree with the candidate project expectation; a remap needs a compatible project. */
+function validateCandidateRuntimeContradictions(inventory: TestInventory, errors: string[]): void {
+  const reported = new Set<string>()
+  for (const item of inventory.tests) {
+    const identity = parseIdentity(item)!
+    const raw = (item as { runtime?: unknown }).runtime
+    if (!knownRuntime(raw)) continue
+    const rawProject = (item as { project?: unknown }).project
+    let project: ProjectName | undefined
+    if (rawProject === undefined) project = projectOfFile(identity.file)
+    else if (typeof rawProject === "string" && projectNames.includes(rawProject as ProjectName)) project = rawProject as ProjectName
+    if (!project || raw === environmentOf[project]) continue
+    const key = `${identity.file}|${project}|${raw}`
+    if (reported.has(key)) continue
+    reported.add(key)
+    errors.push(`candidate inventory runtime ${JSON.stringify(raw)} disagrees with project ${project} runtime ${environmentOf[project]}: ${displayIdentity(identity)}`)
+  }
 }
 
 function baseCoverage(projectsCounts: Map<ProjectName, number>): ProjectEnvCoverage {
@@ -214,12 +276,51 @@ function mergeCounts(target: CountMap, source: CountMap): void {
   }
 }
 
-/** Aggregates candidate coverage by project context and by Vitest runtime context across shards. */
-function analyzeCandidateCoverage(rows: ResultSummary[], errors: string[]): CandidateCoverage {
+/** Aggregates candidate coverage by project context and by effective Vitest runtime context across shards. */
+function analyzeCandidateCoverage(
+  rows: ResultSummary[],
+  errors: string[],
+  candidateFileRuntimes?: Map<string, string>,
+): CandidateCoverage {
   const coverage: CandidateCoverage = {
     byProject: new Map(), byContext: new Map(), presentProjectContexts: new Set(),
     unavailableProjectContexts: new Set(), unavailableContexts: new Set(), unavailable: false,
   }
+  const reportedRuntimeIssues = new Set<string>()
+  const runtimeForFile = (file: string, project: ProjectName): string | undefined => {
+    if (!candidateFileRuntimes) return environmentOf[project]
+    const runtime = candidateFileRuntimes.get(file)
+    if (runtime === undefined) {
+      if (!reportedRuntimeIssues.has(file)) {
+        errors.push(`candidate runtime metadata missing for file ${file}`)
+        reportedRuntimeIssues.add(file)
+      }
+      coverage.unavailable = true
+      return undefined
+    }
+    if (!knownRuntime(runtime)) {
+      if (!reportedRuntimeIssues.has(file)) {
+        errors.push(`candidate runtime metadata unknown ${JSON.stringify(runtime)} for file ${file}`)
+        reportedRuntimeIssues.add(file)
+      }
+      coverage.unavailable = true
+      return undefined
+    }
+    return runtime
+  }
+  const markRowContextsUnavailable = (row: ResultSummary, env: EnvKey): void => {
+    coverage.unavailable = true
+    coverage.unavailableProjectContexts.add(projectContextId(row.project, env))
+    const runtimes = new Set<string>()
+    for (const file of row.files) {
+      const runtime = candidateFileRuntimes ? candidateFileRuntimes.get(file) : environmentOf[row.project]
+      if (knownRuntime(runtime)) runtimes.add(runtime)
+      else runtimes.add(environmentOf[row.project])
+    }
+    if (runtimes.size === 0) runtimes.add(environmentOf[row.project])
+    for (const runtime of runtimes) coverage.unavailableContexts.add(contextId(runtime, env))
+  }
+
   const scopes = new Map<string, { project: ProjectName; shard: number; rows: ResultSummary[] }>()
   for (const row of rows) {
     const scopeKey = `${row.project}|${row.shard}`
@@ -227,13 +328,9 @@ function analyzeCandidateCoverage(rows: ResultSummary[], errors: string[]): Cand
     scope.rows.push(row)
     scopes.set(scopeKey, scope)
     const env: EnvKey = row.postgres ? row.postgres as EnvKey : "single"
-    const runtime = environmentOf[row.project]
     const pContext = projectContextId(row.project, env)
-    const rContext = contextId(runtime, env)
     if (row.errors.some(error => structuralError.test(error))) {
-      coverage.unavailable = true
-      coverage.unavailableProjectContexts.add(pContext)
-      coverage.unavailableContexts.add(rContext)
+      markRowContextsUnavailable(row, env)
       continue
     }
     coverage.presentProjectContexts.add(pContext)
@@ -243,9 +340,16 @@ function analyzeCandidateCoverage(rows: ResultSummary[], errors: string[]): Cand
     mergeCounts(projectCounts, discovered)
     projectMap.set(env, projectCounts)
     coverage.byProject.set(row.project, projectMap)
-    const contextCounts = coverage.byContext.get(rContext) ?? new Map<string, { identity: TestIdentity; count: number }>()
-    mergeCounts(contextCounts, discovered)
-    coverage.byContext.set(rContext, contextCounts)
+    for (const [key, entry] of discovered) {
+      const runtime = runtimeForFile(entry.identity.file, row.project)
+      if (!runtime) continue
+      const rContext = contextId(runtime, env)
+      const contextCounts = coverage.byContext.get(rContext) ?? new Map<string, { identity: TestIdentity; count: number }>()
+      const current = contextCounts.get(key)
+      if (current) current.count += entry.count
+      else contextCounts.set(key, { identity: entry.identity, count: entry.count })
+      coverage.byContext.set(rContext, contextCounts)
+    }
   }
 
   for (const [, scope] of [...scopes].sort(([a], [b]) => a.localeCompare(b))) {
@@ -258,7 +362,15 @@ function analyzeCandidateCoverage(rows: ResultSummary[], errors: string[]): Cand
         errors.push(`missing result scope: ${scope.project} shard ${scope.shard}${env === "single" ? "" : ` PostgreSQL ${env}`}`)
         coverage.unavailable = true
         coverage.unavailableProjectContexts.add(projectContextId(scope.project, env))
-        coverage.unavailableContexts.add(contextId(environmentOf[scope.project], env))
+        const runtimes = new Set<string>()
+        for (const existing of scope.rows) {
+          for (const file of existing.files) {
+            const runtime = candidateFileRuntimes ? candidateFileRuntimes.get(file) : environmentOf[scope.project]
+            if (knownRuntime(runtime)) runtimes.add(runtime)
+          }
+        }
+        if (runtimes.size === 0) runtimes.add(environmentOf[scope.project])
+        for (const runtime of runtimes) coverage.unavailableContexts.add(contextId(runtime, env))
         unavailable = true
         continue
       }
@@ -321,7 +433,12 @@ function validateRemovalDeclarations(
   return errors
 }
 
-export function compareWithBase(rows: ResultSummary[], inventory: TestInventory | undefined, removals = expectedRemovals): {
+export function compareWithBase(
+  rows: ResultSummary[],
+  inventory: TestInventory | undefined,
+  removals = expectedRemovals,
+  candidateInventory?: TestInventory,
+): {
   errors: string[]
   lines: string[]
 } {
@@ -336,6 +453,7 @@ export function compareWithBase(rows: ResultSummary[], inventory: TestInventory 
     return { errors, lines }
   }
 
+  const baseFileRuntimes = inventoryFileRuntimes(inventory, "base", errors)
   const removedKeys = new Set<string>()
   const baseIdentities = new Map<string, { identity: TestIdentity; projects: Map<ProjectName, number> }>()
   for (const item of inventory.tests) {
@@ -356,13 +474,23 @@ export function compareWithBase(rows: ResultSummary[], inventory: TestInventory 
         continue
       }
     }
+    if (!baseFileRuntimes.has(identity.file)) continue
     const key = identityKey(identity)
     const record = baseIdentities.get(key) ?? { identity, projects: new Map<ProjectName, number>() }
     record.projects.set(origin, (record.projects.get(origin) ?? 0) + 1)
     baseIdentities.set(key, record)
   }
 
-  const coverage = analyzeCandidateCoverage(rows, errors)
+  let candidateFileRuntimes: Map<string, string> | undefined
+  if (candidateInventory) {
+    if (!candidateInventory.tests.every(test => parseIdentity(test) !== undefined)) {
+      errors.push("ambiguous candidate test inventory identity: results-candidate-inventory.json")
+    } else {
+      candidateFileRuntimes = inventoryFileRuntimes(candidateInventory, "candidate", errors)
+      validateCandidateRuntimeContradictions(candidateInventory, errors)
+    }
+  }
+  const coverage = analyzeCandidateCoverage(rows, errors, candidateFileRuntimes)
   errors.push(...validateRemovalDeclarations(removals, coverage))
 
   const currentIdentities = new Map<string, IdentityCoverage>()
@@ -398,7 +526,8 @@ export function compareWithBase(rows: ResultSummary[], inventory: TestInventory 
     for (const [origin, baseCount] of [...base.projects].sort(([a], [b]) => a.localeCompare(b))) {
       const declared = removals.find(item =>
         item.project === origin && sameExceptionIdentity(item, base.identity) && item.reason.trim().length > 0)
-      const runtime = environmentOf[origin]
+      const runtime = baseFileRuntimes.get(base.identity.file)
+      if (!runtime) continue
       let status: "satisfied" | "lostAll" | "partial"
       let counts: Array<[EnvKey, number]> = []
       if (databaseEnabled(origin)) {
@@ -452,7 +581,8 @@ export function compareWithBase(rows: ResultSummary[], inventory: TestInventory 
           if (destinationProjects.length > 0) {
             const incomplete = destinationProjects.filter(project => !projectComplete(key, project, baseCount))
             if (incomplete.length > 0) {
-              errors.push(`declared removal cannot hide incomplete destination coverage from base project ${origin}: ${displayIdentity(base.identity)} current coverage ${coverageLabel(destinationRecord!.projects)}`)
+              const currentRuntime = candidateFileRuntimes?.get(base.identity.file)
+              errors.push(`declared removal cannot hide incomplete destination coverage from base project ${origin}: ${displayIdentity(base.identity)} current coverage ${coverageLabel(destinationRecord!.projects, project => currentRuntime ?? environmentOf[project])}`)
             }
           } else {
             expectedLines.push(`${displayIdentity(base.identity)} — ${declared.reason}`)
@@ -464,7 +594,8 @@ export function compareWithBase(rows: ResultSummary[], inventory: TestInventory 
           if (complete) {
             errors.push(`test removed versus base ${inventory.ref} in base project ${origin}: ${displayIdentity(base.identity)} moved to ${destinationProjects.join(", ")} without authorization`)
           } else {
-            errors.push(`test removed versus base ${inventory.ref} in base project ${origin}: ${displayIdentity(base.identity)} has incomplete destination coverage ${coverageLabel(destinationRecord!.projects)}`)
+            const currentRuntime = candidateFileRuntimes?.get(base.identity.file)
+            errors.push(`test removed versus base ${inventory.ref} in base project ${origin}: ${displayIdentity(base.identity)} has incomplete destination coverage ${coverageLabel(destinationRecord!.projects, project => currentRuntime ?? environmentOf[project])}`)
           }
         } else {
           errors.push(`test removed versus base ${inventory.ref} in base project ${origin}: ${displayIdentity(base.identity)} expected ${baseCount}, found 0`)
@@ -499,9 +630,12 @@ export function compareWithBase(rows: ResultSummary[], inventory: TestInventory 
   const coverageLines: string[] = []
   for (const [key, base] of [...baseIdentities].sort(([a], [b]) => a.localeCompare(b))) {
     if (skipCoverageKeys.has(key)) continue
-    const before = coverageLabel(baseCoverage(base.projects))
+    const baseRuntime = baseFileRuntimes.get(base.identity.file)
+    if (!baseRuntime) continue
+    const before = coverageLabel(baseCoverage(base.projects), () => baseRuntime)
     const current = currentIdentities.get(key)
-    const after = current ? coverageLabel(current.projects) : "none"
+    const currentRuntime = candidateFileRuntimes?.get(base.identity.file)
+    const after = current ? coverageLabel(current.projects, project => currentRuntime ?? environmentOf[project]) : "none"
     if (before === after) continue
     const reasons = [...new Set(removals
       .filter(item => sameExceptionIdentity(item, base.identity) && base.projects.has(item.project) && item.reason.trim().length > 0)
@@ -532,6 +666,8 @@ export function compareCandidateInventory(rows: ResultSummary[], inventory: Test
     errors.push("ambiguous candidate test inventory identity: results-candidate-inventory.json")
     return { errors, lines }
   }
+  inventoryFileRuntimes(inventory, "candidate", errors)
+  validateCandidateRuntimeContradictions(inventory, errors)
   const candidateScopes = new Map<string, CountMap>()
   for (const item of inventory.tests) {
     const identity = parseIdentity(item)!

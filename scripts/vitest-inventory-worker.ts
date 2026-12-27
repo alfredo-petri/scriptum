@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 import { createVitest } from "vitest/node"
 
@@ -7,6 +7,16 @@ interface CollectedTest {
   groups: string[]
   title: string
   project?: string
+  runtime: string
+}
+
+// Public TestProject.config gives the resolved project default; file directives take precedence in Vitest.
+const environmentDirective = /@(?:vitest|jest)-environment\s+([\w-]+)\b/
+function effectiveRuntime(file: string, projectEnvironment: unknown): string {
+  const content = readFileSync(file, "utf8")
+  const directive = content.match(environmentDirective)?.[1]
+  const fallback = typeof projectEnvironment === "string" && projectEnvironment.length > 0 ? projectEnvironment : "node"
+  return directive ?? fallback
 }
 
 function errorText(error: unknown): string {
@@ -50,6 +60,8 @@ try {
     }
     const file = relative(root, module.moduleId).split(sep).join("/")
     modules.add(file)
+    const project = module.project.name
+    const runtime = effectiveRuntime(module.moduleId, module.project.config.environment)
     const moduleErrors = module.errors()
     for (const error of moduleErrors) errors.push(`collection error in ${file}: ${errorText(error)}`)
     if (module.state() === "failed" && moduleErrors.length === 0) errors.push(`collection failed in ${file}`)
@@ -76,8 +88,7 @@ try {
         parent = parent.parent
       }
       if (!parent) continue
-      const project = module.project.name
-      tests.push({ file, groups, title: test.name, ...(project ? { project } : {}) })
+      tests.push({ file, groups, title: test.name, runtime, ...(project ? { project } : {}) })
     }
   }
   if (errors.length > 0) throw new Error(errors.join("\n"))

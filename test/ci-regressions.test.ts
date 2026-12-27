@@ -11,7 +11,7 @@ import {
 } from "../scripts/test-results.ts"
 import { discoverTestFiles } from "./project-guard.ts"
 import {
-  databaseEnabled, postgresVersions, projectNames, projects, shards, type ExpectedTestException, type ProjectName,
+  databaseEnabled, environmentOf, postgresVersions, projectNames, projects, shards, type ExpectedTestException, type ProjectName,
 } from "./projects.ts"
 
 const root = resolve(import.meta.dirname, "..")
@@ -39,6 +39,10 @@ function fixtureConfig(name: string, environment?: string): string {
   return `import { defineConfig } from "vitest/config"
 export default defineConfig({ test: { name: "${name}",${environment ? ` environment: "${environment}",` : ""} include: ["test/**/*.test.ts"], exclude: ["test/docs/**"] } })
 `
+}
+
+function environmentDirective(tool: "vitest" | "jest", environment: string): string {
+  return ["// @", tool, "-environment ", environment, "\n"].join("")
 }
 
 function fixtureRepo(prefix = "scriptum-fixture-") {
@@ -149,7 +153,7 @@ function evaluateRealFixture(
   const rows = entries.map(entry => summarizeResult(entry, directory, repo, skips))
   const baseInventory = fixtureInventory(repo, baseRef)
   const candidateInventory = fixtureInventory(repo, candidateRef)
-  const compared = compareWithBase(rows, baseInventory, removals)
+  const compared = compareWithBase(rows, baseInventory, removals, candidateInventory)
   const candidate = options.includeCandidate === false
     ? { errors: [], lines: [] }
     : compareCandidateInventory(rows, candidateInventory)
@@ -203,7 +207,11 @@ function writeFixture(directory: string, names = fixtureNames()) {
 }
 
 function inventoryFrom(names: Record<string, string[]>): TestInventory {
-  const tests = Object.entries(names).flatMap(([file, list]) => list.map(name => ({ file, groups: [], title: name })))
+  const tests = Object.entries(names).flatMap(([file, list]) => {
+    const project = projectNames.find(name => projects[name].includes(file))
+    if (!project) throw new Error(`fixture file is not mapped: ${file}`)
+    return list.map(name => ({ file, groups: [], title: name, runtime: environmentOf[project] }))
+  })
   return { ref: "fixturebase000000", tests }
 }
 
@@ -234,7 +242,7 @@ function mutateFile(directory: string, entry: ExpectedResult, file: string, chan
 }
 function evaluate(directory: string, inventory: TestInventory, removals?: typeof import("../test/projects.ts").expectedRemovals) {
   const rows = expectedResults().map(entry => summarizeResult(entry, directory))
-  const compared = compareWithBase(rows, inventory, removals)
+  const compared = compareWithBase(rows, inventory, removals, inventory)
   return { rows, errors: [...rows.flatMap(row => row.errors), ...compared.errors], lines: compared.lines }
 }
 
@@ -395,9 +403,9 @@ export default defineConfig({ test: { include: ["test/docs/**/*.spec.ts"] } })
   expect(discoverTestFiles(repo).some(file => file.startsWith("scripts/"))).toBe(false)
   const inventory = collectBaseInventory(baseCommit, { root: repo, nodeModules: join(root, "node_modules") })
   expect(inventory.tests).toEqual(expect.arrayContaining([
-    { file: "scripts/probe.spec.ts", groups: [], title: "fixture outside test one" },
-    { file: "scripts/probe.spec.ts", groups: [], title: "fixture outside test two" },
-    { file: "test/docs/docs-probe.spec.ts", groups: [], title: "docs fixture alternative extension", project: "docs" },
+    { file: "scripts/probe.spec.ts", groups: [], title: "fixture outside test one", runtime: "node" },
+    { file: "scripts/probe.spec.ts", groups: [], title: "fixture outside test two", runtime: "node" },
+    { file: "test/docs/docs-probe.spec.ts", groups: [], title: "docs fixture alternative extension", project: "docs", runtime: "node" },
   ]))
   expect(collectBaseInventory(headCommit, { root: repo, nodeModules: join(root, "node_modules") }).tests).toEqual([])
 
@@ -1247,6 +1255,165 @@ it("legacy unnamed docs config preserves docs origin while other unnamed legacy 
     project: "node", file: "scripts/unmapped.test.ts", groups: [], title: "unmapped case", reason: "cannot infer origin",
   }])
   expect(unnamedDeclared.errors.some(error => error.includes("cannot be mapped") && error.includes("unmapped case"))).toBe(true)
+})
+
+interface RuntimeCarrier { runtime?: string }
+const entryRuntime = (test: unknown) => (test as RuntimeCarrier).runtime
+function withoutRuntime(inventory: TestInventory): TestInventory {
+  return {
+    ref: inventory.ref,
+    tests: inventory.tests.map(test => {
+      const copy = { ...test } as Record<string, unknown>
+      delete copy.runtime
+      return copy as unknown as TestInventory["tests"][number]
+    }),
+  }
+}
+function withRuntime(inventory: TestInventory, runtime: string): TestInventory {
+  return {
+    ref: inventory.ref,
+    tests: inventory.tests.map(test => ({ ...test, runtime }) as unknown as TestInventory["tests"][number]),
+  }
+}
+
+it("inventories effective runtime per checkout and rejects directive or default overrides even on reintroduction", () => {
+  const simple = `import { expect, it } from "vitest"\nit("effective case", () => { expect(1).toBe(1) })\n`
+
+  const dom = fixtureRepo("scriptum-effective-dom-")
+  dom.write("vitest.config.ts", fixtureConfig("dom", "happy-dom"))
+  dom.write(DOM_FIXTURE_FILE, simple)
+  const domBase = dom.commit("dom base")
+  const domBaseInventory = fixtureInventory(dom.repo, domBase)
+  expect(domBaseInventory.tests).toHaveLength(1)
+  expect(entryRuntime(domBaseInventory.tests[0])).toBe("happy-dom")
+  dom.write(DOM_FIXTURE_FILE, environmentDirective("vitest", "node") + simple)
+  const domOverride = dom.commit("dom node directive")
+  expect(entryRuntime(fixtureInventory(dom.repo, domOverride).tests[0])).toBe("node")
+  const domShard = shards.dom.findIndex(list => list.includes(DOM_FIXTURE_FILE)) + 1
+  const domEntries = expectedEntriesFor(DOM_FIXTURE_FILE, "dom", domShard)
+  const domRemoval = { project: "dom" as ProjectName, file: DOM_FIXTURE_FILE, groups: [], title: "effective case", reason: "override runtime" }
+  const domUndeclared = evaluateRealFixture(dom.repo, domBase, domOverride, { entries: domEntries })
+  expect(domUndeclared.errors.some(error => error.includes("base project dom") && error.includes("effective case"))).toBe(true)
+  const domDeclared = evaluateRealFixture(dom.repo, domBase, domOverride, { entries: domEntries, removals: [domRemoval] })
+  expect(domDeclared.errors.some(error => error.includes("runtime") && error.includes("disagrees"))).toBe(true)
+  dom.write(DOM_FIXTURE_FILE, simple)
+  const domRestored = dom.commit("dom restored control")
+  expect(entryRuntime(fixtureInventory(dom.repo, domRestored).tests[0])).toBe("happy-dom")
+  const domRestoredResult = evaluateRealFixture(dom.repo, domBase, domRestored, { entries: domEntries })
+  expect(domRestoredResult.errors).toEqual([])
+  const domBack = evaluateRealFixture(dom.repo, domOverride, domRestored, { entries: domEntries })
+  expect(domBack.errors.some(error => error.includes("base project dom") && error.includes("effective case"))).toBe(true)
+  const domBackDeclared = evaluateRealFixture(dom.repo, domOverride, domRestored, { entries: domEntries, removals: [domRemoval] })
+  expect(domBackDeclared.errors.some(error => error.includes("declared removal") && error.includes("dom") && error.includes("effective case"))).toBe(true)
+
+  const postgres = fixtureRepo("scriptum-effective-postgres-")
+  postgres.write("vitest.config.ts", fixtureConfig("postgres"))
+  postgres.write(FIXTURE_FILE, simple)
+  const pgBase = postgres.commit("postgres base")
+  expect(entryRuntime(fixtureInventory(postgres.repo, pgBase).tests[0])).toBe("node")
+  postgres.write(FIXTURE_FILE, environmentDirective("jest", "happy-dom") + simple)
+  const pgOverride = postgres.commit("postgres jest directive")
+  expect(entryRuntime(fixtureInventory(postgres.repo, pgOverride).tests[0])).toBe("happy-dom")
+  const pgEntries = fixtureExpected()
+  const pgRemoval = { project: "postgres" as ProjectName, file: FIXTURE_FILE, groups: [], title: "effective case", reason: "override runtime" }
+  const pgUndeclared = evaluateRealFixture(postgres.repo, pgBase, pgOverride, { entries: pgEntries })
+  expect(pgUndeclared.errors.some(error => error.includes("base project postgres") && error.includes("effective case"))).toBe(true)
+  const pgDeclared = evaluateRealFixture(postgres.repo, pgBase, pgOverride, { entries: pgEntries, removals: [pgRemoval] })
+  expect(pgDeclared.errors.some(error => error.includes("runtime") && error.includes("disagrees"))).toBe(true)
+  postgres.write(FIXTURE_FILE, simple)
+  const pgRestored = postgres.commit("postgres restored control")
+  expect(entryRuntime(fixtureInventory(postgres.repo, pgRestored).tests[0])).toBe("node")
+  const pgRestoredResult = evaluateRealFixture(postgres.repo, pgBase, pgRestored, { entries: pgEntries })
+  expect(pgRestoredResult.errors).toEqual([])
+  const pgBack = evaluateRealFixture(postgres.repo, pgOverride, pgRestored, { entries: pgEntries })
+  expect(pgBack.errors.some(error => error.includes("base project postgres") && error.includes("effective case"))).toBe(true)
+  const pgBackDeclared = evaluateRealFixture(postgres.repo, pgOverride, pgRestored, { entries: pgEntries, removals: [pgRemoval] })
+  expect(pgBackDeclared.errors.some(error => error.includes("declared removal") && error.includes("postgres") && error.includes("effective case"))).toBe(true)
+
+  const domDefaults = fixtureRepo("scriptum-defaults-dom-")
+  domDefaults.write("vitest.config.ts", fixtureConfig("dom", "happy-dom"))
+  domDefaults.write(DOM_FIXTURE_FILE, simple)
+  const domDefaultsBase = domDefaults.commit("dom defaults base")
+  domDefaults.write("vitest.config.ts", fixtureConfig("dom"))
+  const domDefaultsChanged = domDefaults.commit("dom default changed to node")
+  expect(entryRuntime(fixtureInventory(domDefaults.repo, domDefaultsChanged).tests[0])).toBe("node")
+  const domDefaultsUndeclared = evaluateRealFixture(domDefaults.repo, domDefaultsBase, domDefaultsChanged, { entries: domEntries })
+  expect(domDefaultsUndeclared.errors.some(error => error.includes("base project dom") && error.includes("effective case"))).toBe(true)
+  const domDefaultsDeclared = evaluateRealFixture(domDefaults.repo, domDefaultsBase, domDefaultsChanged, {
+    entries: domEntries, removals: [domRemoval],
+  })
+  expect(domDefaultsDeclared.errors.some(error => error.includes("runtime") && error.includes("disagrees"))).toBe(true)
+  domDefaults.write("vitest.config.ts", fixtureConfig("dom", "happy-dom"))
+  const domDefaultsRestored = domDefaults.commit("dom default restored")
+  expect(evaluateRealFixture(domDefaults.repo, domDefaultsBase, domDefaultsRestored, { entries: domEntries }).errors).toEqual([])
+
+  const pgDefaults = fixtureRepo("scriptum-defaults-postgres-")
+  pgDefaults.write("vitest.config.ts", fixtureConfig("postgres"))
+  pgDefaults.write(FIXTURE_FILE, simple)
+  const pgDefaultsBase = pgDefaults.commit("postgres defaults base")
+  pgDefaults.write("vitest.config.ts", fixtureConfig("postgres", "happy-dom"))
+  const pgDefaultsChanged = pgDefaults.commit("postgres default changed to happy-dom")
+  expect(entryRuntime(fixtureInventory(pgDefaults.repo, pgDefaultsChanged).tests[0])).toBe("happy-dom")
+  const pgDefaultsUndeclared = evaluateRealFixture(pgDefaults.repo, pgDefaultsBase, pgDefaultsChanged, { entries: pgEntries })
+  expect(pgDefaultsUndeclared.errors.some(error => error.includes("base project postgres") && error.includes("effective case"))).toBe(true)
+  const pgDefaultsDeclared = evaluateRealFixture(pgDefaults.repo, pgDefaultsBase, pgDefaultsChanged, {
+    entries: pgEntries, removals: [pgRemoval],
+  })
+  expect(pgDefaultsDeclared.errors.some(error => error.includes("runtime") && error.includes("disagrees"))).toBe(true)
+  pgDefaults.write("vitest.config.ts", fixtureConfig("postgres"))
+  const pgDefaultsRestored = pgDefaults.commit("postgres default restored")
+  expect(evaluateRealFixture(pgDefaults.repo, pgDefaultsBase, pgDefaultsRestored, { entries: pgEntries }).errors).toEqual([])
+})
+
+it("rejects missing or unknown runtime metadata instead of falling back to the map and preserves legacy runtimes", () => {
+  const fixture = fixtureRepo("scriptum-runtime-metadata-")
+  fixture.write("vitest.config.ts", fixtureConfig("node"))
+  fixture.write(NODE_FIXTURE_FILE, `import { expect, it } from "vitest"\nit("metadata case", () => { expect(1).toBe(1) })\n`)
+  const sha = fixture.commit("runtime metadata fixture")
+  const inventory = fixtureInventory(fixture.repo, sha)
+  expect(entryRuntime(inventory.tests[0])).toBe("node")
+  const missingBase = compareWithBase([], withoutRuntime(inventory))
+  expect(missingBase.errors.some(error => error.includes("base inventory") && error.includes("missing") && error.includes("runtime metadata"))).toBe(true)
+  const unknownBase = compareWithBase([], withRuntime(inventory, "mystery"))
+  expect(unknownBase.errors.some(error => error.includes("base inventory") && error.includes("unknown") && error.includes("runtime metadata"))).toBe(true)
+
+  const nodeShard = shards.node.findIndex(list => list.includes(NODE_FIXTURE_FILE)) + 1
+  const entries = expectedEntriesFor(NODE_FIXTURE_FILE, "node", nodeShard)
+  const directory = tempDir()
+  const raw = join(directory, "raw.json")
+  const report = fixtureResult(fixture.repo, raw)
+  for (const entry of entries) writeFileSync(join(directory, entry.filename), JSON.stringify(report))
+  const rows = entries.map(entry => summarizeResult(entry, directory, fixture.repo))
+  const missingCandidate = compareCandidateInventory(rows, withoutRuntime(inventory))
+  expect(missingCandidate.errors.some(error => error.includes("candidate inventory") && error.includes("missing") && error.includes("runtime metadata"))).toBe(true)
+  const unknownCandidate = compareCandidateInventory(rows, withRuntime(inventory, "mystery"))
+  expect(unknownCandidate.errors.some(error => error.includes("candidate inventory") && error.includes("unknown") && error.includes("runtime metadata"))).toBe(true)
+  const inconsistentCandidate = compareCandidateInventory(rows, {
+    ref: inventory.ref,
+    tests: [
+      ...inventory.tests,
+      { ...inventory.tests[0]!, groups: ["extra"], title: "extra", runtime: "happy-dom" } as unknown as TestInventory["tests"][number],
+    ],
+  })
+  expect(inconsistentCandidate.errors.some(error => error.includes("inconsistent") && error.includes("runtime metadata"))).toBe(true)
+
+  const legacy = fixtureRepo("scriptum-legacy-runtime-")
+  legacy.write("vitest.config.ts", `import { defineConfig } from "vitest/config"\nexport default defineConfig({ test: { include: ["test/**/*.test.ts"], exclude: ["test/docs/**"] } })\n`)
+  legacy.write("vitest.docs.config.ts", `import { defineConfig } from "vitest/config"\nexport default defineConfig({ test: { include: ["test/docs/**/*.test.ts"] } })\n`)
+  legacy.write(DOM_FIXTURE_FILE, environmentDirective("vitest", "happy-dom") + `import { expect, it } from "vitest"\nit("legacy override case", () => { expect(1).toBe(1) })\n`)
+  legacy.write("test/legacy-node.test.ts", `import { expect, it } from "vitest"\nit("legacy node case", () => { expect(1).toBe(1) })\n`)
+  legacy.write("test/docs/legacy-doc.test.ts", `import { expect, it } from "vitest"\nit("legacy docs case", () => { expect(1).toBe(1) })\n`)
+  const legacySha = legacy.commit("legacy unnamed runtime fixture")
+  const legacyInventory = collectBaseInventory(legacySha, { root: legacy.repo, nodeModules })
+  const legacyC07 = legacyInventory.tests.filter(test => test.file === DOM_FIXTURE_FILE)
+  expect(legacyC07.length).toBeGreaterThan(0)
+  expect(legacyC07.every(test => entryRuntime(test) === "happy-dom" && test.project === undefined)).toBe(true)
+  const legacyNode = legacyInventory.tests.filter(test => test.file === "test/legacy-node.test.ts")
+  expect(legacyNode.length).toBeGreaterThan(0)
+  expect(legacyNode.every(test => entryRuntime(test) === "node" && test.project === undefined)).toBe(true)
+  const legacyDocs = legacyInventory.tests.filter(test => test.file.startsWith("test/docs/"))
+  expect(legacyDocs.length).toBeGreaterThan(0)
+  expect(legacyDocs.every(test => entryRuntime(test) === "node" && test.project === "docs")).toBe(true)
 })
 
 it("CI concurrency uses per-PR cancellation only on pull requests and unique runs elsewhere", () => {

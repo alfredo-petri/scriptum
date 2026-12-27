@@ -35,14 +35,14 @@ try {
 } catch {
   baseInventory = undefined
 }
-const compared = compareWithBase(rows, baseInventory)
-errors.push(...compared.errors)
 let candidateInventory: TestInventory | undefined
 try {
   candidateInventory = readInventory(join(directory, "results-candidate-inventory.json"))
 } catch {
   candidateInventory = undefined
 }
+const compared = compareWithBase(rows, baseInventory, undefined, candidateInventory)
+errors.push(...compared.errors)
 const candidate = compareCandidateInventory(rows, candidateInventory)
 errors.push(...candidate.errors)
 

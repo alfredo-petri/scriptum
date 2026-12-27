@@ -37,7 +37,7 @@ function archive(commit: string, directory: string, root: string, nodeModules: s
   symlinkSync(nodeModules, join(directory, "node_modules"), "dir")
 }
 
-function collectConfig(directory: string, configName: string): { modules: string[]; tests: Array<{ file: string; groups: string[]; title: string; project?: string }> } {
+function collectConfig(directory: string, configName: string): { modules: string[]; tests: Array<{ file: string; groups: string[]; title: string; project?: string; runtime?: string }> } {
   const run = spawnSync(process.execPath, [worker, configName], { cwd: directory, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })
   if (run.error) throw new Error(`inventory worker failed for ${configName}: ${run.error.message}`)
   if (run.status !== 0) throw new Error(`inventory collection failed for ${configName}: ${(run.stderr || run.stdout).trim()}`)
@@ -53,11 +53,11 @@ function collectConfig(directory: string, configName: string): { modules: string
   if (!Array.isArray(record.modules) || !record.modules.every(item => typeof item === "string") || !Array.isArray(record.tests)) {
     throw new Error(`invalid inventory output for ${configName}`)
   }
-  const tests: Array<{ file: string; groups: string[]; title: string; project?: string }> = []
+  const tests: Array<{ file: string; groups: string[]; title: string; project?: string; runtime?: string }> = []
   for (const item of record.tests) {
     if (typeof item !== "object" || item === null) throw new Error(`invalid inventory test identity for ${configName}`)
-    const test = item as { file?: unknown; groups?: unknown; title?: unknown; project?: unknown }
-    if (typeof test.file !== "string" || typeof test.title !== "string" || !Array.isArray(test.groups) || !test.groups.every(group => typeof group === "string") || (test.project !== undefined && typeof test.project !== "string")) {
+    const test = item as { file?: unknown; groups?: unknown; title?: unknown; project?: unknown; runtime?: unknown }
+    if (typeof test.file !== "string" || typeof test.title !== "string" || !Array.isArray(test.groups) || !test.groups.every(group => typeof group === "string") || (test.project !== undefined && typeof test.project !== "string") || (test.runtime !== undefined && typeof test.runtime !== "string")) {
       throw new Error(`ambiguous inventory test identity for ${configName}`)
     }
     tests.push({
@@ -65,6 +65,7 @@ function collectConfig(directory: string, configName: string): { modules: string
       groups: [...test.groups],
       title: test.title,
       ...(test.project ? { project: test.project as string } : {}),
+      ...(test.runtime ? { runtime: test.runtime as string } : {}),
     })
   }
   return { modules: record.modules as string[], tests }
