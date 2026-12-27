@@ -37,8 +37,9 @@ if (databaseProjects.includes(project)) {
 const output = join(root, "test-results", resultFile(project, shard, postgres))
 mkdirSync(dirname(output), { recursive: true })
 console.log(`> pnpm exec vitest run --project ${project} --reporter=default --reporter=json --outputFile.json=${output} ${files.join(" ")}`)
-const result = spawnSync("pnpm", [
-  "exec", "vitest", "run", "--project", project,
+const result = spawnSync(process.execPath, [
+  join(root, "scripts", "test-run.ts"), project, String(shard), postgres ?? "-", "--",
+  "pnpm", "exec", "vitest", "run", "--project", project,
   "--reporter=default", "--reporter=json", `--outputFile.json=${output}`,
   ...files,
 ], { cwd: root, stdio: "inherit" })

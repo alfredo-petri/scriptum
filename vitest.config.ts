@@ -1,10 +1,12 @@
 import { defineConfig } from "vitest/config"
+import { runtimeSetupFiles } from "./scripts/test-runtime-setup-files.ts"
 import { databaseEnabled, projectNames, projects } from "./test/projects.ts"
 
 const common = {
   testTimeout: 30_000,
   hookTimeout: 60_000,
 } as const
+const setupFiles = runtimeSetupFiles()
 
 export default defineConfig({
   test: {
@@ -18,6 +20,7 @@ export default defineConfig({
       test: {
         name,
         include: [...projects[name]],
+        setupFiles,
         ...common,
         ...(databaseEnabled(name) ? { globalSetup: ["./test/support/global-setup.ts"] } : {}),
         ...(name === "dom" ? { environment: "happy-dom" as const } : {}),

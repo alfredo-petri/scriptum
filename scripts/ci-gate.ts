@@ -2,7 +2,7 @@ import { appendFileSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import {
   compareCandidateInventory, compareWithBase, expectedResults, markdownSummary, readInventory, resultDirectory, summarizeResult,
-  type ResultSummary, type TestInventory,
+  validateRuntimeProofs, type ResultSummary, type TestInventory,
 } from "./test-results.ts"
 
 const root = resolve(import.meta.dirname, "..")
@@ -41,6 +41,7 @@ try {
 } catch {
   candidateInventory = undefined
 }
+errors.push(...validateRuntimeProofs(rows, directory, candidateInventory))
 const compared = compareWithBase(rows, baseInventory, undefined, candidateInventory)
 errors.push(...compared.errors)
 const candidate = compareCandidateInventory(rows, candidateInventory)

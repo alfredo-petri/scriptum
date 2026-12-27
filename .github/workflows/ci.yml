@@ -35,7 +35,7 @@ jobs:
       - run: pnpm check:dist
       - run: pnpm --dir test-results/morpheus install --frozen-lockfile
       - name: Run node project
-        run: pnpm test:node --reporter=default --reporter=json --outputFile.json=test-results/results-node-1.json
+        run: node scripts/test-run.ts node 1 - -- pnpm test:node --reporter=default --reporter=json --outputFile.json=test-results/results-node-1.json
       - name: Summarize node shard
         if: always()
         run: node scripts/test-summary.ts node 1 -
@@ -43,11 +43,13 @@ jobs:
         if: always()
         with:
           name: results-node-1
-          path: test-results/results-node-1.json
+          path: |
+            test-results/results-node-1.json
+            test-results/results-node-1.runtime.json
           if-no-files-found: error
       - name: Run documentation contract
         if: always()
-        run: pnpm test:docs --reporter=default --reporter=json --outputFile.json=test-results/results-docs-1.json
+        run: node scripts/test-run.ts docs 1 - -- pnpm test:docs --reporter=default --reporter=json --outputFile.json=test-results/results-docs-1.json
         env:
           MORPHEUS_DIR: ${{ github.workspace }}/test-results/morpheus
       - name: Summarize docs shard
@@ -57,7 +59,9 @@ jobs:
         if: always()
         with:
           name: results-docs-1
-          path: test-results/results-docs-1.json
+          path: |
+            test-results/results-docs-1.json
+            test-results/results-docs-1.runtime.json
           if-no-files-found: error
   postgres:
     name: PostgreSQL ${{ matrix.postgres }} · postgres shard ${{ matrix.shard }}
@@ -111,7 +115,9 @@ jobs:
         if: always()
         with:
           name: results-postgres-${{ matrix.shard }}-pg${{ matrix.postgres }}
-          path: test-results/results-postgres-${{ matrix.shard }}-pg${{ matrix.postgres }}.json
+          path: |
+            test-results/results-postgres-${{ matrix.shard }}-pg${{ matrix.postgres }}.json
+            test-results/results-postgres-${{ matrix.shard }}-pg${{ matrix.postgres }}.runtime.json
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: always() && matrix.postgres == '18' && matrix.shard == 1
@@ -168,11 +174,13 @@ jobs:
         if: always()
         with:
           name: results-dom-1-pg${{ matrix.postgres }}
-          path: test-results/results-dom-1-pg${{ matrix.postgres }}.json
+          path: |
+            test-results/results-dom-1-pg${{ matrix.postgres }}.json
+            test-results/results-dom-1-pg${{ matrix.postgres }}.runtime.json
           if-no-files-found: error
       - name: Run executor shard on PostgreSQL ${{ matrix.postgres }}
         if: always()
-        run: pnpm test:executor --reporter=default --reporter=json --outputFile.json=test-results/results-executor-1-pg${{ matrix.postgres }}.json
+        run: node scripts/test-run.ts executor 1 ${{ matrix.postgres }} -- pnpm test:executor --reporter=default --reporter=json --outputFile.json=test-results/results-executor-1-pg${{ matrix.postgres }}.json
         env:
           SCRIPTUM_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           SCRIPTUM_DOCKER_CONTEXT: default
@@ -183,7 +191,9 @@ jobs:
         if: always()
         with:
           name: results-executor-1-pg${{ matrix.postgres }}
-          path: test-results/results-executor-1-pg${{ matrix.postgres }}.json
+          path: |
+            test-results/results-executor-1-pg${{ matrix.postgres }}.json
+            test-results/results-executor-1-pg${{ matrix.postgres }}.runtime.json
           if-no-files-found: error
   consumer:
     name: Clean project installs the candidate tag

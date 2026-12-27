@@ -6,12 +6,13 @@ import { afterEach, expect, it } from "vitest"
 import { collectBaseInventory } from "../scripts/test-inventory.ts"
 import { planChanged, planFileCount } from "../scripts/test-change-plan.ts"
 import {
-  compareCandidateInventory, compareWithBase, expectedResults, normalizeResultPath, summarizeResult,
-  type ExpectedResult, type TestInventory,
+  compareCandidateInventory, compareWithBase, expectedResults, normalizeResultPath, runtimeProofFile, summarizeResult,
+  validateRuntimeProofs, type ExpectedResult, type TestInventory,
 } from "../scripts/test-results.ts"
 import { discoverTestFiles } from "./project-guard.ts"
 import {
-  databaseEnabled, environmentOf, postgresVersions, projectNames, projects, shards, type ExpectedTestException, type ProjectName,
+  databaseEnabled, environmentOf, postgresVersions, projectNames, projects, resultFile, shards, type ExpectedTestException,
+  type ProjectName,
 } from "./projects.ts"
 
 const root = resolve(import.meta.dirname, "..")
@@ -43,6 +44,53 @@ export default defineConfig({ test: { name: "${name}",${environment ? ` environm
 
 function environmentDirective(tool: "vitest" | "jest", environment: string): string {
   return ["// @", tool, "-environment ", environment, "\n"].join("")
+}
+
+const runtimeSetupFile = resolve(root, "scripts/test-runtime-setup.ts")
+
+function withoutProofEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extra }
+  if (!("SCRIPTUM_TEST_RUNTIME_DIR" in extra)) delete env.SCRIPTUM_TEST_RUNTIME_DIR
+  if (!("SCRIPTUM_TEST_RUNTIME_ROOT" in extra)) delete env.SCRIPTUM_TEST_RUNTIME_ROOT
+  if (!("SCRIPTUM_TEST_POSTGRES_CONTAINER" in extra)) delete env.SCRIPTUM_TEST_POSTGRES_CONTAINER
+  return env
+}
+
+function runProvenFixture(
+  repo: string,
+  project: ProjectName,
+  shard: number,
+  postgres: string | undefined,
+  files: readonly string[],
+  extraEnv: NodeJS.ProcessEnv = {},
+): string {
+  const directory = join(repo, "test-results")
+  const output = join(directory, resultFile(project, shard, postgres))
+  const run = spawnSync(process.execPath, [
+    join(root, "scripts", "test-run.ts"), "--root", repo, project, String(shard), postgres ?? "-", "--",
+    process.execPath, join(nodeModules, "vitest", "vitest.mjs"), "run", "--project", project,
+    "--reporter=default", "--reporter=json", `--outputFile.json=${output}`, ...files,
+  ], { cwd: repo, encoding: "utf8", env: withoutProofEnv(extraEnv) })
+  if (run.status !== 0) throw new Error(`proven fixture run failed: ${run.stderr}\n${run.stdout}`)
+  return directory
+}
+
+function provenConfig(name: string, environment: string): string {
+  return `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { name: "${name}", environment: ${environment}, setupFiles: ["./scripts/test-runtime-setup.ts"], include: ["test/**/*.test.ts"], exclude: ["test/docs/**"] } })
+`
+}
+
+function writeProofSetup(fixture: ReturnType<typeof fixtureRepo>): void {
+  fixture.write("scripts/test-runtime-setup.ts", readFileSync(runtimeSetupFile, "utf8"))
+}
+
+function proofRowFor(project: ProjectName, files: readonly string[], postgres: string, shard = 1): ExpectedResult {
+  return { project, shard, postgres, filename: resultFile(project, shard, postgres), files }
+}
+
+function proofRow(files: readonly string[], postgres: string): ExpectedResult {
+  return proofRowFor("postgres", files, postgres)
 }
 
 function fixtureRepo(prefix = "scriptum-fixture-") {
@@ -1414,6 +1462,130 @@ it("rejects missing or unknown runtime metadata instead of falling back to the m
   const legacyDocs = legacyInventory.tests.filter(test => test.file.startsWith("test/docs/"))
   expect(legacyDocs.length).toBeGreaterThan(0)
   expect(legacyDocs.every(test => entryRuntime(test) === "node" && test.project === "docs")).toBe(true)
+})
+
+it("requires execution runtime proofs and rejects conditional config divergence in one or both PostgreSQL jobs", () => {
+  const simple = `import { expect, it } from "vitest"\nit("conditional case", () => { expect(1).toBe(1) })\n`
+  const conditional = fixtureRepo("scriptum-proof-conditional-")
+  writeProofSetup(conditional)
+  conditional.write("vitest.config.ts", provenConfig("dom", `process.env.SCRIPTUM_TEST_POSTGRES_CONTAINER ? "node" : "happy-dom"`))
+  conditional.write(DOM_FIXTURE_FILE, simple)
+  const conditionalSha = conditional.commit("conditional runtime same sha")
+  const conditionalInventory = fixtureInventory(conditional.repo, conditionalSha)
+  expect(entryRuntime(conditionalInventory.tests[0])).toBe("happy-dom")
+  expect(conditionalInventory.tests[0]!.project).toBe("dom")
+  const conditionalDir = join(conditional.repo, "test-results")
+  const runBoth = (env: NodeJS.ProcessEnv) => {
+    runProvenFixture(conditional.repo, "dom", 1, "16", [DOM_FIXTURE_FILE], env)
+    runProvenFixture(conditional.repo, "dom", 1, "18", [DOM_FIXTURE_FILE], env)
+    return (["16", "18"] as const).map(postgres => summarizeResult(proofRowFor("dom", [DOM_FIXTURE_FILE], postgres), conditionalDir, conditional.repo))
+  }
+  const positiveRows = runBoth({})
+  expect(validateRuntimeProofs(positiveRows, conditionalDir, conditionalInventory)).toEqual([])
+  expect(compareWithBase(positiveRows, conditionalInventory, [], conditionalInventory).errors).toEqual([])
+
+  const negativeRows = runBoth({ SCRIPTUM_TEST_POSTGRES_CONTAINER: "container" })
+  expect(compareWithBase(negativeRows, conditionalInventory, [], conditionalInventory).errors).toEqual([])
+  const divergent = validateRuntimeProofs(negativeRows, conditionalDir, conditionalInventory)
+  for (const filename of [resultFile("dom", 1, "16"), resultFile("dom", 1, "18")]) {
+    expect(divergent.some(error => error.includes("disagrees with candidate inventory") && error.includes(filename))).toBe(true)
+  }
+
+  runProvenFixture(conditional.repo, "dom", 1, "16", [DOM_FIXTURE_FILE], {})
+  runProvenFixture(conditional.repo, "dom", 1, "18", [DOM_FIXTURE_FILE], { SCRIPTUM_TEST_POSTGRES_CONTAINER: "container" })
+  const oneRow = ["16", "18"].map(postgres => summarizeResult(proofRowFor("dom", [DOM_FIXTURE_FILE], postgres), conditionalDir, conditional.repo))
+  const oneDivergence = validateRuntimeProofs(oneRow, conditionalDir, conditionalInventory)
+  expect(oneDivergence.some(error => error.includes("disagrees with candidate inventory") && error.includes(resultFile("dom", 1, "18")))).toBe(true)
+  expect(oneDivergence.every(error => !error.includes(resultFile("dom", 1, "16")))).toBe(true)
+
+  const control = fixtureRepo("scriptum-proof-control-")
+  writeProofSetup(control)
+  control.write("vitest.config.ts", provenConfig("postgres", `"node"`))
+  control.write(FIXTURE_FILE, simple)
+  const controlSha = control.commit("unconditional node control")
+  const controlInventory = fixtureInventory(control.repo, controlSha)
+  expect(entryRuntime(controlInventory.tests[0])).toBe("node")
+  const controlDir = join(control.repo, "test-results")
+  runProvenFixture(control.repo, "postgres", 1, "16", [FIXTURE_FILE], { SCRIPTUM_TEST_POSTGRES_CONTAINER: "container" })
+  runProvenFixture(control.repo, "postgres", 1, "18", [FIXTURE_FILE], { SCRIPTUM_TEST_POSTGRES_CONTAINER: "container" })
+  const controlRows = ["16", "18"].map(postgres => summarizeResult(proofRow([FIXTURE_FILE], postgres), controlDir, control.repo))
+  expect(validateRuntimeProofs(controlRows, controlDir, controlInventory)).toEqual([])
+})
+
+it("validates runtime proofs for skipped files, staleness, duplication, mixing, invalid values and source divergence", () => {
+  const secondFile = "test/a03-operation-identity.test.ts"
+  const simple = (title: string) => `import { expect, it } from "vitest"\nit("${title}", () => { expect(1).toBe(1) })\n`
+  const fixture = fixtureRepo("scriptum-proof-artifacts-")
+  writeProofSetup(fixture)
+  fixture.write("vitest.config.ts", provenConfig("postgres", `"node"`))
+  fixture.write(FIXTURE_FILE, simple("proof case one"))
+  fixture.write(secondFile, simple("proof case two"))
+  const sha = fixture.commit("proof artifacts fixture")
+  const inventory = fixtureInventory(fixture.repo, sha)
+  const directory = join(fixture.repo, "test-results")
+  runProvenFixture(fixture.repo, "postgres", 1, "16", [FIXTURE_FILE, secondFile])
+  runProvenFixture(fixture.repo, "postgres", 1, "18", [FIXTURE_FILE, secondFile])
+  const rows = ["16", "18"].map(postgres => summarizeResult(proofRow([FIXTURE_FILE, secondFile], postgres), directory, fixture.repo))
+  expect(validateRuntimeProofs(rows, directory, inventory)).toEqual([])
+
+  const pg18ProofPath = join(directory, runtimeProofFile(resultFile("postgres", 1, "18")))
+  const pg18ResultPath = join(directory, resultFile("postgres", 1, "18"))
+  const originalProof = JSON.parse(readFileSync(pg18ProofPath, "utf8")) as { version: number; project: string; shard: number; postgres?: string; result: string; resultDigest: string; files: Array<{ file: string; runtime: string }> }
+  const originalResult = readFileSync(pg18ResultPath, "utf8")
+  const restoreProof = () => writeFileSync(pg18ProofPath, JSON.stringify(originalProof))
+  const restoreResult = () => writeFileSync(pg18ResultPath, originalResult)
+  const invalid = (change: (proof: typeof originalProof) => void) => {
+    const copy = structuredClone(originalProof)
+    change(copy)
+    writeFileSync(pg18ProofPath, JSON.stringify(copy))
+    return validateRuntimeProofs(rows, directory, inventory)
+  }
+
+  const mismatchInventory: TestInventory = {
+    ...inventory,
+    tests: inventory.tests.map(test => test.file === secondFile ? { ...test, runtime: "happy-dom" } : test),
+  }
+  const divergence = validateRuntimeProofs(rows, directory, mismatchInventory)
+  expect(divergence.some(error => error.includes("disagrees with candidate inventory") && error.includes(secondFile))).toBe(true)
+  expect(divergence.every(error => !error.includes(FIXTURE_FILE))).toBe(true)
+
+  rmSync(pg18ProofPath)
+  const missingProof = validateRuntimeProofs(rows, directory, inventory)
+  expect(missingProof.some(error => error.includes("missing runtime proof") && error.includes(runtimeProofFile(resultFile("postgres", 1, "18"))))).toBe(true)
+  restoreProof()
+
+  const changedReport = JSON.parse(originalResult) as { startTime: number }
+  changedReport.startTime += 1
+  writeFileSync(pg18ResultPath, JSON.stringify(changedReport))
+  const stale = validateRuntimeProofs(rows, directory, inventory)
+  expect(stale.some(error => error.includes("stale") || error.includes("digest"))).toBe(true)
+  restoreResult()
+
+  expect(invalid(proof => { proof.files[0]!.runtime = "mystery" }).some(error => error.includes("invalid runtime value") && error.includes("mystery"))).toBe(true)
+  expect(invalid(proof => { proof.files.push(structuredClone(proof.files[0]!)) }).some(error => error.includes("duplicate file entry"))).toBe(true)
+  expect(invalid(proof => { proof.files.push({ file: "test/c05-event-cursor.test.ts", runtime: "node" }) }).some(error => error.includes("unexpected file"))).toBe(true)
+  expect(invalid(proof => { proof.shard = 2 }).some(error => error.includes("shard") && error.includes("does not match"))).toBe(true)
+  expect(invalid(proof => { proof.files = proof.files.filter(item => item.file !== secondFile) }).some(error => error.includes("missing file") && error.includes(secondFile))).toBe(true)
+  expect(invalid(proof => { proof.version = 2 }).some(error => error.includes("invalid runtime proof"))).toBe(true)
+  restoreProof()
+
+  const skipRepo = fixtureRepo("scriptum-proof-skipped-")
+  writeProofSetup(skipRepo)
+  skipRepo.write("vitest.config.ts", provenConfig("postgres", `"node"`))
+  skipRepo.write(FIXTURE_FILE, `import { expect, it } from "vitest"\nit.skip("skipped proof case", () => { expect(1).toBe(1) })\n`)
+  const skipSha = skipRepo.commit("skipped runtime proof fixture")
+  const skipInventory = fixtureInventory(skipRepo.repo, skipSha)
+  const skipDir = join(skipRepo.repo, "test-results")
+  runProvenFixture(skipRepo.repo, "postgres", 1, "16", [FIXTURE_FILE])
+  runProvenFixture(skipRepo.repo, "postgres", 1, "18", [FIXTURE_FILE])
+  const skipDeclarations: ExpectedTestException[] = [{ project: "postgres", file: FIXTURE_FILE, groups: [], title: "skipped proof case", reason: "fully skipped fixture" }]
+  const skipRows = ["16", "18"].map(postgres => summarizeResult(proofRow([FIXTURE_FILE], postgres), skipDir, skipRepo.repo, skipDeclarations))
+  expect(skipRows.every(row => row.skipped === 1 && row.errors.length === 0)).toBe(true)
+  expect(validateRuntimeProofs(skipRows, skipDir, skipInventory)).toEqual([])
+  for (const postgres of ["16", "18"]) {
+    const proof = JSON.parse(readFileSync(join(skipDir, runtimeProofFile(resultFile("postgres", 1, postgres))), "utf8")) as { files: Array<{ file: string; runtime: string }> }
+    expect(proof.files).toEqual([{ file: FIXTURE_FILE, runtime: "node" }])
+  }
 })
 
 it("CI concurrency uses per-PR cancellation only on pull requests and unique runs elsewhere", () => {

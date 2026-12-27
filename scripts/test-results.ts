@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { existsSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import {
   databaseProjects, databaseEnabled, environmentOf, expectedRemovals, expectedSkips, postgresVersions, projectNames,
@@ -740,6 +741,130 @@ export function compareCandidateInventory(rows: ResultSummary[], inventory: Test
     lines.push(`Candidate inventory as next base (${inventory.ref.slice(0, 12)}): ${inventory.tests.length} cases in ${files.size} files matches discovered cases (executed and declared skips/todos).`)
   }
   return { errors, lines }
+}
+
+export interface RuntimeProofFile {
+  version: 1
+  project: ProjectName
+  shard: number
+  postgres?: string
+  result: string
+  resultDigest: string
+  files: Array<{ file: string; runtime: string }>
+}
+
+export const runtimeProofFile = (filename: string): string => filename.replace(/\.json$/, ".runtime.json")
+
+/** Validates the per-invocation execution runtime proof and its agreement with the candidate inventory. */
+export function validateRuntimeProofs(
+  rows: ResultSummary[],
+  directory: string,
+  candidateInventory?: TestInventory,
+): string[] {
+  const errors: string[] = []
+  const inventoryRuntimeByFile = new Map<string, string>()
+  if (candidateInventory) {
+    for (const item of candidateInventory.tests) {
+      const identity = parseIdentity(item)
+      if (!identity) continue
+      const runtime = (item as { runtime?: unknown }).runtime
+      if (knownRuntime(runtime) && !inventoryRuntimeByFile.has(identity.file)) {
+        inventoryRuntimeByFile.set(identity.file, runtime)
+      }
+    }
+  }
+  for (const row of rows) {
+    const proofName = runtimeProofFile(row.filename)
+    const proofPath = join(directory, proofName)
+    let raw: unknown
+    try {
+      raw = JSON.parse(readFileSync(proofPath, "utf8")) as unknown
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      errors.push(code === "ENOENT" ? `missing runtime proof: ${proofName}` : `unreadable runtime proof: ${proofName}: ${String(error)}`)
+      continue
+    }
+    if (typeof raw !== "object" || raw === null) {
+      errors.push(`invalid runtime proof: ${proofName}`)
+      continue
+    }
+    const proof = raw as {
+      version?: unknown; project?: unknown; shard?: unknown; postgres?: unknown
+      result?: unknown; resultDigest?: unknown; files?: unknown
+    }
+    if (proof.version !== 1) errors.push(`invalid runtime proof version in ${proofName}`)
+    if (proof.project !== row.project) {
+      errors.push(`runtime proof project ${JSON.stringify(proof.project)} does not match ${row.project}: ${proofName}`)
+    }
+    if (proof.shard !== row.shard) {
+      errors.push(`runtime proof shard ${JSON.stringify(proof.shard)} does not match shard ${row.shard}: ${proofName}`)
+    }
+    if (proof.postgres !== row.postgres) {
+      errors.push(`runtime proof PostgreSQL ${JSON.stringify(proof.postgres)} does not match ${row.postgres ?? "none"}: ${proofName}`)
+    }
+    if (proof.result !== row.filename) {
+      errors.push(`runtime proof result ${JSON.stringify(proof.result)} does not match ${row.filename}: ${proofName}`)
+    }
+    const resultPath = join(directory, row.filename)
+    if (existsSync(resultPath)) {
+      const digest = createHash("sha256").update(readFileSync(resultPath)).digest("hex")
+      if (typeof proof.resultDigest !== "string" || proof.resultDigest !== digest) {
+        errors.push(`runtime proof does not match current result (stale or tampered): ${proofName}`)
+      }
+    } else {
+      errors.push(`runtime proof cannot bind to missing result: ${proofName}`)
+    }
+    if (!Array.isArray(proof.files)) {
+      errors.push(`invalid runtime proof files in ${proofName}`)
+      continue
+    }
+    const expectedFiles = new Set(row.files)
+    const seen = new Map<string, number>()
+    const proofRuntimeByFile = new Map<string, string>()
+    for (const entry of proof.files) {
+      if (typeof entry !== "object" || entry === null) {
+        errors.push(`invalid runtime proof file entry in ${proofName}`)
+        continue
+      }
+      const record = entry as { file?: unknown; runtime?: unknown }
+      const file = record.file
+      if (typeof file !== "string" || file.length === 0 || file.startsWith("/") ||
+          /^[A-Za-z]:\//.test(file) || file.startsWith("../")) {
+        errors.push(`invalid runtime proof file path ${JSON.stringify(file)} in ${proofName}`)
+        continue
+      }
+      const runtime = record.runtime
+      if (!knownRuntime(runtime)) {
+        errors.push(`invalid runtime value ${JSON.stringify(runtime)} for file ${file} in ${proofName}`)
+      } else if (!proofRuntimeByFile.has(file)) {
+        proofRuntimeByFile.set(file, runtime)
+      }
+      const previous = seen.get(file) ?? 0
+      seen.set(file, previous + 1)
+      if (previous === 0 && !expectedFiles.has(file)) {
+        errors.push(`runtime proof has unexpected file ${file} for ${row.project} shard ${row.shard}${row.postgres ? ` PostgreSQL ${row.postgres}` : ""}: ${proofName}`)
+      }
+      if (previous === 1) {
+        errors.push(`runtime proof has duplicate file entry ${file}: ${proofName}`)
+      }
+    }
+    for (const file of expectedFiles) {
+      if ((seen.get(file) ?? 0) === 0) {
+        errors.push(`runtime proof is missing file ${file}: ${proofName}`)
+      }
+    }
+    if (candidateInventory) {
+      for (const [file, runtime] of proofRuntimeByFile) {
+        if (!expectedFiles.has(file)) continue
+        const inventoryRuntime = inventoryRuntimeByFile.get(file)
+        if (inventoryRuntime !== undefined && inventoryRuntime !== runtime) {
+          const suffix = row.postgres ? ` PostgreSQL ${row.postgres}` : ""
+          errors.push(`runtime proof disagrees with candidate inventory for file ${file}: proof ${runtime}, inventory ${inventoryRuntime} (${row.project} shard ${row.shard}${suffix}, ${row.filename})`)
+        }
+      }
+    }
+  }
+  return errors
 }
 
 export function summarizeResult(

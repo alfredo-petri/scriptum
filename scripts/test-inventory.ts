@@ -38,7 +38,10 @@ function archive(commit: string, directory: string, root: string, nodeModules: s
 }
 
 function collectConfig(directory: string, configName: string): { modules: string[]; tests: Array<{ file: string; groups: string[]; title: string; project?: string; runtime?: string }> } {
-  const run = spawnSync(process.execPath, [worker, configName], { cwd: directory, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  delete env.SCRIPTUM_TEST_RUNTIME_DIR
+  delete env.SCRIPTUM_TEST_RUNTIME_ROOT
+  const run = spawnSync(process.execPath, [worker, configName], { cwd: directory, encoding: "utf8", env, maxBuffer: 16 * 1024 * 1024 })
   if (run.error) throw new Error(`inventory worker failed for ${configName}: ${run.error.message}`)
   if (run.status !== 0) throw new Error(`inventory collection failed for ${configName}: ${(run.stderr || run.stdout).trim()}`)
   if (!run.stdout.trim()) throw new Error(`inventory worker produced no output for ${configName}`)
