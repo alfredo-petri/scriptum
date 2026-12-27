@@ -193,12 +193,16 @@ export function compareWithBase(rows: ResultSummary[], inventory: TestInventory 
   }
   const current = new Set<string>()
   for (const row of rows) for (const test of row.discovered) current.add(`${test.file} :: ${test.test}`)
+  const missingFiles = new Set(rows
+    .filter(row => row.errors.some(error => error.startsWith("missing result:") || error.startsWith("unreadable result:")))
+    .flatMap(row => row.files))
   const base = new Set(inventory.tests.map(test => `${test.file} :: ${test.name}`))
   const added = [...current].filter(key => !base.has(key))
   const expected: string[] = []
   for (const key of [...base].sort()) {
     if (current.has(key)) continue
     const [file = "", name = ""] = key.split(" :: ")
+    if (missingFiles.has(file)) continue
     const declared = expectedRemovals.find(entry =>
       entry.file === file && entry.test === name && entry.reason.trim().length > 0 &&
       (projectOf(file) === undefined || projectOf(file) === entry.project))
