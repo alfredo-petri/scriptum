@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import type { TestInventory } from "./test-results.ts"
@@ -53,22 +53,20 @@ export default defineConfig({ test: {
   testTimeout: 30_000, hookTimeout: 60_000,
 } })
 `)
-  const outputFile = join(directory, ".vitest-list.json")
   const run = spawnSync(process.execPath, [
-    join(root, "node_modules", "vitest", "vitest.mjs"), "list", "-c", config, `--json=${outputFile}`,
+    join(root, "node_modules", "vitest", "vitest.mjs"), "list", "-c", config, "--json",
   ], { cwd: directory, encoding: "utf8" })
   if (run.status !== 0) throw new Error(`vitest list failed in ${directory}: ${run.stderr || run.stdout}`)
-  const listed = JSON.parse(readFileSync(outputFile, "utf8")) as Array<{ name: string; file: string }>
+  const listed = JSON.parse(run.stdout) as Array<{ name: string; file: string }>
   const normalized = listed.map(entry => ({
     file: relative(directory, entry.file).split(sep).join("/"),
     name: entry.name,
   }))
-  const docsFile = join(directory, ".vitest-docs-list.json")
   const docs = spawnSync(process.execPath, [
-    join(root, "node_modules", "vitest", "vitest.mjs"), "list", "-c", docsConfig, `--json=${docsFile}`,
+    join(root, "node_modules", "vitest", "vitest.mjs"), "list", "-c", docsConfig, "--json",
   ], { cwd: directory, encoding: "utf8" })
   if (docs.status !== 0) throw new Error(`vitest docs list failed in ${directory}: ${docs.stderr || docs.stdout}`)
-  const docsListed = JSON.parse(readFileSync(docsFile, "utf8")) as Array<{ name: string; file: string }>
+  const docsListed = JSON.parse(docs.stdout) as Array<{ name: string; file: string }>
   for (const entry of docsListed) {
     normalized.push({ file: relative(directory, entry.file).split(sep).join("/"), name: entry.name })
   }
