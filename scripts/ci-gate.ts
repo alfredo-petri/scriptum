@@ -1,7 +1,7 @@
 import { appendFileSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import {
-  compareWithBase, expectedResults, markdownSummary, readInventory, resultDirectory, summarizeResult,
+  compareCandidateInventory, compareWithBase, expectedResults, markdownSummary, readInventory, resultDirectory, summarizeResult,
   type ResultSummary, type TestInventory,
 } from "./test-results.ts"
 
@@ -37,6 +37,14 @@ try {
 }
 const compared = compareWithBase(rows, baseInventory)
 errors.push(...compared.errors)
+let candidateInventory: TestInventory | undefined
+try {
+  candidateInventory = readInventory(join(directory, "results-candidate-inventory.json"))
+} catch {
+  candidateInventory = undefined
+}
+const candidate = compareCandidateInventory(rows, candidateInventory)
+errors.push(...candidate.errors)
 
 const status = errors.length === 0 ? "success" : "failure"
 const lines = [
@@ -44,7 +52,7 @@ const lines = [
   "",
   `Required jobs: ${needed.length ? needed.map(job => `${job}=${needs[job]?.result ?? "missing"}`).join(", ") : "missing"}`,
   "",
-  markdownSummary(rows, errors, compared.lines),
+  markdownSummary(rows, errors, [...compared.lines, ...candidate.lines]),
 ]
 const markdown = `${lines.join("\n")}\n`
 console.log(markdown)

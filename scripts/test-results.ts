@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs"
-import { join, relative, resolve, sep } from "node:path"
+import { join, resolve } from "node:path"
 import {
   databaseProjects, databaseEnabled, expectedRemovals, expectedSkips, postgresVersions, projectNames, projects,
   resultFile, shards, type ProjectName,
@@ -56,6 +56,7 @@ export interface ResultSummary extends ExpectedResult {
   failed: RejectedTest[]
   declaredSkips: RejectedTest[]
   discovered: Array<{ file: string; test: string }>
+  executed: Array<{ file: string; test: string }>
   reportedFiles: string[]
   errors: string[]
 }
@@ -91,13 +92,14 @@ export function localCommand(project: ProjectName, file: string): string {
   return `pnpm test:${project} ${file}`
 }
 
-const normalize = (path: string) => {
-  const posix = path.split(sep).join("/")
-  if (posix.startsWith("test/")) return posix
-  const marker = "/test/"
-  const index = posix.lastIndexOf(marker)
-  if (index >= 0) return posix.slice(index + 1)
-  return relative(root, path).split(sep).join("/")
+/** Relative to the effective checkout root; already-relative paths stay whole, including docs and nested folders. */
+export function normalizeResultPath(path: string, checkoutRoot: string = root): string {
+  const value = path.replaceAll("\\", "/")
+  if (!value.startsWith("/") && !/^[A-Za-z]:\//.test(value)) return value.startsWith("./") ? value.slice(2) : value
+  const base = checkoutRoot.replaceAll("\\", "/").replace(/\/+$/, "")
+  if (value === base) return ""
+  if (value.startsWith(`${base}/`)) return value.slice(base.length + 1)
+  return value
 }
 const formatSeconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`
 
@@ -254,11 +256,69 @@ export function compareWithBase(rows: ResultSummary[], inventory: TestInventory 
   return { errors, lines }
 }
 
-export function summarizeResult(expected: ExpectedResult, directory: string): ResultSummary {
+export function compareCandidateInventory(rows: ResultSummary[], inventory: TestInventory | undefined): {
+  errors: string[]
+  lines: string[]
+} {
+  const errors: string[] = []
+  const lines: string[] = []
+  if (!inventory) {
+    errors.push("missing candidate test inventory: results-candidate-inventory.json")
+    return { errors, lines }
+  }
+  const candidate = countsOf(inventory.tests.map(test => ({ file: test.file, test: test.name })))
+  const candidateScopes = new Map<string, CountMap>()
+  for (const entry of candidate.values()) {
+    const project = projectNames.find(name => projects[name].includes(entry.file))
+    const shard = project ? shards[project].findIndex(list => list.includes(entry.file)) + 1 : 0
+    if (!project || shard <= 0) {
+      errors.push(`candidate inventory test is not mapped to a project or shard: ${entry.file}: ${entry.test}`)
+      continue
+    }
+    const key = `${project}|${shard}`
+    const map = candidateScopes.get(key) ?? new Map()
+    map.set(caseKey(entry.file, entry.test), { ...entry })
+    candidateScopes.set(key, map)
+  }
+  const rowsByScope = new Map<string, ResultSummary[]>()
+  for (const row of rows) {
+    const key = `${row.project}|${row.shard}`
+    rowsByScope.set(key, [...(rowsByScope.get(key) ?? []), row])
+  }
+  for (const [scopeKey, scopeRows] of [...rowsByScope].sort(([a], [b]) => a.localeCompare(b))) {
+    const [project = scopeRows[0]!.project] = scopeKey.split("|")
+    const envs: Array<string | undefined> = databaseEnabled(project as ProjectName) ? [...postgresVersions] : [undefined]
+    for (const env of envs) {
+      const row = scopeRows.find(item => item.postgres === env)
+      if (!row) continue
+      if (row.errors.some(error => /^(?:missing result:|unreadable result:|missing file |unexpected file |duplicate file )/.test(error))) continue
+      const executed = countsOf(row.executed)
+      const candidateCounts = candidateScopes.get(scopeKey) ?? new Map()
+      const keys = new Set([...candidateCounts.keys(), ...executed.keys()])
+      for (const key of [...keys].sort()) {
+        const fromCandidate = candidateCounts.get(key)
+        const fromExecuted = executed.get(key)
+        const left = fromCandidate?.count ?? 0
+        const right = fromExecuted?.count ?? 0
+        if (left !== right) {
+          const entry = fromCandidate ?? fromExecuted!
+          errors.push(`candidate inventory differs from executed cases in ${row.project} shard ${row.shard}${env ? ` PostgreSQL ${env}` : ""}: ${entry.file}: ${entry.test} candidate ${left}, executed ${right}`)
+        }
+      }
+    }
+  }
+  if (errors.length === 0) {
+    const files = new Set(inventory.tests.map(test => test.file))
+    lines.push(`Candidate inventory as next base (${inventory.ref.slice(0, 12)}): ${inventory.tests.length} cases in ${files.size} files matches executed cases.`)
+  }
+  return { errors, lines }
+}
+
+export function summarizeResult(expected: ExpectedResult, directory: string, checkoutRoot: string = root): ResultSummary {
   const file = join(directory, expected.filename)
   const errors: string[] = []
   const base: ResultSummary = {
-    ...expected, tests: 0, failures: 0, skipped: 0, durationMs: 0, failed: [], declaredSkips: [], discovered: [], reportedFiles: [], errors,
+    ...expected, tests: 0, failures: 0, skipped: 0, durationMs: 0, failed: [], declaredSkips: [], discovered: [], executed: [], reportedFiles: [], errors,
   }
   let report: TestReport | undefined
   try {
@@ -269,7 +329,7 @@ export function summarizeResult(expected: ExpectedResult, directory: string): Re
   }
   if (!report) return base
   const fileResults = report.testResults ?? []
-  const actualFiles = fileResults.map(result => normalize(result.name)).sort()
+  const actualFiles = fileResults.map(result => normalizeResultPath(result.name, checkoutRoot)).sort()
   const wanted = [...expected.files].sort()
   const reportedCounts = new Map<string, number>()
   for (const name of actualFiles) reportedCounts.set(name, (reportedCounts.get(name) ?? 0) + 1)
@@ -282,19 +342,24 @@ export function summarizeResult(expected: ExpectedResult, directory: string): Re
   const failed: RejectedTest[] = []
   const declaredSkips: RejectedTest[] = []
   const discovered: Array<{ file: string; test: string }> = []
+  const executed: Array<{ file: string; test: string }> = []
   let skipped = 0
   let passed = 0
   let failedCount = 0
   for (const result of fileResults) {
-    const relativeFile = normalize(result.name)
+    const relativeFile = normalizeResultPath(result.name, checkoutRoot)
     const command = localCommand(expected.project, relativeFile)
     const assertions = result.assertionResults ?? []
     for (const assertion of assertions) {
       const name = assertion.fullName ?? assertion.title ?? relativeFile
       discovered.push({ file: relativeFile, test: name })
-      if (assertion.status === "passed") passed += 1
-      else if (assertion.status === "failed") failedCount += 1
-      else {
+      if (assertion.status === "passed") {
+        passed += 1
+        executed.push({ file: relativeFile, test: name })
+      } else if (assertion.status === "failed") {
+        failedCount += 1
+        executed.push({ file: relativeFile, test: name })
+      } else {
         skipped += 1
         const declared = expectedSkips.find(entry =>
           entry.project === expected.project && entry.file === relativeFile && entry.test === name && entry.reason.trim().length > 0)
@@ -322,7 +387,7 @@ export function summarizeResult(expected: ExpectedResult, directory: string): Re
   const end = fileResults.reduce((max, result) => Math.max(max, result.endTime ?? 0), 0)
   const start = report.startTime ?? fileResults.reduce((min, result) => Math.min(min, result.startTime ?? Infinity), Infinity)
   const durationMs = Number.isFinite(start) && end > start ? end - start : 0
-  return { ...base, tests, failures, skipped, durationMs, failed, declaredSkips, discovered, reportedFiles: actualFiles }
+  return { ...base, tests, failures, skipped, durationMs, failed, declaredSkips, discovered, executed, reportedFiles: actualFiles }
 }
 
 export function markdownSummary(rows: ResultSummary[], errors: string[] = [], notes: string[] = []): string {

@@ -96,6 +96,9 @@ jobs:
       - name: Base test inventory
         if: matrix.postgres == '18' && matrix.shard == 1
         run: node scripts/test-inventory.ts base "${{ github.event.pull_request.base.sha || github.event.before }}" test-results/results-base-inventory.json
+      - name: Candidate test inventory
+        if: matrix.postgres == '18' && matrix.shard == 1
+        run: node scripts/test-inventory.ts candidate test-results/results-candidate-inventory.json
       - name: Run postgres shard ${{ matrix.shard }} on PostgreSQL ${{ matrix.postgres }}
         run: node scripts/test-shard.ts postgres ${{ matrix.shard }} --postgres ${{ matrix.postgres }}
         env:
@@ -115,6 +118,12 @@ jobs:
         with:
           name: results-base-inventory
           path: test-results/results-base-inventory.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.postgres == '18' && matrix.shard == 1
+        with:
+          name: results-candidate-inventory
+          path: test-results/results-candidate-inventory.json
           if-no-files-found: error
   executor:
     name: Executor on AI SDK 7.1.16 + dom (PostgreSQL ${{ matrix.postgres }})

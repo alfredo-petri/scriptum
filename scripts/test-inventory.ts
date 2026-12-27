@@ -87,15 +87,17 @@ export function collectBaseInventory(baseRef: string, options: CollectBaseOption
 }
 
 function cli(args: string[]): void {
-  const [command, baseRef, output] = args
-  if (command !== "base" || !baseRef || !output) {
-    console.error("usage: node scripts/test-inventory.ts base <base-ref> <output-file>")
+  const [command, ...rest] = args
+  const ref = command === "base" ? rest[0] : command === "candidate" ? "HEAD" : undefined
+  const output = command === "base" ? rest[1] : command === "candidate" ? rest[0] : undefined
+  if (!ref || !output) {
+    console.error("usage: node scripts/test-inventory.ts base <base-ref> <output-file>\n       node scripts/test-inventory.ts candidate <output-file>")
     process.exit(2)
   }
-  const inventory = collectBaseInventory(baseRef)
+  const inventory = collectBaseInventory(ref)
   mkdirSync(dirname(resolve(output)), { recursive: true })
   writeFileSync(resolve(output), `${JSON.stringify(inventory, null, 2)}\n`)
-  console.log(`Base inventory: ${inventory.ref.slice(0, 12)}, ${inventory.tests.length} tests`)
+  console.log(`${command === "candidate" ? "Candidate" : "Base"} inventory: ${inventory.ref.slice(0, 12)}, ${inventory.tests.length} tests`)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) cli(process.argv.slice(2))

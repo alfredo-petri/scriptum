@@ -1,15 +1,16 @@
 import { execFileSync, spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, relative, resolve, sep } from "node:path"
+import { join, resolve } from "node:path"
 import { afterEach, expect, it } from "vitest"
 import { collectBaseInventory } from "../scripts/test-inventory.ts"
 import { planChanged, planFileCount } from "../scripts/test-change-plan.ts"
 import {
-  compareWithBase, expectedResults, summarizeResult, type ExpectedResult, type TestInventory,
+  compareCandidateInventory, compareWithBase, expectedResults, normalizeResultPath, summarizeResult,
+  type ExpectedResult, type TestInventory,
 } from "../scripts/test-results.ts"
 import { discoverTestFiles } from "./project-guard.ts"
-import { postgresVersions, projectNames, projects, type ProjectName } from "./projects.ts"
+import { postgresVersions, projectNames, projects, shards, type ProjectName } from "./projects.ts"
 
 const root = resolve(import.meta.dirname, "..")
 const temps: string[] = []
@@ -69,16 +70,10 @@ function inventoryFrom(names: Record<string, string[]>): TestInventory {
   return { ref: "fixturebase000000", tests }
 }
 
-const normalize = (path: string) => {
-  const posix = path.split(sep).join("/")
-  if (posix.startsWith("test/")) return posix
-  const index = posix.lastIndexOf("/test/")
-  return index >= 0 ? posix.slice(index + 1) : relative(root, path).split(sep).join("/")
-}
-
 function readFixture(directory: string, entry: ExpectedResult): FixtureReport {
   return JSON.parse(readFileSync(join(directory, entry.filename), "utf8")) as FixtureReport
 }
+const localName = (path: string) => normalizeResultPath(path, root)
 function writeFixtureReport(directory: string, entry: ExpectedResult, report: FixtureReport) {
   const assertions = report.testResults.flatMap(item => item.assertionResults)
   report.numTotalTests = assertions.length
@@ -95,7 +90,7 @@ function expectedEntry(file: string, postgres?: string): ExpectedResult {
 }
 function mutateFile(directory: string, entry: ExpectedResult, file: string, change: (assertions: FixtureAssertion[]) => FixtureAssertion[]) {
   const report = readFixture(directory, entry)
-  const result = report.testResults.find(item => normalize(item.name) === file)
+  const result = report.testResults.find(item => localName(item.name) === file)
   if (!result) throw new Error(`file absent in fixture: ${file}`)
   result.assertionResults = change(result.assertionResults)
   writeFixtureReport(directory, entry, report)
@@ -169,7 +164,7 @@ it("rejects whole files missing or duplicated and missing result artifacts", () 
   const names = writeFixture(directory)
   const entry = expectedEntry("test/c01-public-content.test.ts", "18")
   const report = readFixture(directory, entry)
-  report.testResults = report.testResults.filter(item => normalize(item.name) !== "test/c01-public-content.test.ts")
+  report.testResults = report.testResults.filter(item => localName(item.name) !== "test/c01-public-content.test.ts")
   writeFixtureReport(directory, entry, report)
   let evaluated = evaluate(directory, inventoryFrom(names))
   expect(evaluated.errors.some(error => error.includes("missing file") && error.includes("test/c01-public-content.test.ts"))).toBe(true)
@@ -178,7 +173,7 @@ it("rejects whole files missing or duplicated and missing result artifacts", () 
   writeFixture(duplicateDir)
   const dupEntry = expectedEntry("test/c01-public-content.test.ts", "16")
   const dupReport = readFixture(duplicateDir, dupEntry)
-  const duplicate = dupReport.testResults.find(item => normalize(item.name) === "test/c01-public-content.test.ts")!
+  const duplicate = dupReport.testResults.find(item => localName(item.name) === "test/c01-public-content.test.ts")!
   dupReport.testResults.push({ ...duplicate, assertionResults: duplicate.assertionResults.map(item => ({ ...item })) })
   writeFixtureReport(duplicateDir, dupEntry, dupReport)
   evaluated = evaluate(duplicateDir, inventoryFrom(names))
@@ -337,6 +332,116 @@ it("test:changed preserves docs and normal test selections and prints the plan w
   expect(printed.needsDirected).toBe(true)
   expect(printed.selections).toEqual([{ project: "docs", files: [...projects.docs].sort() }])
   expect(cli.stdout).not.toContain("RUN  v")
+})
+
+it("normalizes report paths against the effective checkout root without collapsing same-suffix paths", () => {
+  const directory = tempDir()
+  const checkoutRoot = join(tempDir("checkout-"), "scriptum")
+  const files = [
+    "src/test/probe.spec.mts",
+    "scripts/test/probe.spec.ts",
+    "src/test/shared.test.ts",
+    "scripts/test/shared.test.ts",
+    "test/integration/deep/nested.test.ts",
+    "test/docs/naming.test.ts",
+  ]
+  const expected: ExpectedResult = { project: "node", shard: 1, filename: "normalize.json", files }
+  const writeProbe = (entries: Array<[string, string]>) => {
+    const testResults: FixtureFile[] = entries.map(([name, file]) => ({
+      name,
+      status: "passed",
+      startTime: 1,
+      endTime: 2,
+      message: "",
+      assertionResults: [{ fullName: `case ${file}`, title: `case ${file}`, status: "passed", duration: 1 }],
+    }))
+    const report: FixtureReport = {
+      numTotalTests: entries.length, numPassedTests: entries.length, numFailedTests: 0, numPendingTests: 0,
+      numTodoTests: 0, success: true, startTime: 1, testResults,
+    }
+    writeFileSync(join(directory, expected.filename), JSON.stringify(report))
+  }
+  writeProbe([
+    [join(checkoutRoot, "src/test/probe.spec.mts"), "src/test/probe.spec.mts"],
+    ["scripts/test/probe.spec.ts", "scripts/test/probe.spec.ts"],
+    ["src/test/shared.test.ts", "src/test/shared.test.ts"],
+    [join(checkoutRoot, "scripts/test/shared.test.ts"), "scripts/test/shared.test.ts"],
+    [join(checkoutRoot, "test/integration/deep/nested.test.ts"), "test/integration/deep/nested.test.ts"],
+    ["test/docs/naming.test.ts", "test/docs/naming.test.ts"],
+  ])
+  const clean = summarizeResult(expected, directory, checkoutRoot)
+  expect(clean.errors).toEqual([])
+  expect(clean.reportedFiles).toEqual([...files].sort())
+  expect(clean.discovered.map(item => item.file).sort()).toEqual([...files].sort())
+  expect(normalizeResultPath("/other/checkout/src/test/probe.spec.mts", checkoutRoot)).toBe("/other/checkout/src/test/probe.spec.mts")
+
+  writeProbe([
+    [join(checkoutRoot, "src/test/probe.spec.mts"), "src/test/probe.spec.mts"],
+    ["src/test/shared.test.ts", "src/test/shared.test.ts"],
+    [join(checkoutRoot, "scripts/test/shared.test.ts"), "scripts/test/shared.test.ts"],
+    [join(checkoutRoot, "test/integration/deep/nested.test.ts"), "test/integration/deep/nested.test.ts"],
+    ["test/docs/naming.test.ts", "test/docs/naming.test.ts"],
+  ])
+  const missing = summarizeResult(expected, directory, checkoutRoot)
+  expect(missing.errors.some(error => error.includes("missing file in node shard 1: scripts/test/probe.spec.ts"))).toBe(true)
+
+  writeProbe([
+    [join(checkoutRoot, "src/test/probe.spec.mts"), "src/test/probe.spec.mts"],
+    ["scripts/test/probe.spec.ts", "scripts/test/probe.spec.ts"],
+    [join(checkoutRoot, "scripts/test/probe.spec.ts"), "scripts/test/probe.spec.ts"],
+    ["src/test/shared.test.ts", "src/test/shared.test.ts"],
+    [join(checkoutRoot, "scripts/test/shared.test.ts"), "scripts/test/shared.test.ts"],
+    [join(checkoutRoot, "test/integration/deep/nested.test.ts"), "test/integration/deep/nested.test.ts"],
+    ["test/docs/naming.test.ts", "test/docs/naming.test.ts"],
+  ])
+  const duplicate = summarizeResult(expected, directory, checkoutRoot)
+  expect(duplicate.errors.some(error => error.includes("duplicate file in node shard 1: scripts/test/probe.spec.ts (2 results)"))).toBe(true)
+})
+
+it("candidate inventory as the next base matches executed cases without fixed counts and rejects drift", () => {
+  const directory = tempDir()
+  const names = writeFixture(directory)
+  const rows = expectedResults().map(entry => summarizeResult(entry, directory))
+  const baseInventory = inventoryFrom(names)
+  const inventory: TestInventory = { ref: "candidatefixture000000", tests: baseInventory.tests }
+  const clean = compareCandidateInventory(rows, inventory)
+  expect(clean.errors).toEqual([])
+  expect(clean.lines).toEqual([expect.stringContaining(`${inventory.tests.length} cases in ${new Set(inventory.tests.map(test => test.file)).size} files`)])
+  const missing = compareCandidateInventory(rows, {
+    ...inventory,
+    tests: inventory.tests.filter(test => !(test.file === "test/p18-teardown.test.ts" && test.name === P19)),
+  })
+  expect(missing.errors.some(error => error.includes(P19) && error.includes("candidate 0, executed 1"))).toBe(true)
+  const extra = compareCandidateInventory(rows, {
+    ...inventory,
+    tests: [...inventory.tests, { file: "test/p18-teardown.test.ts", name: P18 }],
+  })
+  expect(extra.errors.some(error => error.includes(P18) && error.includes("candidate 2, executed 1"))).toBe(true)
+  const unmapped = compareCandidateInventory(rows, {
+    ...inventory,
+    tests: [...inventory.tests, { file: "src/test/probe.spec.mts", name: "probe" }],
+  })
+  expect(unmapped.errors.some(error => error.includes("not mapped to a project or shard"))).toBe(true)
+  expect(compareCandidateInventory(rows, undefined).errors).toContain("missing candidate test inventory: results-candidate-inventory.json")
+})
+
+it("executor command and CI follow the project map without duplicating file lists", () => {
+  const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> }
+  expect(manifest.scripts["test:executor"]).toBe("vitest run --project executor")
+  expect(projects.executor).toEqual(shards.executor.flat())
+  expect(manifest.scripts["test:executor"]).not.toContain("test/")
+  const config = readFileSync(join(root, "vitest.config.ts"), "utf8")
+  expect(config).toContain("include: [...projects[name]]")
+  const listed = spawnSync(process.execPath, ["node_modules/vitest/vitest.mjs", "list", "--filesOnly", "--project", "executor"], {
+    cwd: root, encoding: "utf8",
+  })
+  expect(listed.status).toBe(0)
+  const listedFiles = listed.stdout.trim().split("\n").map(line => line.replace(/^\[[^\]]+\]\s+/, "")).sort()
+  expect(listedFiles).toEqual([...projects.executor].sort())
+  const ci = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8")
+  const latest = readFileSync(join(root, ".github", "workflows", "ai-latest.yml"), "utf8")
+  expect(ci).toContain("pnpm test:executor")
+  expect(latest).toContain("pnpm test:executor")
 })
 
 it("CI concurrency uses per-PR cancellation only on pull requests and unique runs elsewhere", () => {
