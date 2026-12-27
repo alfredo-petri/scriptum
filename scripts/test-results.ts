@@ -79,7 +79,14 @@ export function localCommand(project: ProjectName, file: string): string {
   return `pnpm test:${project} ${file}`
 }
 
-const normalize = (path: string) => relative(root, path).split(sep).join("/")
+const normalize = (path: string) => {
+  const posix = path.split(sep).join("/")
+  if (posix.startsWith("test/")) return posix
+  const marker = "/test/"
+  const index = posix.lastIndexOf(marker)
+  if (index >= 0) return posix.slice(index + 1)
+  return relative(root, path).split(sep).join("/")
+}
 const formatSeconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`
 
 export function readReport(file: string): TestReport {
