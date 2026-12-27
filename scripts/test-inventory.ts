@@ -57,6 +57,7 @@ export default defineConfig({ test: {
     join(root, "node_modules", "vitest", "vitest.mjs"), "list", "-c", config, "--json",
   ], { cwd: directory, encoding: "utf8" })
   if (run.status !== 0) throw new Error(`vitest list failed in ${directory}: ${run.stderr || run.stdout}`)
+  if (!run.stdout.trim()) throw new Error(`vitest list produced no JSON in ${directory} (status ${run.status}): ${run.stderr}`)
   const listed = JSON.parse(run.stdout) as Array<{ name: string; file: string }>
   const normalized = listed.map(entry => ({
     file: relative(directory, entry.file).split(sep).join("/"),
@@ -66,6 +67,7 @@ export default defineConfig({ test: {
     join(root, "node_modules", "vitest", "vitest.mjs"), "list", "-c", docsConfig, "--json",
   ], { cwd: directory, encoding: "utf8" })
   if (docs.status !== 0) throw new Error(`vitest docs list failed in ${directory}: ${docs.stderr || docs.stdout}`)
+  if (!docs.stdout.trim()) throw new Error(`vitest docs list produced no JSON in ${directory} (status ${docs.status}): ${docs.stderr}`)
   const docsListed = JSON.parse(docs.stdout) as Array<{ name: string; file: string }>
   for (const entry of docsListed) {
     normalized.push({ file: relative(directory, entry.file).split(sep).join("/"), name: entry.name })

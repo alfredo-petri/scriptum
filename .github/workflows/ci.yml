@@ -33,9 +33,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm type-check
       - run: pnpm check:dist
+      - run: pnpm --dir test-results/morpheus install --frozen-lockfile
       - name: Base test inventory
         run: node scripts/test-inventory.ts base "${{ github.event.pull_request.base.sha || github.event.before }}" test-results/results-base-inventory.json
-      - run: pnpm --dir test-results/morpheus install --frozen-lockfile
       - name: Run node project
         run: pnpm test:node --reporter=default --reporter=json --outputFile.json=test-results/results-node-1.json
       - name: Summarize node shard
