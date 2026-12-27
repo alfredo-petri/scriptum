@@ -12,7 +12,6 @@ async function createWorldOnce() {
 
 it("A01: equivalent UI and MCP requests converge, a source edit stales the proposal and a revocation blocks publishing", async () => {
   const world = await createWorldOnce()
-  expect("gate proof").toBe("intentional failure in postgres shard 2")
   const [ui, mcp] = world.instances as [NonNullable<World["instances"][0]>, NonNullable<World["instances"][1]>]
   const org = organization(world)
   const { postId, e1, p1 } = await publishedPair(ui, org)
