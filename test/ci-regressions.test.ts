@@ -132,7 +132,7 @@ function evaluateRealFixture(
   }
 }
 
-interface FixtureAssertion { fullName: string; title: string; status: string; duration: number }
+interface FixtureAssertion { fullName?: string; ancestorTitles?: string[]; title: string; status: string; duration: number }
 interface FixtureFile { name: string; status: string; startTime: number; endTime: number; message: string; assertionResults: FixtureAssertion[] }
 interface FixtureReport {
   numTotalTests: number; numPassedTests: number; numFailedTests: number; numPendingTests: number; numTodoTests: number
@@ -157,7 +157,7 @@ function fixtureNames(): Record<string, string[]> {
 function writeReport(directory: string, entry: ExpectedResult, names: Record<string, string[]>) {
   let total = 0
   const testResults: FixtureFile[] = entry.files.map(file => {
-    const assertions = (names[file] ?? [`case:${file}`]).map(name => ({ fullName: name, title: name, status: "passed", duration: 1 }))
+    const assertions = (names[file] ?? [`case:${file}`]).map(name => ({ ancestorTitles: [], title: name, status: "passed", duration: 1 }))
     total += assertions.length
     return { name: join(root, file), status: "passed", startTime: 1, endTime: 2, message: "", assertionResults: assertions }
   })
@@ -175,7 +175,7 @@ function writeFixture(directory: string, names = fixtureNames()) {
 }
 
 function inventoryFrom(names: Record<string, string[]>): TestInventory {
-  const tests = Object.entries(names).flatMap(([file, list]) => list.map(name => ({ file, name })))
+  const tests = Object.entries(names).flatMap(([file, list]) => list.map(name => ({ file, groups: [], title: name })))
   return { ref: "fixturebase000000", tests }
 }
 
@@ -224,7 +224,7 @@ it("rejects P19 removed only from PostgreSQL 18 in real JSON", () => {
   const directory = tempDir()
   const names = writeFixture(directory)
   const entry = expectedEntry("test/p18-teardown.test.ts", "18")
-  mutateFile(directory, entry, "test/p18-teardown.test.ts", assertions => assertions.filter(item => item.fullName !== P19))
+  mutateFile(directory, entry, "test/p18-teardown.test.ts", assertions => assertions.filter(item => item.title !== P19))
   const { errors } = evaluate(directory, inventoryFrom(names))
   expect(errors.some(error => error.includes(P19) && error.includes(`PostgreSQL 18`) && error.includes(`shard ${entry.shard}`))).toBe(true)
 })
@@ -233,7 +233,7 @@ it("rejects A03 removed only from PostgreSQL 16 in real JSON", () => {
   const directory = tempDir()
   const names = writeFixture(directory)
   const entry = expectedEntry("test/a03-operation-identity.test.ts", "16")
-  mutateFile(directory, entry, "test/a03-operation-identity.test.ts", assertions => assertions.filter(item => item.fullName !== A03_FIRST))
+  mutateFile(directory, entry, "test/a03-operation-identity.test.ts", assertions => assertions.filter(item => item.title !== A03_FIRST))
   const { errors } = evaluate(directory, inventoryFrom(names))
   expect(errors.some(error => error.includes(A03_FIRST) && error.includes(`PostgreSQL 16`) && error.includes(`shard ${entry.shard}`))).toBe(true)
 })
@@ -243,7 +243,7 @@ it("requires new cases and multiplicity to match in every environment and every 
   const names = writeFixture(directory)
   const pg16 = expectedEntry("test/p18-teardown.test.ts", "16")
   const pg18 = expectedEntry("test/p18-teardown.test.ts", "18")
-  const added = { fullName: "new case added to both environments", title: "new case", status: "passed", duration: 1 }
+  const added = { ancestorTitles: [], title: "new case added to both environments", status: "passed", duration: 1 }
   mutateFile(directory, pg16, "test/p18-teardown.test.ts", assertions => [...assertions, added])
   let evaluated = evaluate(directory, inventoryFrom(names))
   expect(evaluated.errors.some(error => error.includes("new case added to both environments") && error.includes("PostgreSQL 16") && error.includes("PostgreSQL 18"))).toBe(true)
@@ -257,11 +257,11 @@ it("requires new cases and multiplicity to match in every environment and every 
   const p01_16 = expectedEntry("test/p01-error-order.test.ts", "16")
   const p01_18 = expectedEntry("test/p01-error-order.test.ts", "18")
   mutateFile(other, p01_16, "test/p01-error-order.test.ts", assertions => {
-    const index = assertions.findIndex(item => item.fullName === P01_REPEATED)
+    const index = assertions.findIndex(item => item.title === P01_REPEATED)
     return assertions.filter((_, position) => position !== index)
   })
   mutateFile(other, p01_18, "test/p01-error-order.test.ts", assertions => {
-    const index = assertions.findIndex(item => item.fullName === P01_REPEATED)
+    const index = assertions.findIndex(item => item.title === P01_REPEATED)
     return assertions.filter((_, position) => position !== index)
   })
   const multiplicity = evaluate(other, inventoryFrom(names))
@@ -301,20 +301,21 @@ it("declared removals do not hide partial loss and multiplicity changes fail", (
   const removal = {
     project: "postgres" as ProjectName,
     file: "test/p18-teardown.test.ts",
-    test: P19,
+    groups: [],
+    title: P19,
     reason: "case intentionally retired",
   }
   const partialDir = tempDir()
   writeFixture(partialDir, names)
   const p18 = expectedEntry("test/p18-teardown.test.ts", "18")
-  mutateFile(partialDir, p18, "test/p18-teardown.test.ts", assertions => assertions.filter(item => item.fullName !== P19))
+  mutateFile(partialDir, p18, "test/p18-teardown.test.ts", assertions => assertions.filter(item => item.title !== P19))
   const partial = evaluate(partialDir, inventoryFrom(names), [removal])
   expect(partial.errors.some(error => error.includes("declared removal hides partial presence") && error.includes(P19))).toBe(true)
 
   const fullDir = tempDir()
   writeFixture(fullDir, names)
-  mutateFile(fullDir, expectedEntry("test/p18-teardown.test.ts", "16"), "test/p18-teardown.test.ts", assertions => assertions.filter(item => item.fullName !== P19))
-  mutateFile(fullDir, p18, "test/p18-teardown.test.ts", assertions => assertions.filter(item => item.fullName !== P19))
+  mutateFile(fullDir, expectedEntry("test/p18-teardown.test.ts", "16"), "test/p18-teardown.test.ts", assertions => assertions.filter(item => item.title !== P19))
+  mutateFile(fullDir, p18, "test/p18-teardown.test.ts", assertions => assertions.filter(item => item.title !== P19))
   const full = evaluate(fullDir, inventoryFrom(names), [removal])
   expect(full.errors).toEqual([])
   expect(full.lines.some(line => line.includes("Expected removal declared") && line.includes(P19))).toBe(true)
@@ -324,13 +325,14 @@ it("declared removals do not hide partial loss and multiplicity changes fail", (
   const multiplicityRemoval = {
     project: "postgres" as ProjectName,
     file: "test/p01-error-order.test.ts",
-    test: P01_REPEATED,
+    groups: [],
+    title: P01_REPEATED,
     reason: "one duplicate intentionally retired",
   }
   for (const version of postgresVersions) {
     const entry = expectedEntry("test/p01-error-order.test.ts", version)
     mutateFile(multiplicityDir, entry, "test/p01-error-order.test.ts", assertions => {
-      const index = assertions.findIndex(item => item.fullName === P01_REPEATED)
+      const index = assertions.findIndex(item => item.title === P01_REPEATED)
       return assertions.filter((_, position) => position !== index)
     })
   }
@@ -365,9 +367,9 @@ export default defineConfig({ test: { include: ["test/docs/**/*.spec.ts"] } })
   expect(discoverTestFiles(repo).some(file => file.startsWith("scripts/"))).toBe(false)
   const inventory = collectBaseInventory(baseCommit, { root: repo, nodeModules: join(root, "node_modules") })
   expect(inventory.tests).toEqual(expect.arrayContaining([
-    { file: "scripts/probe.spec.ts", name: "fixture outside test one" },
-    { file: "scripts/probe.spec.ts", name: "fixture outside test two" },
-    { file: "test/docs/docs-probe.spec.ts", name: "docs fixture alternative extension" },
+    { file: "scripts/probe.spec.ts", groups: [], title: "fixture outside test one" },
+    { file: "scripts/probe.spec.ts", groups: [], title: "fixture outside test two" },
+    { file: "test/docs/docs-probe.spec.ts", groups: [], title: "docs fixture alternative extension" },
   ]))
   expect(collectBaseInventory(headCommit, { root: repo, nodeModules: join(root, "node_modules") }).tests).toEqual([])
 
@@ -468,7 +470,7 @@ it("normalizes report paths against the effective checkout root without collapsi
       startTime: 1,
       endTime: 2,
       message: "",
-      assertionResults: [{ fullName: `case ${file}`, title: `case ${file}`, status: "passed", duration: 1 }],
+      assertionResults: [{ ancestorTitles: [], title: `case ${file}`, status: "passed", duration: 1 }],
     }))
     const report: FixtureReport = {
       numTotalTests: entries.length, numPassedTests: entries.length, numFailedTests: 0, numPendingTests: 0,
@@ -524,17 +526,17 @@ it("candidate inventory as the next base matches discovered cases without fixed 
   expect(clean.lines).toEqual([expect.stringContaining(`${inventory.tests.length} cases in ${new Set(inventory.tests.map(test => test.file)).size} files`)])
   const missing = compareCandidateInventory(rows, {
     ...inventory,
-    tests: inventory.tests.filter(test => !(test.file === "test/p18-teardown.test.ts" && test.name === P19)),
+    tests: inventory.tests.filter(test => !(test.file === "test/p18-teardown.test.ts" && test.title === P19)),
   })
   expect(missing.errors.some(error => error.includes(P19) && error.includes("candidate 0, discovered 1"))).toBe(true)
   const extra = compareCandidateInventory(rows, {
     ...inventory,
-    tests: [...inventory.tests, { file: "test/p18-teardown.test.ts", name: P18 }],
+    tests: [...inventory.tests, { file: "test/p18-teardown.test.ts", groups: [], title: P18 }],
   })
   expect(extra.errors.some(error => error.includes(P18) && error.includes("candidate 2, discovered 1"))).toBe(true)
   const unmapped = compareCandidateInventory(rows, {
     ...inventory,
-    tests: [...inventory.tests, { file: "src/test/probe.spec.mts", name: "probe" }],
+    tests: [...inventory.tests, { file: "src/test/probe.spec.mts", groups: [], title: "probe" }],
   })
   expect(unmapped.errors.some(error => error.includes("not mapped to a project or shard"))).toBe(true)
   expect(compareCandidateInventory(rows, undefined).errors).toContain("missing candidate test inventory: results-candidate-inventory.json")
@@ -574,8 +576,12 @@ describe.skip("skipped suite", () => {
   const sha = commit("inventory fixture")
   const inventory = collectBaseInventory(sha, { root: repo, nodeModules })
   expect(inventory.tests).toHaveLength(5)
-  expect(inventory.tests.map(test => test.name)).toEqual(expect.arrayContaining([
-    "active case", "static skip case", "static todo case", "skipped suite > nested child one", "skipped suite > nested child two",
+  expect(inventory.tests.map(test => ({ groups: test.groups, title: test.title }))).toEqual(expect.arrayContaining([
+    { groups: [], title: "active case" },
+    { groups: [], title: "static skip case" },
+    { groups: [], title: "static todo case" },
+    { groups: ["skipped suite"], title: "nested child one" },
+    { groups: ["skipped suite"], title: "nested child two" },
   ]))
   expect(inventory.tests.every(test => test.project === "postgres")).toBe(true)
   expect(existsSync(join(repo, "executed-marker.txt"))).toBe(false)
@@ -586,10 +592,10 @@ describe.skip("skipped suite", () => {
   const entries = fixtureExpected()
   for (const entry of entries) copyFileSync(raw, join(directory, entry.filename))
   const declarations: ExpectedTestException[] = [
-    { project: "postgres", file: FIXTURE_FILE, test: "static skip case", reason: "static skip" },
-    { project: "postgres", file: FIXTURE_FILE, test: "static todo case", reason: "open todo" },
-    { project: "postgres", file: FIXTURE_FILE, test: "skipped suite nested child one", reason: "suite temporarily skipped" },
-    { project: "postgres", file: FIXTURE_FILE, test: "skipped suite nested child two", reason: "suite temporarily skipped" },
+    { project: "postgres", file: FIXTURE_FILE, groups: [], title: "static skip case", reason: "static skip" },
+    { project: "postgres", file: FIXTURE_FILE, groups: [], title: "static todo case", reason: "open todo" },
+    { project: "postgres", file: FIXTURE_FILE, groups: ["skipped suite"], title: "nested child one", reason: "suite temporarily skipped" },
+    { project: "postgres", file: FIXTURE_FILE, groups: ["skipped suite"], title: "nested child two", reason: "suite temporarily skipped" },
   ]
   const declaredRows = entries.map(entry => summarizeResult(entry, directory, repo, declarations))
   expect(declaredRows.every(row => row.tests === 1 && row.skipped === 4 && row.declaredSkips.length === 4)).toBe(true)
@@ -597,7 +603,7 @@ describe.skip("skipped suite", () => {
   expect(compareCandidateInventory(declaredRows, inventory).errors).toEqual([])
   const undeclaredRows = entries.map(entry => summarizeResult(entry, directory, repo, []))
   const undeclaredErrors = undeclaredRows.flatMap(row => row.errors)
-  for (const name of ["static skip case", "static todo case", "skipped suite nested child one", "skipped suite nested child two"]) {
+  for (const name of ["static skip case", "static todo case", "[skipped suite] > nested child one", "[skipped suite] > nested child two"]) {
     expect(undeclaredErrors.some(error => error.includes(name))).toBe(true)
   }
   expect(report.numTotalTests).toBe(5)
@@ -611,7 +617,7 @@ it("dynamic skip case", ctx => { ctx.skip() })
 `)
   const sha = commit("ctx skip fixture")
   const declaration: ExpectedTestException[] = [{
-    project: "postgres", file: FIXTURE_FILE, test: "dynamic skip case", reason: "temporarily suspended",
+    project: "postgres", file: FIXTURE_FILE, groups: [], title: "dynamic skip case", reason: "temporarily suspended",
   }]
   const clean = evaluateRealFixture(repo, sha, sha, { skips: declaration })
   expect(clean.errors).toEqual([])
@@ -662,7 +668,7 @@ it("keeps authorized static skips in the next base and rejects their silent dele
   write(FIXTURE_FILE, testFile(`it.skip("lifecycle case", () => { expect(1).toBe(1) })`))
   const skipped = commit("declared static skip")
   const skipDeclaration: ExpectedTestException[] = [{
-    project: "postgres", file: FIXTURE_FILE, test: "lifecycle case", reason: "temporarily skipped",
+    project: "postgres", file: FIXTURE_FILE, groups: [], title: "lifecycle case", reason: "temporarily skipped",
   }]
   const toSkipDeclared = evaluateRealFixture(repo, active, skipped, { skips: skipDeclaration })
   expect(toSkipDeclared.errors).toEqual([])
@@ -673,7 +679,7 @@ it("keeps authorized static skips in the next base and rejects their silent dele
   write(FIXTURE_FILE, testFile(`it("other case", () => { expect(1).toBe(1) })`))
   const removed = commit("remove authorized skip")
   const removalDeclaration: ExpectedTestException[] = [{
-    project: "postgres", file: FIXTURE_FILE, test: "lifecycle case", reason: "intentionally retired",
+    project: "postgres", file: FIXTURE_FILE, groups: [], title: "lifecycle case", reason: "intentionally retired",
   }]
   const removalUndeclared = evaluateRealFixture(repo, skipped, removed)
   expect(removalUndeclared.errors.some(error => error.includes("test removed versus base") && error.includes("lifecycle case"))).toBe(true)
@@ -712,6 +718,131 @@ export default defineConfig({ test: { include: ["test/present.test.ts", "test/ab
   rmSync(join(noConfig.repo, "vitest.config.ts"))
   const noConfigSha = noConfig.commit("missing config")
   expect(() => collectBaseInventory(noConfigSha, { root: noConfig.repo, nodeModules })).toThrow(/vitest\.config|config|ENOENT/i)
+})
+
+it("identity separates literal separators, grouped names and nested group separators in real Vitest fixtures", () => {
+  const { repo, write, commit } = fixtureRepo("scriptum-identity-")
+  write(FIXTURE_FILE, `import { describe, expect, it } from "vitest"
+it("review > publish", () => { expect(1).toBe(1) })
+it("review publish", () => { expect(1).toBe(1) })
+describe("review", () => {
+  it("publish", () => { expect(1).toBe(1) })
+})
+describe("outer > inner", () => {
+  it("case", () => { expect(1).toBe(1) })
+})
+describe("outer", () => {
+  describe("inner", () => {
+    it("case", () => { expect(1).toBe(1) })
+  })
+})
+describe("outer", () => {
+  it("inner > case", () => { expect(1).toBe(1) })
+})
+`)
+  const sha = commit("identity fixture")
+  const inventory = collectBaseInventory(sha, { root: repo, nodeModules })
+  const identities = inventory.tests.map(test => ({ file: test.file, groups: test.groups, title: test.title }))
+  expect(identities).toEqual(expect.arrayContaining([
+    { file: FIXTURE_FILE, groups: [], title: "review > publish" },
+    { file: FIXTURE_FILE, groups: [], title: "review publish" },
+    { file: FIXTURE_FILE, groups: ["review"], title: "publish" },
+    { file: FIXTURE_FILE, groups: ["outer > inner"], title: "case" },
+    { file: FIXTURE_FILE, groups: ["outer", "inner"], title: "case" },
+    { file: FIXTURE_FILE, groups: ["outer"], title: "inner > case" },
+  ]))
+  expect(identities).toHaveLength(6)
+  const clean = evaluateRealFixture(repo, sha, sha)
+  expect(clean.errors).toEqual([])
+  expect(clean.rows.every(row => row.tests === 6 && row.skipped === 0)).toBe(true)
+  const discovered = clean.rows[0]!.discovered.map(test => ({ file: test.file, groups: test.groups, title: test.title }))
+  expect(discovered).toEqual(expect.arrayContaining(identities))
+  expect(discovered).toHaveLength(6)
+
+  const ambiguous = evaluateRealFixture(repo, sha, sha, {
+    mutate: (postgres, report) => {
+      if (postgres !== "16") return
+      const assertion = report.testResults[0]!.assertionResults[0]! as unknown as Record<string, unknown>
+      delete assertion.title
+      delete assertion.ancestorTitles
+      assertion.fullName = "review publish"
+    },
+  })
+  expect(ambiguous.errors.some(error => error.includes("ambiguous") || error.includes("identity"))).toBe(true)
+})
+
+it("skip declarations use exact structured identity and one skip does not authorize another case", () => {
+  const { repo, write, commit } = fixtureRepo("scriptum-identity-skip-")
+  write(FIXTURE_FILE, `import { describe, expect, it } from "vitest"
+it.skip("review publish", () => { expect(1).toBe(1) })
+describe("review", () => {
+  it.skip("publish", () => { expect(1).toBe(1) })
+})
+`)
+  const sha = commit("identity skip fixture")
+  const inventory = collectBaseInventory(sha, { root: repo, nodeModules })
+  expect(inventory.tests.map(test => ({ groups: test.groups, title: test.title }))).toEqual(expect.arrayContaining([
+    { groups: [], title: "review publish" },
+    { groups: ["review"], title: "publish" },
+  ]))
+  const top = { project: "postgres" as ProjectName, file: FIXTURE_FILE, groups: [], title: "review publish", reason: "top level exact" }
+  const nested = { project: "postgres" as ProjectName, file: FIXTURE_FILE, groups: ["review"], title: "publish", reason: "nested exact" }
+  const onlyTop = evaluateRealFixture(repo, sha, sha, { skips: [top] })
+  expect(onlyTop.errors.some(error => error.includes("unexpected skipped test"))).toBe(true)
+  expect(onlyTop.rows[0]!.declaredSkips).toHaveLength(1)
+  const onlyNested = evaluateRealFixture(repo, sha, sha, { skips: [nested] })
+  expect(onlyNested.errors.some(error => error.includes("unexpected skipped test"))).toBe(true)
+  expect(onlyNested.rows[0]!.declaredSkips).toHaveLength(1)
+  const both = evaluateRealFixture(repo, sha, sha, { skips: [top, nested] })
+  expect(both.errors).toEqual([])
+  expect(both.rows.every(row => row.skipped === 2 && row.declaredSkips.length === 2 && row.tests === 0)).toBe(true)
+})
+
+it("rejects replacing a skipped title across revisions for removal and unauthorized skip while exact declarations, addition, reactivation and maintenance pass", () => {
+  const { repo, write, commit } = fixtureRepo("scriptum-identity-revisions-")
+  const testFile = (body: string) => `import { expect, it } from "vitest"\n${body}\n`
+  const oldSkip = { project: "postgres" as ProjectName, file: FIXTURE_FILE, groups: [], title: "review > publish", reason: "old exact" }
+  const newSkip = { project: "postgres" as ProjectName, file: FIXTURE_FILE, groups: [], title: "review publish", reason: "new exact" }
+  const oldRemoval = { project: "postgres" as ProjectName, file: FIXTURE_FILE, groups: [], title: "review > publish", reason: "retired old" }
+
+  write(FIXTURE_FILE, testFile(`it.skip("review > publish", () => { expect(1).toBe(1) })`))
+  const first = commit("skip old separator title")
+  const exact = evaluateRealFixture(repo, first, first, { skips: [oldSkip] })
+  expect(exact.errors).toEqual([])
+  expect(exact.rows.every(row => row.tests === 0 && row.skipped === 1 && row.declaredSkips.length === 1)).toBe(true)
+
+  write(FIXTURE_FILE, testFile(`it.skip("review publish", () => { expect(1).toBe(1) })`))
+  const second = commit("replace skipped title")
+  const replaced = evaluateRealFixture(repo, first, second, { skips: [oldSkip] })
+  expect(replaced.errors.some(error => error.includes("test removed versus base") && error.includes("review > publish"))).toBe(true)
+  expect(replaced.errors.some(error => error.includes("unexpected skipped test") && error.includes("review publish"))).toBe(true)
+  const declared = evaluateRealFixture(repo, first, second, { skips: [newSkip], removals: [oldRemoval] })
+  expect(declared.errors).toEqual([])
+  expect(declared.rows.every(row => row.tests === 0 && row.skipped === 1 && row.declaredSkips.length === 1)).toBe(true)
+
+  write(FIXTURE_FILE, testFile(`it("review publish", () => { expect(1).toBe(1) })`))
+  const third = commit("reactivate replacement")
+  const reactivated = evaluateRealFixture(repo, second, third)
+  expect(reactivated.errors).toEqual([])
+  expect(reactivated.rows.every(row => row.tests === 1 && row.skipped === 0)).toBe(true)
+
+  write(FIXTURE_FILE, testFile(`it("review publish", () => { expect(1).toBe(1) })\nit("new legitimate case", () => { expect(1).toBe(1) })`))
+  const fourth = commit("legitimate addition")
+  const added = evaluateRealFixture(repo, third, fourth)
+  expect(added.errors).toEqual([])
+  expect(added.rows.every(row => row.tests === 2 && row.skipped === 0)).toBe(true)
+  expect(added.lines.some(line => line.includes("Added versus base") && line.includes("new legitimate case"))).toBe(true)
+  const maintained = evaluateRealFixture(repo, fourth, fourth)
+  expect(maintained.errors).toEqual([])
+  expect(maintained.rows.every(row => row.tests === 2 && row.skipped === 0)).toBe(true)
+  const duplicate = evaluateRealFixture(repo, fourth, fourth, {
+    mutate: (postgres, report) => {
+      if (postgres !== "16") return
+      const assertions = report.testResults[0]!.assertionResults
+      assertions.push({ ...assertions.find(item => item.title === "review publish")! })
+    },
+  })
+  expect(duplicate.errors.some(error => error.includes("review publish") && error.includes("expected 1, found 2"))).toBe(true)
 })
 
 it("CI concurrency uses per-PR cancellation only on pull requests and unique runs elsewhere", () => {

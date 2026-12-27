@@ -4,7 +4,8 @@ import { createVitest } from "vitest/node"
 
 interface CollectedTest {
   file: string
-  name: string
+  groups: string[]
+  title: string
   project?: string
 }
 
@@ -53,11 +54,30 @@ try {
     for (const error of moduleErrors) errors.push(`collection error in ${file}: ${errorText(error)}`)
     if (module.state() === "failed" && moduleErrors.length === 0) errors.push(`collection failed in ${file}`)
     for (const suite of module.children.allSuites()) {
-      for (const error of suite.errors()) errors.push(`collection error in suite ${file}: ${suite.fullName}: ${errorText(error)}`)
+      for (const error of suite.errors()) errors.push(`collection error in suite ${file}: ${suite.name}: ${errorText(error)}`)
     }
     for (const test of module.children.allTests()) {
+      if (typeof test.name !== "string") {
+        errors.push(`ambiguous test title in ${file}`)
+        continue
+      }
+      const groups: string[] = []
+      const seenParents = new Set<unknown>()
+      let parent: (typeof test.parent) | undefined = test.parent
+      while (parent) {
+        if (parent.type === "module") break
+        if (parent.type !== "suite" || seenParents.has(parent) || typeof parent.name !== "string") {
+          errors.push(`ambiguous parent chain for test ${test.name} in ${file}`)
+          parent = undefined
+          break
+        }
+        seenParents.add(parent)
+        groups.unshift(parent.name)
+        parent = parent.parent
+      }
+      if (!parent) continue
       const project = module.project.name
-      tests.push({ file, name: test.fullName, ...(project ? { project } : {}) })
+      tests.push({ file, groups, title: test.name, ...(project ? { project } : {}) })
     }
   }
   if (errors.length > 0) throw new Error(errors.join("\n"))

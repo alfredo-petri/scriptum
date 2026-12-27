@@ -37,16 +37,37 @@ function archive(commit: string, directory: string, root: string, nodeModules: s
   symlinkSync(nodeModules, join(directory, "node_modules"), "dir")
 }
 
-function collectConfig(directory: string, configName: string): { modules: string[]; tests: Array<{ file: string; name: string; project?: string }> } {
+function collectConfig(directory: string, configName: string): { modules: string[]; tests: Array<{ file: string; groups: string[]; title: string; project?: string }> } {
   const run = spawnSync(process.execPath, [worker, configName], { cwd: directory, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })
   if (run.error) throw new Error(`inventory worker failed for ${configName}: ${run.error.message}`)
   if (run.status !== 0) throw new Error(`inventory collection failed for ${configName}: ${(run.stderr || run.stdout).trim()}`)
   if (!run.stdout.trim()) throw new Error(`inventory worker produced no output for ${configName}`)
+  let parsed: unknown
   try {
-    return JSON.parse(run.stdout) as { modules: string[]; tests: Array<{ file: string; name: string; project?: string }> }
+    parsed = JSON.parse(run.stdout)
   } catch (error) {
     throw new Error(`invalid inventory output for ${configName}: ${String(error)}`)
   }
+  if (typeof parsed !== "object" || parsed === null) throw new Error(`invalid inventory output for ${configName}`)
+  const record = parsed as { modules?: unknown; tests?: unknown }
+  if (!Array.isArray(record.modules) || !record.modules.every(item => typeof item === "string") || !Array.isArray(record.tests)) {
+    throw new Error(`invalid inventory output for ${configName}`)
+  }
+  const tests: Array<{ file: string; groups: string[]; title: string; project?: string }> = []
+  for (const item of record.tests) {
+    if (typeof item !== "object" || item === null) throw new Error(`invalid inventory test identity for ${configName}`)
+    const test = item as { file?: unknown; groups?: unknown; title?: unknown; project?: unknown }
+    if (typeof test.file !== "string" || typeof test.title !== "string" || !Array.isArray(test.groups) || !test.groups.every(group => typeof group === "string") || (test.project !== undefined && typeof test.project !== "string")) {
+      throw new Error(`ambiguous inventory test identity for ${configName}`)
+    }
+    tests.push({
+      file: test.file,
+      groups: [...test.groups],
+      title: test.title,
+      ...(test.project ? { project: test.project as string } : {}),
+    })
+  }
+  return { modules: record.modules as string[], tests }
 }
 
 /** Discovers and lists every test case on the base checkout through the public Vitest Node API, including skipped tests. */
@@ -59,16 +80,19 @@ export function collectBaseInventory(baseRef: string, options: CollectBaseOption
     archive(commit, temporary, root, nodeModules)
     const mainConfig = "vitest.config.ts"
     if (!existsSync(join(temporary, mainConfig))) throw new Error(`missing config file: ${mainConfig}`)
-    const main = collectConfig(temporary, mainConfig)
-    const docs = existsSync(join(temporary, "vitest.docs.config.ts")) ? collectConfig(temporary, "vitest.docs.config.ts") : { modules: [], tests: [] }
-    const collectedFiles = new Set([...main.modules, ...docs.modules])
     const discovered = discoverTestFiles(temporary)
+    const main = collectConfig(temporary, mainConfig)
+    const hasDocs = discovered.some(file => file.startsWith("test/docs/"))
+    const docs = hasDocs && existsSync(join(temporary, "vitest.docs.config.ts"))
+      ? collectConfig(temporary, "vitest.docs.config.ts")
+      : { modules: [], tests: [] }
+    const collectedFiles = new Set([...main.modules, ...docs.modules])
     const missing = discovered.filter(file => !collectedFiles.has(file))
     if (missing.length > 0) throw new Error(`test files missing from collection: ${missing.join(", ")}`)
     const tests = [...main.tests, ...docs.tests]
     return {
       ref: commit,
-      tests: tests.sort((a, b) => `${a.file} ${a.name}`.localeCompare(`${b.file} ${b.name}`)),
+      tests: tests.sort((a, b) => JSON.stringify([a.file, a.groups, a.title]).localeCompare(JSON.stringify([b.file, b.groups, b.title]))),
     }
   } finally {
     rmSync(temporary, { recursive: true, force: true })

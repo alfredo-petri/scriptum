@@ -8,7 +8,8 @@ export type ProjectName = (typeof projectNames)[number]
 export interface ExpectedTestException {
   project: ProjectName
   file: string
-  test: string
+  groups: readonly string[]
+  title: string
   reason: string
 }
 

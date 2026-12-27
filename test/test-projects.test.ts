@@ -74,11 +74,13 @@ it("each database file runs in one shard per PostgreSQL version and other files 
   }
 })
 
-it("declared skips and removals carry a reason", () => {
+it("declared skips and removals carry a reason and structured identity", () => {
   for (const entry of [...expectedSkips, ...expectedRemovals]) {
     expect(projectNames, entry.file).toContain(entry.project)
-    expect(entry.file, entry.test).toMatch(/^(?:\w+\/)*[\w.-]+\.(?:test|spec)\.[cm]?[jt]sx?$/)
-    expect(entry.test.trim().length, entry.file).toBeGreaterThan(0)
+    expect(entry.file, entry.title).toMatch(/^(?:\w+\/)*[\w.-]+\.(?:test|spec)\.[cm]?[jt]sx?$/)
+    expect(Array.isArray(entry.groups), entry.file).toBe(true)
+    for (const group of entry.groups) expect(typeof group, entry.file).toBe("string")
+    expect(entry.title.trim().length, entry.file).toBeGreaterThan(0)
     expect(entry.reason.trim().length, entry.file).toBeGreaterThan(0)
     expect(entry.file.startsWith("test/") ? readText(entry.file) !== undefined || expectedRemovals.includes(entry) : true).toBe(true)
   }
