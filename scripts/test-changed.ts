@@ -19,7 +19,8 @@ const changed = changedFiles()
 let status = run(["exec", "vitest", "run", "--changed", base, "--passWithNoTests"])
 const docsTouched = changed.some(file =>
   file.startsWith("docs/") || file.startsWith("test/docs/") || file === "vitest.docs.config.ts" ||
-  file === ".github/workflows/docs.yml" || file === "test/projects.ts" || file === "package.json")
+  file === ".github/workflows/ci.yml" || file === "test/projects.ts" || file === "package.json" ||
+  file === "README.md" || file === "CHANGELOG.md" || file.startsWith("specs/") || file.startsWith("aicontext/"))
 if (docsTouched && status === 0) {
   status = run(["exec", "vitest", "run", "-c", "vitest.docs.config.ts"])
 }

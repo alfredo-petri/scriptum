@@ -16,7 +16,7 @@ permissions:
   contents: read
 concurrency:
   group: ai-latest-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   executor:
     name: Executor on the latest AI SDK 7.1.x

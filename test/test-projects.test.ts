@@ -1,15 +1,15 @@
-import { readFileSync, readdirSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { expect, it } from "vitest"
 import { expectedResults } from "../scripts/test-results.ts"
-import { findDatabaseImports, validateProjectPlan } from "./project-guard.ts"
-import { baselineTotal, databaseEnabled, postgresVersions, projectNames, projects, shards, type ProjectName } from "./projects.ts"
+import { discoverTestFiles, findDatabaseImports, validateProjectPlan } from "./project-guard.ts"
+import {
+  databaseEnabled, expectedRemovals, expectedSkips, postgresVersions, projectNames, projects, shards, type ProjectName,
+} from "./projects.ts"
 
 const root = resolve(import.meta.dirname, "..")
-const testFiles = (readdirSync(join(root, "test"), { recursive: true, encoding: "utf8" }) as string[])
-  .filter(file => file.endsWith(".test.ts"))
-  .map(file => `test/${file.split("\\").join("/")}`)
-  .sort()
+const testFiles = discoverTestFiles(root)
+const readText = (file: string) => existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8") : undefined
 
 it("every test file belongs to exactly one non-empty project and one non-empty shard", () => {
   expect(testFiles.length).toBeGreaterThan(0)
@@ -39,15 +39,21 @@ it("a file without project, an empty project and an empty shard are refused", ()
   expect(duplicate.join("\n")).toMatch(/file in more than one project: test\/a\.test\.ts/)
 })
 
-it("Projects without a database have no database import and PostgreSQL projects cover 16 and 18", () => {
+it("Projects without a database have no database import, direct or transitive, and PostgreSQL projects cover 16 and 18", () => {
   expect(postgresVersions).toEqual(["16", "18"])
-  for (const project of projectNames) {
-    if (databaseEnabled(project)) expect(project).not.toBe("node")
-  }
   const noDatabase = projectNames.filter(project => !databaseEnabled(project))
   expect(noDatabase).toEqual(["node", "docs"])
   const files = noDatabase.flatMap(project => projects[project as ProjectName])
-  expect(findDatabaseImports(files, file => readFileSync(join(root, file), "utf8"))).toEqual([])
+  expect(findDatabaseImports(files, readText)).toEqual([])
+  const transitive: Record<string, string> = {
+    "test/start.test.ts": 'import { helper } from "./helper.ts"\n',
+    "test/helper.ts": 'import { runner } from "./support/executor.ts"\n',
+    "test/support/executor.ts": 'import { agents } from "./agents.ts"\n',
+    "test/support/agents.ts": 'import { createPostgresStore } from "../../src/postgres/index.ts"\n',
+  }
+  expect(findDatabaseImports(["test/start.test.ts"], file => transitive[file])).toEqual([
+    expect.stringContaining("support/agents.ts"),
+  ])
 })
 
 it("each database file runs in one shard per PostgreSQL version and other files once", () => {
@@ -68,7 +74,35 @@ it("each database file runs in one shard per PostgreSQL version and other files 
   }
 })
 
-it("the declared baseline is still the 814 tests from the migration", () => {
-  expect(baselineTotal).toBe(814)
-  expect(testFiles.length).toBe(84)
+it("declared skips and removals carry a reason", () => {
+  for (const entry of [...expectedSkips, ...expectedRemovals]) {
+    expect(projectNames, entry.file).toContain(entry.project)
+    expect(entry.file, entry.test).toMatch(/^(?:\w+\/)*[\w.-]+\.(?:test|spec)\.[cm]?[jt]sx?$/)
+    expect(entry.test.trim().length, entry.file).toBeGreaterThan(0)
+    expect(entry.reason.trim().length, entry.file).toBeGreaterThan(0)
+    expect(entry.file.startsWith("test/") ? readText(entry.file) !== undefined || expectedRemovals.includes(entry) : true).toBe(true)
+  }
+})
+
+it("CI matrices match the project and shard map", () => {
+  const workflow = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8")
+  const job = (id: string) => {
+    const start = workflow.indexOf(`\n  ${id}:\n`)
+    if (start < 0) return ""
+    const rest = workflow.slice(start + 1)
+    const next = rest.slice(1).search(/^  [A-Za-z0-9_-]+:\n/m)
+    return next < 0 ? rest : rest.slice(0, next + 1)
+  }
+  const versions = `[${postgresVersions.map(version => `"${version}"`).join(", ")}]`
+  const postgres = job("postgres")
+  expect(postgres).toContain(`postgres: ${versions}`)
+  expect(postgres).toContain(`shard: [${shards.postgres.map((_, index) => index + 1).join(", ")}]`)
+  const ui = job("executor")
+  expect(ui).toContain(`postgres: ${versions}`)
+  for (const project of ["dom", "executor"] as const) {
+    const count = shards[project].length
+    if (count > 1) expect(ui).toContain(`shard: [${Array.from({ length: count }, (_, index) => index + 1).join(", ")}]`)
+    else if (project === "dom") expect(ui).toContain("node scripts/test-shard.ts dom 1")
+    else expect(ui).toContain("pnpm test:executor")
+  }
 })

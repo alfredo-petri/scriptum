@@ -1,3 +1,7 @@
+import { readdirSync } from "node:fs"
+import { join, posix, relative, sep } from "node:path"
+import ts from "typescript"
+
 /** Pure checks for the explicit project/shard plan; the guard test runs them against the real tree and negative cases. */
 
 export interface PlanLike {
@@ -6,6 +10,26 @@ export interface PlanLike {
 }
 
 const sorted = (values: Iterable<string>) => [...values].sort()
+const ignoredDirectories = new Set(["node_modules", ".git", "dist", "coverage", "test-results"])
+const testFile = /\.(?:test|spec)\.[cm]?[jt]sx?$/
+
+export const isTestFile = (path: string) => testFile.test(path)
+
+/** Every test file anywhere in the repository, whatever its folder or extension (.test.ts, .test.tsx, .spec.ts...). */
+export function discoverTestFiles(root: string): string[] {
+  const found: string[] = []
+  const walk = (directory: string) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (!ignoredDirectories.has(entry.name)) walk(join(directory, entry.name))
+      } else if (entry.isFile() && testFile.test(entry.name)) {
+        found.push(relative(root, join(directory, entry.name)).split(sep).join("/"))
+      }
+    }
+  }
+  walk(root)
+  return found.sort()
+}
 
 /** Returns human-readable problems; an empty list means every test file has exactly one project and one shard. */
 export function validateProjectPlan(plan: PlanLike, files: readonly string[]): string[] {
@@ -57,21 +81,40 @@ export function validateProjectPlan(plan: PlanLike, files: readonly string[]): s
   return errors
 }
 
-/** Files of projects that do not use a database must not import the database setup or adapter. */
-export function findDatabaseImports(files: readonly string[], read: (file: string) => string): string[] {
+/** Files of projects that do not use a database must not reach the database setup or adapter through any import chain. */
+export function findDatabaseImports(files: readonly string[], read: (file: string) => string | undefined): string[] {
   const banned = [
     /(?:^|\/)src\/postgres(?:\/|$)/,
     /(?:^|\/)support\/(?:database|world|agents|community|global-setup)(?:\.ts)?$/,
     /^pg(?:\/|$)/,
   ]
-  const imports = /^\s*(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)/gm
   const errors: string[] = []
-  for (const file of files) {
-    const text = read(file)
-    for (const match of text.matchAll(imports)) {
-      const specifier = match[1] ?? match[2] ?? ""
-      if (banned.some(pattern => pattern.test(specifier))) errors.push(`${file} imports database module ${specifier}`)
+  const resolveLocal = (from: string, specifier: string): string | undefined => {
+    const base = posix.normalize(posix.join(posix.dirname(from), specifier))
+    const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}/index.ts`, `${base}/index.tsx`]
+    return candidates.find(candidate => read(candidate) !== undefined)
+  }
+  for (const start of files) {
+    const seen = new Set<string>()
+    const visit = (file: string) => {
+      if (seen.has(file)) return
+      seen.add(file)
+      const text = read(file)
+      if (text === undefined) return
+      for (const imported of ts.preProcessFile(text, true, true).importedFiles) {
+        const specifier = imported.fileName
+        if (banned.some(pattern => pattern.test(specifier))) {
+          const chain = start === file ? `${file}` : `${start} -> ... -> ${file}`
+          errors.push(`${chain} imports database module ${specifier}`)
+          continue
+        }
+        if (specifier.startsWith(".") || specifier.startsWith("/")) {
+          const target = resolveLocal(file, specifier)
+          if (target) visit(target)
+        }
+      }
     }
+    visit(start)
   }
   return errors
 }

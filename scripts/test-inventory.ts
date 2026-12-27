@@ -1,0 +1,75 @@
+import { execFileSync, spawnSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join, relative, resolve, sep } from "node:path"
+import type { TestInventory } from "./test-results.ts"
+
+const root = resolve(import.meta.dirname, "..")
+const [command, ...rest] = process.argv.slice(2)
+if (command !== "base") {
+  console.error("usage: node scripts/test-inventory.ts base <base-ref> <output-file>")
+  process.exit(2)
+}
+const [baseRef, output] = rest
+if (!baseRef || !output) {
+  console.error("usage: node scripts/test-inventory.ts base <base-ref> <output-file>")
+  process.exit(2)
+}
+
+function git(args: string[], cwd = root): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
+}
+
+function resolveBase(ref: string): string {
+  if (/^0+$/.test(ref)) return git(["rev-parse", "HEAD^"])
+  try {
+    return git(["merge-base", "HEAD", ref])
+  } catch {
+    return git(["rev-parse", ref])
+  }
+}
+
+function archive(commit: string, directory: string) {
+  const result = spawnSync("tar", ["-x", "-C", directory], {
+    cwd: root,
+    input: execFileSync("git", ["archive", commit], { cwd: root, maxBuffer: 64 * 1024 * 1024 }),
+  })
+  if (result.status !== 0) throw new Error(`git archive failed: ${result.stderr?.toString()}`)
+  symlinkSync(join(root, "node_modules"), join(directory, "node_modules"), "dir")
+}
+
+function collect(directory: string): Array<{ file: string; name: string }> {
+  const outputFile = join(directory, ".vitest-list.json")
+  const run = spawnSync(process.execPath, [
+    join(root, "node_modules", "vitest", "vitest.mjs"), "list", `--json=${outputFile}`,
+  ], { cwd: directory, encoding: "utf8" })
+  if (run.status !== 0) throw new Error(`vitest list failed in ${directory}: ${run.stderr || run.stdout}`)
+  const listed = JSON.parse(readFileSync(outputFile, "utf8")) as Array<{ name: string; file: string }>
+  const normalized = listed.map(entry => ({
+    file: relative(directory, entry.file).split(sep).join("/"),
+    name: entry.name,
+  }))
+  const docsFile = join(directory, ".vitest-docs-list.json")
+  const docs = spawnSync(process.execPath, [
+    join(root, "node_modules", "vitest", "vitest.mjs"), "list", "-c", "vitest.docs.config.ts", `--json=${docsFile}`,
+  ], { cwd: directory, encoding: "utf8" })
+  if (docs.status !== 0) throw new Error(`vitest docs list failed in ${directory}: ${docs.stderr || docs.stdout}`)
+  const docsListed = JSON.parse(readFileSync(docsFile, "utf8")) as Array<{ name: string; file: string }>
+  for (const entry of docsListed) {
+    normalized.push({ file: relative(directory, entry.file).split(sep).join("/"), name: entry.name })
+  }
+  return normalized
+}
+
+const commit = resolveBase(baseRef)
+const temporary = mkdtempSync(join(tmpdir(), "scriptum-inventory-"))
+try {
+  archive(commit, temporary)
+  const tests = collect(temporary)
+  const inventory: TestInventory = { ref: commit, tests: tests.sort((a, b) => `${a.file} ${a.name}`.localeCompare(`${b.file} ${b.name}`)) }
+  mkdirSync(dirname(resolve(output)), { recursive: true })
+  writeFileSync(resolve(output), `${JSON.stringify(inventory, null, 2)}\n`)
+  console.log(`Base inventory: ${commit.slice(0, 12)}, ${tests.length} tests`)
+} finally {
+  rmSync(temporary, { recursive: true, force: true })
+}

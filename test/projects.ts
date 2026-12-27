@@ -4,9 +4,16 @@ export const postgresVersions = ["16", "18"] as const
 export const projectNames = ["node", "dom", "postgres", "executor", "docs"] as const
 export type ProjectName = (typeof projectNames)[number]
 
-/** Baseline taken from the last CI before projects: 806 core tests + 8 documentation tests. */
-export const baselineTests: Record<ProjectName, number> = { node: 7, dom: 2, postgres: 618, executor: 179, docs: 8 }
-export const baselineTotal = 814
+/** Declared exceptional outcomes; an undeclared skip/todo or base test removal fails the gate. */
+export interface ExpectedTestException {
+  project: ProjectName
+  file: string
+  test: string
+  reason: string
+}
+
+export const expectedSkips: readonly ExpectedTestException[] = []
+export const expectedRemovals: readonly ExpectedTestException[] = []
 
 export const databaseProjects: readonly ProjectName[] = ["dom", "postgres", "executor"]
 export const databaseEnabled = (project: ProjectName) => databaseProjects.includes(project)
