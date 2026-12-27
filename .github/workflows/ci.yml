@@ -34,8 +34,6 @@ jobs:
       - run: pnpm type-check
       - run: pnpm check:dist
       - run: pnpm --dir test-results/morpheus install --frozen-lockfile
-      - name: Base test inventory
-        run: node scripts/test-inventory.ts base "${{ github.event.pull_request.base.sha || github.event.before }}" test-results/results-base-inventory.json
       - name: Run node project
         run: pnpm test:node --reporter=default --reporter=json --outputFile.json=test-results/results-node-1.json
       - name: Summarize node shard
@@ -60,12 +58,6 @@ jobs:
         with:
           name: results-docs-1
           path: test-results/results-docs-1.json
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: results-base-inventory
-          path: test-results/results-base-inventory.json
           if-no-files-found: error
   postgres:
     name: PostgreSQL ${{ matrix.postgres }} · postgres shard ${{ matrix.shard }}
@@ -92,6 +84,8 @@ jobs:
       SCRIPTUM_TEST_ADMIN_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v5
         with:
@@ -99,6 +93,9 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - name: Base test inventory
+        if: matrix.postgres == '18' && matrix.shard == 1
+        run: node scripts/test-inventory.ts base "${{ github.event.pull_request.base.sha || github.event.before }}" test-results/results-base-inventory.json
       - name: Run postgres shard ${{ matrix.shard }} on PostgreSQL ${{ matrix.postgres }}
         run: node scripts/test-shard.ts postgres ${{ matrix.shard }} --postgres ${{ matrix.postgres }}
         env:
@@ -112,6 +109,12 @@ jobs:
         with:
           name: results-postgres-${{ matrix.shard }}-pg${{ matrix.postgres }}
           path: test-results/results-postgres-${{ matrix.shard }}-pg${{ matrix.postgres }}.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.postgres == '18' && matrix.shard == 1
+        with:
+          name: results-base-inventory
+          path: test-results/results-base-inventory.json
           if-no-files-found: error
   executor:
     name: Executor on AI SDK 7.1.16 + dom (PostgreSQL ${{ matrix.postgres }})

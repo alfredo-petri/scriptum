@@ -39,11 +39,18 @@ function archive(commit: string, directory: string) {
 }
 
 function collect(directory: string): Array<{ file: string; name: string }> {
+  const setup = join(directory, "inventory.global-setup.ts")
+  writeFileSync(setup, `import type { TestProject } from "vitest/node"
+export default function setup(project: TestProject) {
+  project.provide("adminUrl", process.env.SCRIPTUM_TEST_ADMIN_URL ?? "")
+  project.provide("postgresContainer", process.env.SCRIPTUM_TEST_POSTGRES_CONTAINER ?? "")
+}
+`)
   const config = join(directory, "inventory.config.ts")
   writeFileSync(config, `import { defineConfig } from "vitest/config"
 export default defineConfig({ test: {
   include: ["test/**/*.test.ts", "test/**/*.test.tsx", "test/**/*.spec.ts", "test/**/*.spec.tsx"],
-  exclude: ["test/docs/**"], testTimeout: 30_000, hookTimeout: 60_000,
+  exclude: ["test/docs/**"], globalSetup: ["./inventory.global-setup.ts"], testTimeout: 30_000, hookTimeout: 60_000,
 } })
 `)
   const docsConfig = join(directory, "inventory.docs.config.ts")
