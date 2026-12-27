@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join, relative, resolve, sep } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { discoverTestFiles } from "../test/project-guard.ts"
 import type { TestInventory } from "./test-results.ts"
@@ -12,6 +12,7 @@ export interface CollectBaseOptions {
 }
 
 const defaultRoot = resolve(import.meta.dirname, "..")
+const worker = resolve(import.meta.dirname, "vitest-inventory-worker.ts")
 
 function git(args: string[], root: string): string {
   return execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim()
@@ -32,40 +33,23 @@ function archive(commit: string, directory: string, root: string, nodeModules: s
     input: execFileSync("git", ["archive", commit], { cwd: root, maxBuffer: 64 * 1024 * 1024 }),
   })
   if (result.status !== 0) throw new Error(`git archive failed: ${result.stderr?.toString()}`)
+  if (!existsSync(nodeModules)) throw new Error(`node_modules not found: ${nodeModules}`)
   symlinkSync(nodeModules, join(directory, "node_modules"), "dir")
 }
 
-function list(directory: string, files: readonly string[], nodeModules: string, docs: boolean): Array<{ file: string; name: string }> {
-  if (files.length === 0) return []
-  const config = join(directory, docs ? "inventory.docs.config.ts" : "inventory.config.ts")
-  const setup = join(directory, "inventory.global-setup.ts")
-  if (!docs) {
-    writeFileSync(setup, `import type { TestProject } from "vitest/node"
-export default function setup(project: TestProject) {
-  project.provide("adminUrl", process.env.SCRIPTUM_TEST_ADMIN_URL ?? "")
-  project.provide("postgresContainer", process.env.SCRIPTUM_TEST_POSTGRES_CONTAINER ?? "")
-}
-`)
+function collectConfig(directory: string, configName: string): { modules: string[]; tests: Array<{ file: string; name: string; project?: string }> } {
+  const run = spawnSync(process.execPath, [worker, configName], { cwd: directory, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })
+  if (run.error) throw new Error(`inventory worker failed for ${configName}: ${run.error.message}`)
+  if (run.status !== 0) throw new Error(`inventory collection failed for ${configName}: ${(run.stderr || run.stdout).trim()}`)
+  if (!run.stdout.trim()) throw new Error(`inventory worker produced no output for ${configName}`)
+  try {
+    return JSON.parse(run.stdout) as { modules: string[]; tests: Array<{ file: string; name: string; project?: string }> }
+  } catch (error) {
+    throw new Error(`invalid inventory output for ${configName}: ${String(error)}`)
   }
-  writeFileSync(config, `import { defineConfig } from "vitest/config"
-export default defineConfig({ test: {
-  include: ${JSON.stringify(files)},
-  ${docs ? "" : 'globalSetup: ["./inventory.global-setup.ts"],'} testTimeout: 30_000, hookTimeout: 60_000,
-} })
-`)
-  const run = spawnSync(process.execPath, [
-    join(nodeModules, "vitest", "vitest.mjs"), "list", "-c", config, "--json",
-  ], { cwd: directory, encoding: "utf8" })
-  if (run.status !== 0) throw new Error(`vitest list failed in ${directory}: ${run.stderr || run.stdout}`)
-  if (!run.stdout.trim()) throw new Error(`vitest list produced no JSON in ${directory} (status ${run.status}): ${run.stderr}`)
-  const listed = JSON.parse(run.stdout) as Array<{ name: string; file: string }>
-  return listed.map(entry => ({
-    file: relative(directory, entry.file).split(sep).join("/"),
-    name: entry.name,
-  }))
 }
 
-/** Discovers and lists every test case on the base checkout with the same file discovery used by the guard. */
+/** Discovers and lists every test case on the base checkout through the public Vitest Node API, including skipped tests. */
 export function collectBaseInventory(baseRef: string, options: CollectBaseOptions = {}): TestInventory {
   const root = options.root ?? defaultRoot
   const nodeModules = options.nodeModules ?? join(root, "node_modules")
@@ -73,10 +57,15 @@ export function collectBaseInventory(baseRef: string, options: CollectBaseOption
   const temporary = mkdtempSync(join(tmpdir(), "scriptum-inventory-"))
   try {
     archive(commit, temporary, root, nodeModules)
+    const mainConfig = "vitest.config.ts"
+    if (!existsSync(join(temporary, mainConfig))) throw new Error(`missing config file: ${mainConfig}`)
+    const main = collectConfig(temporary, mainConfig)
+    const docs = existsSync(join(temporary, "vitest.docs.config.ts")) ? collectConfig(temporary, "vitest.docs.config.ts") : { modules: [], tests: [] }
+    const collectedFiles = new Set([...main.modules, ...docs.modules])
     const discovered = discoverTestFiles(temporary)
-    const docsFiles = discovered.filter(file => file.startsWith("test/docs/"))
-    const mainFiles = discovered.filter(file => !file.startsWith("test/docs/"))
-    const tests = [...list(temporary, mainFiles, nodeModules, false), ...list(temporary, docsFiles, nodeModules, true)]
+    const missing = discovered.filter(file => !collectedFiles.has(file))
+    if (missing.length > 0) throw new Error(`test files missing from collection: ${missing.join(", ")}`)
+    const tests = [...main.tests, ...docs.tests]
     return {
       ref: commit,
       tests: tests.sort((a, b) => `${a.file} ${a.name}`.localeCompare(`${b.file} ${b.name}`)),

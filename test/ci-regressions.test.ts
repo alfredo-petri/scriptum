@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { afterEach, expect, it } from "vitest"
 import { collectBaseInventory } from "../scripts/test-inventory.ts"
 import { planChanged, planFileCount } from "../scripts/test-change-plan.ts"
@@ -10,17 +10,126 @@ import {
   type ExpectedResult, type TestInventory,
 } from "../scripts/test-results.ts"
 import { discoverTestFiles } from "./project-guard.ts"
-import { postgresVersions, projectNames, projects, shards, type ProjectName } from "./projects.ts"
+import {
+  postgresVersions, projectNames, projects, shards, type ExpectedTestException, type ProjectName,
+} from "./projects.ts"
 
 const root = resolve(import.meta.dirname, "..")
 const temps: string[] = []
+const fixtureReports = new Map<string, FixtureReport>()
+const fixtureInventories = new Map<string, TestInventory>()
 afterEach(() => {
   for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true })
+  fixtureReports.clear()
+  fixtureInventories.clear()
 })
 function tempDir(prefix = "p3-reg-") {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   temps.push(dir)
   return dir
+}
+
+const nodeModules = join(root, "node_modules")
+const FIXTURE_FILE = "test/p18-teardown.test.ts"
+
+function fixtureRepo(prefix = "scriptum-fixture-") {
+  const repo = tempDir(prefix)
+  const git = (args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim()
+  git(["init", "--quiet"])
+  writeFileSync(join(repo, "package.json"), JSON.stringify({ type: "module" }))
+  writeFileSync(join(repo, ".gitignore"), "node_modules\nexecuted-marker.txt\n")
+  writeFileSync(join(repo, "vitest.config.ts"), `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { name: "postgres", include: ["test/**/*.test.ts"], exclude: ["test/docs/**"] } })
+`)
+  writeFileSync(join(repo, "vitest.docs.config.ts"), `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { name: "docs", include: ["test/docs/**/*.test.ts"] } })
+`)
+  mkdirSync(join(repo, "test"), { recursive: true })
+  mkdirSync(join(repo, "test", "docs"), { recursive: true })
+  symlinkSync(nodeModules, join(repo, "node_modules"), "dir")
+  const write = (file: string, content: string) => {
+    const target = join(repo, file)
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, content)
+  }
+  const commit = (message: string) => {
+    git(["add", "-A"])
+    git(["-c", "user.name=Proof", "-c", "user.email=proof@local", "commit", "--quiet", "-m", message])
+    return git(["rev-parse", "HEAD"])
+  }
+  return { repo, git, write, commit }
+}
+
+function fixtureResult(repo: string, output: string, config = "vitest.config.ts"): FixtureReport {
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim()
+  const cacheKey = `${repo}:${head}:${config}`
+  const cached = fixtureReports.get(cacheKey)
+  if (cached) {
+    writeFileSync(output, JSON.stringify(cached))
+    return structuredClone(cached)
+  }
+  const run = spawnSync(process.execPath, [
+    join(nodeModules, "vitest", "vitest.mjs"), "run", "--config", join(repo, config),
+    "--reporter=json", `--outputFile.json=${output}`,
+  ], { cwd: repo, encoding: "utf8", env: { ...process.env } })
+  if (!existsSync(output)) throw new Error(`fixture run produced no report: ${run.stderr}\n${run.stdout}`)
+  const report = JSON.parse(readFileSync(output, "utf8")) as FixtureReport
+  fixtureReports.set(cacheKey, report)
+  return structuredClone(report)
+}
+
+function fixtureInventory(repo: string, ref: string): TestInventory {
+  const key = `${repo}:${ref}`
+  const cached = fixtureInventories.get(key)
+  if (cached) return cached
+  const inventory = collectBaseInventory(ref, { root: repo, nodeModules })
+  fixtureInventories.set(key, inventory)
+  return inventory
+}
+
+function fixtureExpected(): ExpectedResult[] {
+  const shard = shards.postgres.findIndex(list => list.includes(FIXTURE_FILE)) + 1
+  if (shard <= 0) throw new Error("fixture file is not mapped")
+  return [...postgresVersions].map(postgres => ({
+    project: "postgres" as ProjectName,
+    shard,
+    postgres,
+    filename: `fixture-pg${postgres}.json`,
+    files: [FIXTURE_FILE],
+  }))
+}
+
+function evaluateRealFixture(
+  repo: string,
+  baseRef: string,
+  candidateRef: string,
+  options: {
+    skips?: readonly ExpectedTestException[]
+    removals?: readonly ExpectedTestException[]
+    mutate?: (postgres: string, report: FixtureReport) => void
+  } = {},
+) {
+  const directory = tempDir()
+  const raw = join(directory, "raw.json")
+  const baseReport = fixtureResult(repo, raw)
+  const entries = fixtureExpected()
+  for (const entry of entries) {
+    const report = structuredClone(baseReport)
+    options.mutate?.(entry.postgres!, report)
+    writeFileSync(join(directory, entry.filename), JSON.stringify(report))
+  }
+  const skips = options.skips ?? []
+  const removals = options.removals ?? []
+  const rows = entries.map(entry => summarizeResult(entry, directory, repo, skips))
+  const baseInventory = fixtureInventory(repo, baseRef)
+  const candidateInventory = fixtureInventory(repo, candidateRef)
+  const compared = compareWithBase(rows, baseInventory, removals)
+  const candidate = compareCandidateInventory(rows, candidateInventory)
+  return {
+    rows, baseInventory, candidateInventory,
+    errors: [...rows.flatMap(row => row.errors), ...compared.errors, ...candidate.errors],
+    lines: [...compared.lines, ...candidate.lines],
+  }
 }
 
 interface FixtureAssertion { fullName: string; title: string; status: string; duration: number }
@@ -234,6 +343,12 @@ it("base inventory discovers fixtures outside test/ and alternative extensions a
   const git = (args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim()
   git(["init", "--quiet"])
   writeFileSync(join(repo, "package.json"), JSON.stringify({ type: "module" }))
+  writeFileSync(join(repo, "vitest.config.ts"), `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { include: ["test/**/*.test.ts", "scripts/**/*.spec.ts"], exclude: ["test/docs/**"] } })
+`)
+  writeFileSync(join(repo, "vitest.docs.config.ts"), `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { include: ["test/docs/**/*.spec.ts"] } })
+`)
   mkdirSync(join(repo, "scripts"), { recursive: true })
   mkdirSync(join(repo, "test", "docs"), { recursive: true })
   writeFileSync(join(repo, "scripts", "probe.spec.ts"), `import { expect, it } from "vitest"\nit("fixture outside test one", () => { expect(1).toBe(1) })\nit("fixture outside test two", () => { expect(2).toBe(2) })\n`)
@@ -398,7 +513,7 @@ it("normalizes report paths against the effective checkout root without collapsi
   expect(duplicate.errors.some(error => error.includes("duplicate file in node shard 1: scripts/test/probe.spec.ts (2 results)"))).toBe(true)
 })
 
-it("candidate inventory as the next base matches executed cases without fixed counts and rejects drift", () => {
+it("candidate inventory as the next base matches discovered cases without fixed counts and rejects drift", () => {
   const directory = tempDir()
   const names = writeFixture(directory)
   const rows = expectedResults().map(entry => summarizeResult(entry, directory))
@@ -411,12 +526,12 @@ it("candidate inventory as the next base matches executed cases without fixed co
     ...inventory,
     tests: inventory.tests.filter(test => !(test.file === "test/p18-teardown.test.ts" && test.name === P19)),
   })
-  expect(missing.errors.some(error => error.includes(P19) && error.includes("candidate 0, executed 1"))).toBe(true)
+  expect(missing.errors.some(error => error.includes(P19) && error.includes("candidate 0, discovered 1"))).toBe(true)
   const extra = compareCandidateInventory(rows, {
     ...inventory,
     tests: [...inventory.tests, { file: "test/p18-teardown.test.ts", name: P18 }],
   })
-  expect(extra.errors.some(error => error.includes(P18) && error.includes("candidate 2, executed 1"))).toBe(true)
+  expect(extra.errors.some(error => error.includes(P18) && error.includes("candidate 2, discovered 1"))).toBe(true)
   const unmapped = compareCandidateInventory(rows, {
     ...inventory,
     tests: [...inventory.tests, { file: "src/test/probe.spec.mts", name: "probe" }],
@@ -442,6 +557,161 @@ it("executor command and CI follow the project map without duplicating file list
   const latest = readFileSync(join(root, ".github", "workflows", "ai-latest.yml"), "utf8")
   expect(ci).toContain("pnpm test:executor")
   expect(latest).toContain("pnpm test:executor")
+})
+
+it("inventory uses Vitest Node API and keeps static skip, todo and describe.skip children without running tests", () => {
+  const { repo, write, commit } = fixtureRepo("scriptum-inventory-")
+  write(FIXTURE_FILE, `import { writeFileSync } from "node:fs"
+import { describe, expect, it } from "vitest"
+it("active case", () => { writeFileSync("executed-marker.txt", "ran"); expect(1).toBe(1) })
+it.skip("static skip case", () => { expect(1).toBe(1) })
+it.todo("static todo case")
+describe.skip("skipped suite", () => {
+  it("nested child one", () => { expect(1).toBe(1) })
+  it("nested child two", () => { expect(1).toBe(1) })
+})
+`)
+  const sha = commit("inventory fixture")
+  const inventory = collectBaseInventory(sha, { root: repo, nodeModules })
+  expect(inventory.tests).toHaveLength(5)
+  expect(inventory.tests.map(test => test.name)).toEqual(expect.arrayContaining([
+    "active case", "static skip case", "static todo case", "skipped suite > nested child one", "skipped suite > nested child two",
+  ]))
+  expect(inventory.tests.every(test => test.project === "postgres")).toBe(true)
+  expect(existsSync(join(repo, "executed-marker.txt"))).toBe(false)
+
+  const directory = tempDir()
+  const raw = join(directory, "raw.json")
+  const report = fixtureResult(repo, raw)
+  const entries = fixtureExpected()
+  for (const entry of entries) copyFileSync(raw, join(directory, entry.filename))
+  const declarations: ExpectedTestException[] = [
+    { project: "postgres", file: FIXTURE_FILE, test: "static skip case", reason: "static skip" },
+    { project: "postgres", file: FIXTURE_FILE, test: "static todo case", reason: "open todo" },
+    { project: "postgres", file: FIXTURE_FILE, test: "skipped suite nested child one", reason: "suite temporarily skipped" },
+    { project: "postgres", file: FIXTURE_FILE, test: "skipped suite nested child two", reason: "suite temporarily skipped" },
+  ]
+  const declaredRows = entries.map(entry => summarizeResult(entry, directory, repo, declarations))
+  expect(declaredRows.every(row => row.tests === 1 && row.skipped === 4 && row.declaredSkips.length === 4)).toBe(true)
+  expect(compareWithBase(declaredRows, inventory).errors).toEqual([])
+  expect(compareCandidateInventory(declaredRows, inventory).errors).toEqual([])
+  const undeclaredRows = entries.map(entry => summarizeResult(entry, directory, repo, []))
+  const undeclaredErrors = undeclaredRows.flatMap(row => row.errors)
+  for (const name of ["static skip case", "static todo case", "skipped suite nested child one", "skipped suite nested child two"]) {
+    expect(undeclaredErrors.some(error => error.includes(name))).toBe(true)
+  }
+  expect(report.numTotalTests).toBe(5)
+})
+
+it("accepts declared ctx.skip without counting it as success and rejects undeclared, empty reason, failed and illegitimate statuses", () => {
+  const { repo, write, commit } = fixtureRepo("scriptum-ctxskip-")
+  write(FIXTURE_FILE, `import { expect, it } from "vitest"
+it("active case", () => { expect(1).toBe(1) })
+it("dynamic skip case", ctx => { ctx.skip() })
+`)
+  const sha = commit("ctx skip fixture")
+  const declaration: ExpectedTestException[] = [{
+    project: "postgres", file: FIXTURE_FILE, test: "dynamic skip case", reason: "temporarily suspended",
+  }]
+  const clean = evaluateRealFixture(repo, sha, sha, { skips: declaration })
+  expect(clean.errors).toEqual([])
+  expect(clean.rows.every(row => row.tests === 1 && row.skipped === 1)).toBe(true)
+  expect(clean.rows[0]!.declaredSkips.map(item => item.test)).toContain("dynamic skip case")
+
+  const undeclared = evaluateRealFixture(repo, sha, sha)
+  expect(undeclared.errors.some(error => error.includes("dynamic skip case"))).toBe(true)
+  const noReason = evaluateRealFixture(repo, sha, sha, { skips: [{ ...declaration[0]!, reason: "   " }] })
+  expect(noReason.errors.some(error => error.includes("dynamic skip case"))).toBe(true)
+
+  const mutateStatus = (target: string, status: string) => (postgres: string, report: FixtureReport) => {
+    if (postgres !== "16") return
+    const assertion = report.testResults[0]!.assertionResults.find(item => item.title === target)!
+    assertion.status = status
+  }
+  const pending = evaluateRealFixture(repo, sha, sha, { skips: declaration, mutate: mutateStatus("dynamic skip case", "pending") })
+  expect(pending.errors.some(error => error.includes("pending") && error.includes("dynamic skip case"))).toBe(true)
+  const illegitimate = evaluateRealFixture(repo, sha, sha, { skips: declaration, mutate: mutateStatus("active case", "mystery") })
+  expect(illegitimate.errors.some(error => error.includes("mystery") && error.includes("active case"))).toBe(true)
+  const failed = evaluateRealFixture(repo, sha, sha, { skips: declaration, mutate: mutateStatus("active case", "failed") })
+  expect(failed.errors.some(error => error.includes("failed") && error.includes("active case"))).toBe(true)
+
+  const omitted = evaluateRealFixture(repo, sha, sha, {
+    skips: declaration,
+    mutate: (postgres, report) => {
+      if (postgres === "18") report.testResults[0]!.assertionResults = report.testResults[0]!.assertionResults.filter(item => item.title !== "dynamic skip case")
+    },
+  })
+  expect(omitted.errors.some(error => error.includes("dynamic skip case") && error.includes("PostgreSQL"))).toBe(true)
+  const duplicate = evaluateRealFixture(repo, sha, sha, {
+    skips: declaration,
+    mutate: (postgres, report) => {
+      if (postgres === "16") {
+        const assertions = report.testResults[0]!.assertionResults
+        assertions.push({ ...assertions.find(item => item.title === "active case")! })
+      }
+    },
+  })
+  expect(duplicate.errors.some(error => error.includes("active case") && error.includes("expected 1, found 2"))).toBe(true)
+})
+
+it("keeps authorized static skips in the next base and rejects their silent deletion while allowing declaration and reactivation", () => {
+  const { repo, write, commit } = fixtureRepo("scriptum-lifecycle-")
+  const testFile = (body: string) => `import { expect, it } from "vitest"\n${body}\n`
+  write(FIXTURE_FILE, testFile(`it("lifecycle case", () => { expect(1).toBe(1) })`))
+  const active = commit("active lifecycle case")
+  write(FIXTURE_FILE, testFile(`it.skip("lifecycle case", () => { expect(1).toBe(1) })`))
+  const skipped = commit("declared static skip")
+  const skipDeclaration: ExpectedTestException[] = [{
+    project: "postgres", file: FIXTURE_FILE, test: "lifecycle case", reason: "temporarily skipped",
+  }]
+  const toSkipDeclared = evaluateRealFixture(repo, active, skipped, { skips: skipDeclaration })
+  expect(toSkipDeclared.errors).toEqual([])
+  expect(toSkipDeclared.rows.every(row => row.tests === 0 && row.skipped === 1)).toBe(true)
+  const toSkipUndeclared = evaluateRealFixture(repo, active, skipped)
+  expect(toSkipUndeclared.errors.some(error => error.includes("lifecycle case"))).toBe(true)
+
+  write(FIXTURE_FILE, testFile(`it("other case", () => { expect(1).toBe(1) })`))
+  const removed = commit("remove authorized skip")
+  const removalDeclaration: ExpectedTestException[] = [{
+    project: "postgres", file: FIXTURE_FILE, test: "lifecycle case", reason: "intentionally retired",
+  }]
+  const removalUndeclared = evaluateRealFixture(repo, skipped, removed)
+  expect(removalUndeclared.errors.some(error => error.includes("test removed versus base") && error.includes("lifecycle case"))).toBe(true)
+  const removalDeclared = evaluateRealFixture(repo, skipped, removed, { removals: removalDeclaration })
+  expect(removalDeclared.errors).toEqual([])
+  expect(removalDeclared.lines.some(line => line.includes("lifecycle case") && line.includes("intentionally retired"))).toBe(true)
+
+  write(FIXTURE_FILE, testFile(`it("other case", () => { expect(1).toBe(1) })\nit("lifecycle case", () => { expect(1).toBe(1) })`))
+  const reactivated = commit("reactivate lifecycle case")
+  const fromRemoved = evaluateRealFixture(repo, removed, reactivated)
+  expect(fromRemoved.errors).toEqual([])
+  expect(fromRemoved.rows.every(row => row.tests === 2 && row.skipped === 0)).toBe(true)
+  const fromSkipped = evaluateRealFixture(repo, skipped, reactivated)
+  expect(fromSkipped.errors).toEqual([])
+})
+
+it("inventory rejects real collection errors, broken imports, missing configured files and missing config", () => {
+  const broken = fixtureRepo("scriptum-broken-")
+  broken.write(FIXTURE_FILE, `import { it } from "vitest"
+import { nope } from "./missing-helper.ts"
+it("broken", () => { void nope })
+`)
+  const brokenSha = broken.commit("broken import")
+  expect(() => collectBaseInventory(brokenSha, { root: broken.repo, nodeModules })).toThrow(/missing-helper|collection|Cannot find module/i)
+
+  const missingFile = fixtureRepo("scriptum-missing-file-")
+  missingFile.write("vitest.config.ts", `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: { include: ["test/present.test.ts", "test/absent.test.ts"] } })
+`)
+  missingFile.write("test/present.test.ts", `import { expect, it } from "vitest"\nit("present", () => expect(1).toBe(1))\n`)
+  const missingSha = missingFile.commit("missing configured file")
+  expect(() => collectBaseInventory(missingSha, { root: missingFile.repo, nodeModules })).toThrow(/absent\.test\.ts/i)
+
+  const noConfig = fixtureRepo("scriptum-no-config-")
+  noConfig.write(FIXTURE_FILE, `import { expect, it } from "vitest"\nit("present", () => expect(1).toBe(1))\n`)
+  rmSync(join(noConfig.repo, "vitest.config.ts"))
+  const noConfigSha = noConfig.commit("missing config")
+  expect(() => collectBaseInventory(noConfigSha, { root: noConfig.repo, nodeModules })).toThrow(/vitest\.config|config|ENOENT/i)
 })
 
 it("CI concurrency uses per-PR cancellation only on pull requests and unique runs elsewhere", () => {
