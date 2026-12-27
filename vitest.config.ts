@@ -1,17 +1,27 @@
 import { defineConfig } from "vitest/config"
+import { databaseEnabled, projectNames, projects } from "./test/projects.ts"
+
+const common = {
+  testTimeout: 30_000,
+  hookTimeout: 60_000,
+} as const
 
 export default defineConfig({
   test: {
-    include: ["test/**/*.test.ts"],
-    exclude: ["test/docs/**"],
-    globalSetup: ["test/support/global-setup.ts"],
-    testTimeout: 30_000,
-    hookTimeout: 60_000,
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],
       exclude: ["src/**/dist/**", "**/*.test.ts", "test/**", "examples/**"],
       reporter: ["text-summary", "json-summary", "html"],
     },
+    projects: projectNames.filter(name => name !== "docs").map(name => ({
+      test: {
+        name,
+        include: [...projects[name]],
+        ...common,
+        ...(databaseEnabled(name) ? { globalSetup: ["./test/support/global-setup.ts"] } : {}),
+        ...(name === "dom" ? { environment: "happy-dom" as const } : {}),
+      },
+    })),
   },
 })

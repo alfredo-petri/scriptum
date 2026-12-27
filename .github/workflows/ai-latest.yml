@@ -14,10 +14,14 @@ on:
       - ".github/workflows/ai-latest.yml"
 permissions:
   contents: read
+concurrency:
+  group: ai-latest-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   executor:
     name: Executor on the latest AI SDK 7.1.x
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:18-alpine
@@ -34,11 +38,12 @@ jobs:
       SCRIPTUM_TEST_ADMIN_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v5
         with:
           node-version: 26
-          package-manager-cache: false
-      - uses: pnpm/action-setup@v6.1.1
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: |
           latest=$(npm view "ai@7.1.x" version --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s);console.log(Array.isArray(v)?v[v.length-1]:v)})')
