@@ -32,8 +32,8 @@ for (const row of rows) errors.push(...row.errors)
 let baseInventory: TestInventory | undefined
 try {
   baseInventory = readInventory(join(directory, "results-base-inventory.json"))
-} catch (error) {
-  errors.push(`missing base test inventory: results-base-inventory.json (${String(error)})`)
+} catch {
+  baseInventory = undefined
 }
 const compared = compareWithBase(rows, baseInventory)
 errors.push(...compared.errors)

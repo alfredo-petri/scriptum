@@ -39,9 +39,23 @@ function archive(commit: string, directory: string) {
 }
 
 function collect(directory: string): Array<{ file: string; name: string }> {
+  const config = join(directory, "inventory.config.ts")
+  writeFileSync(config, `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: {
+  include: ["test/**/*.test.ts", "test/**/*.test.tsx", "test/**/*.spec.ts", "test/**/*.spec.tsx"],
+  exclude: ["test/docs/**"], testTimeout: 30_000, hookTimeout: 60_000,
+} })
+`)
+  const docsConfig = join(directory, "inventory.docs.config.ts")
+  writeFileSync(docsConfig, `import { defineConfig } from "vitest/config"
+export default defineConfig({ test: {
+  include: ["test/docs/**/*.test.ts", "test/docs/**/*.test.tsx", "test/docs/**/*.spec.ts", "test/docs/**/*.spec.tsx"],
+  testTimeout: 30_000, hookTimeout: 60_000,
+} })
+`)
   const outputFile = join(directory, ".vitest-list.json")
   const run = spawnSync(process.execPath, [
-    join(root, "node_modules", "vitest", "vitest.mjs"), "list", `--json=${outputFile}`,
+    join(root, "node_modules", "vitest", "vitest.mjs"), "list", "-c", config, `--json=${outputFile}`,
   ], { cwd: directory, encoding: "utf8" })
   if (run.status !== 0) throw new Error(`vitest list failed in ${directory}: ${run.stderr || run.stdout}`)
   const listed = JSON.parse(readFileSync(outputFile, "utf8")) as Array<{ name: string; file: string }>
@@ -51,7 +65,7 @@ function collect(directory: string): Array<{ file: string; name: string }> {
   }))
   const docsFile = join(directory, ".vitest-docs-list.json")
   const docs = spawnSync(process.execPath, [
-    join(root, "node_modules", "vitest", "vitest.mjs"), "list", "-c", "vitest.docs.config.ts", `--json=${docsFile}`,
+    join(root, "node_modules", "vitest", "vitest.mjs"), "list", "-c", docsConfig, `--json=${docsFile}`,
   ], { cwd: directory, encoding: "utf8" })
   if (docs.status !== 0) throw new Error(`vitest docs list failed in ${directory}: ${docs.stderr || docs.stdout}`)
   const docsListed = JSON.parse(readFileSync(docsFile, "utf8")) as Array<{ name: string; file: string }>
