@@ -81,7 +81,7 @@ it("G14: migrate validates lockTimeoutMs before the transaction and leaves no sc
   }
   expect(await db.fresh("SELECT to_regclass('scriptum_migrations') AS name")).toEqual([{ name: null }])
   expect(await migrate(db.pool(), undefined, { lockTimeoutMs: 1 })).toEqual({
-    applied: ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql", "0005_community.sql"],
+    applied: ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql", "0005_community.sql", "0006_call_release.sql"],
   })
 })
 

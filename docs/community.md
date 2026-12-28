@@ -1,6 +1,6 @@
 # Contributors, credits and comments
 
-Public profiles for the people behind your content, reader comments with moderation, and the erasure of personal data. New in v0.7.0, on the same database, policy and events as the editorial core.
+Public profiles for the people behind your content, reader comments with moderation, and the erasure of personal data. Since v0.7.0, on the same database, policy and events as the editorial core.
 
 Words used here: a **contributor** has a public profile and receives **credits** on revisions; the **author** of a revision is the technical actor that saved it, never shown to readers; a **commenter** is a person who writes comments.
 

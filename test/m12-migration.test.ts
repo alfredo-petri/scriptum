@@ -14,7 +14,7 @@ import { databaseFacts } from "./support/schema-diff.ts"
 const cleanup: (() => unknown)[] = []
 afterEach(async () => { for (const step of cleanup.splice(0).reverse()) await step() })
 
-const files = ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql", "0005_community.sql"]
+const files = ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql", "0005_community.sql", "0006_call_release.sql"]
 /** Migrations of a release, by the number of its last file. */
 function shippedUntil(last: number) {
   const dir = mkdtempSync(join(tmpdir(), "scriptum-shipped-"))
@@ -47,7 +47,7 @@ it("M12: an installation with history applies 0004 and 0005 in separate calls; b
   expect(await db.fresh("SELECT name FROM scriptum_migrations ORDER BY name")).toEqual(files.slice(0, 3).map(name => ({ name })))
   expect(await db.fresh("SELECT to_regclass('scriptum_agents') IS NULL AS absent")).toEqual([{ absent: true }])
   expect(await migrate(db.pool(), shippedUntil(4))).toEqual({ applied: ["0004_agents.sql"] })
-  expect(await migrate(db.pool())).toEqual({ applied: ["0005_community.sql"] })
+  expect(await migrate(db.pool())).toEqual({ applied: ["0005_community.sql", "0006_call_release.sql"] })
   expect(await migrate(db.pool())).toEqual({ applied: [] })
 })
 
@@ -56,7 +56,7 @@ it("M12: an upgraded schema is the one of a clean installation, and 0005 leaves 
   const client = await session(upgraded)
   for (const org of ["a", "b"]) await v060.seed(client, org)
   const before = await sums(upgraded)
-  expect(await migrate(upgraded.pool())).toEqual({ applied: ["0005_community.sql"] })
+  expect(await migrate(upgraded.pool())).toEqual({ applied: ["0005_community.sql", "0006_call_release.sql"] })
   expect(await migrate(clean.pool())).toEqual({ applied: files })
   expect(await databaseFacts(text => upgraded.fresh(text))).toEqual(await databaseFacts(text => clean.fresh(text)))
   expect(await sums(upgraded)).toMatchObject(before)
@@ -101,7 +101,7 @@ it.each(Object.keys(v060.writers))("M12: 0005 and %s wait for each other without
       // The rest of the writer never waits for the migration, which only holds what this writer no longer needs.
       await writer.write(client, ids)
       await client.query("COMMIT")
-      expect(await migrating).toEqual({ applied: ["0005_community.sql"] })
+      expect(await migrating).toEqual({ applied: ["0005_community.sql", "0006_call_release.sql"] })
     } else {
       // An open writer of media stops the migration at its last lock, when it already holds the others.
       const media = await session(db)
@@ -114,7 +114,7 @@ it.each(Object.keys(v060.writers))("M12: 0005 and %s wait for each other without
       await expect.poll(async () => (await db.fresh("SELECT 1 FROM pg_locks WHERE NOT granted AND relation IN ('scriptum_posts'::regclass, 'scriptum_media'::regclass)")).length, { timeout: 15_000, interval: 10 }).toBe(2)
       expect(locked).toBe(false)
       await media.query("COMMIT")
-      expect(await migrating).toEqual({ applied: ["0005_community.sql"] })
+      expect(await migrating).toEqual({ applied: ["0005_community.sql", "0006_call_release.sql"] })
       await writing
     }
   }
@@ -186,7 +186,7 @@ it("M12: a lock timeout rolls everything back, before the first lock and at the 
     await expect(migrate(db.pool(), undefined, { lockTimeoutMs: 200 })).rejects.toMatchObject({ code: "55P03" })
     expect(await absent(db)).toEqual([{ absent: true, recorded: 0 }])
     await blocker.query("COMMIT")
-    expect(await migrate(db.pool(), undefined, { lockTimeoutMs: 200 })).toEqual({ applied: ["0005_community.sql"] })
+    expect(await migrate(db.pool(), undefined, { lockTimeoutMs: 200 })).toEqual({ applied: ["0005_community.sql", "0006_call_release.sql"] })
   }
 })
 

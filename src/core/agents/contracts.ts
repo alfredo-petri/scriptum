@@ -144,6 +144,8 @@ export interface RunToolCallRecord {
   bytes: number | null
   createdAt: Date
   updatedAt: Date
+  /** Last attempt in which `callRunTool` allowed the call. Absent in a store without `markRunToolCallAllowed`. */
+  allowedAttempt?: number | null
 }
 
 export interface ApprovalRecord {
@@ -284,6 +286,9 @@ export const AGENTS_STORE_PRIMITIVES = [
 
 /** Added in 0.6.0 for schedules. A store without them keeps every other Automation command. */
 export const AGENT_SCHEDULER_PRIMITIVES = ["listDueAgentSchedules", "getLatestAgentScheduleTrigger", "listReapItems"] as const
+
+/** Added in 0.8.0. Without it calls are still allowed, but a result that arrives after a revocation is refused. */
+export const CALL_RELEASE_PRIMITIVES = ["markRunToolCallAllowed"] as const
 
 /** One item of the `reapRuns` rotation, ordered by organization, kind (`run` before `schedule`) and ID. */
 export interface ReapItemRecord {

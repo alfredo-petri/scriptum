@@ -19,6 +19,17 @@ Node 26 LTS, PostgreSQL 16, 17 and 18 (CI runs 16 and 18), `pg` 8.23 or later 8.
 
 Run it as a deploy step, then start the application. v0.2.0 starts from an empty database: v0.1.0 had no tables.
 
+### Upgrading to 0.8.0
+
+Apply `0006_call_release.sql` before deploying 0.8.0, which reads its column. It adds one nullable column to `scriptum_run_tool_calls` and fills nothing in.
+
+1. **Back up and call `migrate(pool)`** from the 0.8.0 tag. From 0.5.0 or 0.6.0, `0005` and `0006` run in one transaction, so follow the [0.7.0 steps](#upgrading-to-070) as well; from 0.4.x, go through 0.5.0 first. The migration waits for the open writes of runs and then holds the writes of runs and every access to their calls until it commits. If it cannot get a lock within `lockTimeoutMs` it rolls everything back, `0005` included; call it again.
+2. **Replace every instance.** 0.5.0 to 0.7.0 instances may stay online meanwhile: they never erase what 0.8.0 wrote. Until the last one is gone, a [result after a revocation](agents.md#results-after-a-revocation) is refused if an older instance receives it, or if an older instance allowed the call. The same applies to instances over a [custom store](reference.md#custom-stores) without the new primitive.
+
+Calls allowed before the upgrade have no proof, and none is guessed. A running worker gets it by calling `callRunTool` again on a new instance.
+
+**Rolling back.** 0.7.0 works on the migrated database as long as it does not call `migrate`: an older release refuses to migrate it, without changes. Replace instances that migrate on start-up instead of restarting them. There is no down migration; do not drop the column nor delete its row in `scriptum_migrations`. To get the old schema back, restore the backup.
+
 ### Upgrading to 0.7.0
 
 Apply `0005_community.sql` before deploying 0.7.0. It adds tables only: contributors, bios, credits, discussions, comments, decisions and reports.
@@ -60,7 +71,7 @@ After the migration, run [`reapRuns` and `runDataRetention`](agents.md#host-jobs
 - **Schedule `runDueAgentSchedules`** every minute if you use [agent schedules](agents.md#schedules). Several instances may run it at the same time: a schedule being processed is skipped, never waited for.
 - **Alert** on `reapRuns.item`, `runDataRetention.item` and `runDueAgentSchedules.item` with `outcome: "internal_error"`, on `agent_schedule.failed` and `agent_schedule.suspended` events, on `budget.exhausted` events and on `run.failed` with `attempts_exhausted` or `tool_changed`.
 - **Clocks.** Leases and deadlines compare the clock of each instance with stored instants. Keep clocks synchronized to well under the 10 seconds of the shortest lease.
-- **Stopping a worker, moving its work or revoking a delegation** have different effects on open runs: follow [this table](agents.md#stop-a-worker-or-revoke-access), and call `cancelRun` on the open runs of a delegation that you revoke.
+- **Stopping a worker, moving its work or revoking a delegation** have different effects on open runs: follow [this table](agents.md#stop-a-worker-or-revoke-access), and call `cancelRun` on the open runs of a delegation that you revoke when their worker is gone. A cancelled run refuses the result of an external call in flight.
 - **Budget rows** serialize the reservations of one organization for the length of a short transaction. Never edit totals or the ledger by hand: the ledger of a month adds up to its settled plus reserved micros.
 
 ### Upgrading to 0.4.2

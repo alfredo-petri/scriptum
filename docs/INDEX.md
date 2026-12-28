@@ -1,6 +1,6 @@
 # Scriptum user manual
 
-Use `scriptum://docs/index` or `docs_index` to discover the manual shipped with this checkout. Version 0.7.0 ships the multilingual editorial core as a TypeScript library with a PostgreSQL adapter: Tiptap documents validated by your block registry, media by key, SEO, public reads per language with an event cursor, agent runs with budget, human approval, schedules and an AI SDK executor, contributors, credits and moderated comments, and authoring MCP tool definitions.
+Use `scriptum://docs/index` or `docs_index` to discover the manual shipped with this checkout. Version 0.8.0 ships the multilingual editorial core as a TypeScript library with a PostgreSQL adapter: Tiptap documents validated by your block registry, media by key, SEO, public reads per language with an event cursor, agent runs with budget, human approval, schedules and an AI SDK executor, contributors, credits and moderated comments, and authoring MCP tool definitions.
 
 1. [Install, migrate and run the end-to-end example](quickstart.md).
 2. [Edit, review, publish and translate content](editorial.md).

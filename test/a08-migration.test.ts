@@ -16,7 +16,7 @@ async function database() {
   return db
 }
 
-const shipped = ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql", "0005_community.sql"]
+const shipped = ["0001_editorial_core.sql", "0002_editorial_content.sql", "0003_taxonomy_schedules.sql", "0004_agents.sql", "0005_community.sql", "0006_call_release.sql"]
 
 const scriptumTables = (db: TestDatabase) => db.fresh<{ table_name: string }>(
   "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE 'scriptum_%' ORDER BY 1",

@@ -592,6 +592,23 @@ export function createWorkerCommands(deps) {
         const visible = published && await ask([{ action: "publication.read", language }]);
         return { ...prepared, revisionId, publishedRevisionId: visible ? revisionId : null, creditRoles: await credits.rolesFor(org, async () => credited) };
     }
+    /**
+     * The primitive that proves releases, only if the store both names it in its mark and has it: a wrapper may copy one
+     * without the other. Without it the store neither writes a proof nor vouches for the `allowedAttempt` that it returns.
+     */
+    const releaseProof = (tx) => deps.releasesProven ? tx.markRunToolCallAllowed : undefined;
+    /**
+     * Proves, in the transaction that answers `allowed`, that this attempt was allowed the call; an approval or an earlier
+     * attempt does not prove it.
+     */
+    async function proveRelease({ tx, org, run }, toolCallId, call) {
+        const prove = releaseProof(tx);
+        if (!prove || call?.allowedAttempt === run.currentAttempt)
+            return;
+        if (!(await prove.call(tx, org, run.id, toolCallId, run.currentAttempt))) {
+            fail("unavailable", "The store could not record that the call was allowed; retry");
+        }
+    }
     const callRunTool = (ctx, raw) => command("callRunTool", ctx, async (meter) => {
         guardEnabled();
         const data = parse(input.callRunTool, raw);
@@ -695,6 +712,7 @@ export function createWorkerCommands(deps) {
                 // An approval is only consumed by recordToolResult, so the call keeps its situation while the effect is out.
                 if (!call)
                     await record("allowed");
+                await proveRelease(scope, toolCallId, call);
                 const lease = await renew(scope);
                 const window = at.getTime() + runLimits(run).allowedSeconds * 1_000;
                 return { value: { kind: "allowed", toolCallId, validUntil: new Date(Math.min(lease.getTime(), window)), idempotencyKey: `${run.id}:${toolCallId}` } };
@@ -812,12 +830,18 @@ export function createWorkerCommands(deps) {
                     return revokedAccess();
                 return call.status === status && call.bytes === size ? recorded(outcomeOf(run)) : refuse("conflict", "Another result was already recorded");
             }
-            const archivedLate = run.endReason === "agent_archived";
-            if (scope.revoked ? !leaseHeld(scope) : isFinalRun(run) && !archivedLate) {
-                return scope.revoked ? revokedAccess() : refuse("conflict", "The run is already final", run.endReason);
+            // Another write ended the run as revoked while the effect was out. The last lock was the one of the call, so the
+            // deadline is compared with the time after it, and nothing else of the revoked access is needed.
+            const revokedLate = run.endReason === "revoked" && releaseProof(tx) !== undefined && call.allowedAttempt === run.currentAttempt
+                && lateLease({ ...scope, at: now() });
+            if (!revokedLate) {
+                const archivedLate = run.endReason === "agent_archived";
+                if (scope.revoked ? !leaseHeld(scope) : isFinalRun(run) && !archivedLate) {
+                    return scope.revoked ? revokedAccess() : refuse("conflict", "The run is already final", run.endReason);
+                }
+                if (!leaseHeld(scope) && !(archivedLate && lateLease(scope)))
+                    return refuse("conflict", "The lease is no longer valid", "lease");
             }
-            if (!leaseHeld(scope) && !(archivedLate && lateLease(scope)))
-                return refuse("conflict", "The lease is no longer valid", "lease");
             await tx.updateRunToolCall(org, run.id, toolCallId, { situation: "executed", status, bytes: size });
             if (isFinalRun(run))
                 return recorded(outcomeOf(run));

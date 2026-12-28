@@ -2,7 +2,7 @@ import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } 
 import { drizzle } from "drizzle-orm/node-postgres"
 import type pg from "pg"
 import { AGENTS_STORE, type AgentsStore, type AgentsStoreTransaction } from "../core/types.ts"
-import { AGENT_SCHEDULER_PRIMITIVES, AGENTS_STORE_PRIMITIVES, type AgentProposalRecord, type AgentRecord, type AgentScheduleRecord, type AgentVersionRecord, type ApprovalRecord, type BudgetPeriodRecord, type BudgetScopeRecord, type OrganizationRunRecord, type ReapItemRecord, type RetentionAttemptRecord, type RetentionCandidateRecord, type RetentionDecisionRecord, type RunAttemptRecord, type RunCursorRecord, type RunMemoryRecord, type RunRecord, type RunStepRecord, type RunToolCallRecord, type SkillRecord, type SkillVersionRecord } from "../core/agents/contracts.ts"
+import { AGENT_SCHEDULER_PRIMITIVES, AGENTS_STORE_PRIMITIVES, CALL_RELEASE_PRIMITIVES, type AgentProposalRecord, type AgentRecord, type AgentScheduleRecord, type AgentVersionRecord, type ApprovalRecord, type BudgetPeriodRecord, type BudgetScopeRecord, type OrganizationRunRecord, type ReapItemRecord, type RetentionAttemptRecord, type RetentionCandidateRecord, type RetentionDecisionRecord, type RunAttemptRecord, type RunCursorRecord, type RunMemoryRecord, type RunRecord, type RunStepRecord, type RunToolCallRecord, type SkillRecord, type SkillVersionRecord } from "../core/agents/contracts.ts"
 import { COMMUNITY_STORE_PRIMITIVES } from "../core/community/primitives.ts"
 import { COMMUNITY_STORE, type CommunityStore, type CommunityStoreTransaction } from "../core/community/types.ts"
 import type { MediaRecord, OperationRecord, ProposalRecord, PublicationRecord, RevisionRecord, Store, StoreTransaction } from "../core/store.ts"
@@ -140,7 +140,7 @@ const toProposal = (row: typeof proposals.$inferSelect): ProposalRecord => ({
 })
 
 
-const AGENTS_PRIMITIVES = [...AGENTS_STORE_PRIMITIVES, ...AGENT_SCHEDULER_PRIMITIVES]
+const AGENTS_PRIMITIVES = [...AGENTS_STORE_PRIMITIVES, ...AGENT_SCHEDULER_PRIMITIVES, ...CALL_RELEASE_PRIMITIVES]
 
 const toAgentProposal = (row: typeof proposals.$inferSelect): AgentProposalRecord => ({
   id: row.id,
@@ -222,7 +222,7 @@ const toRunStep = (row: typeof runSteps.$inferSelect): RunStepRecord => ({
 const toRunToolCall = (row: typeof runToolCalls.$inferSelect): RunToolCallRecord => ({
   runId: row.runId, toolCallId: row.toolCallId, tool: row.tool, stepIndex: row.stepIndex, argsHash: row.argsHash,
   situation: row.situation as RunToolCallRecord["situation"], status: row.status as RunToolCallRecord["status"],
-  bytes: row.bytes, createdAt: row.createdAt, updatedAt: row.updatedAt,
+  bytes: row.bytes, createdAt: row.createdAt, updatedAt: row.updatedAt, allowedAttempt: row.allowedAttempt,
 })
 const toApproval = (row: typeof approvals.$inferSelect): ApprovalRecord => ({
   id: row.id, runId: row.runId, toolCallId: row.toolCallId, tool: row.tool,
@@ -661,6 +661,13 @@ function agentsPrimitives(tx: Transaction): AgentsStoreTransaction {
       if (patch.status !== undefined) set.status = patch.status
       if (patch.bytes !== undefined) set.bytes = patch.bytes
       const rows = await tx.update(runToolCalls).set(set).where(and(
+        eq(runToolCalls.organizationId, organizationId), eq(runToolCalls.runId, runId),
+        eq(runToolCalls.toolCallId, toolCallId),
+      )).returning({ toolCallId: runToolCalls.toolCallId })
+      return rows.length === 1
+    },
+    async markRunToolCallAllowed(organizationId, runId, toolCallId, attempt) {
+      const rows = await tx.update(runToolCalls).set({ allowedAttempt: attempt, updatedAt: sql`clock_timestamp()` }).where(and(
         eq(runToolCalls.organizationId, organizationId), eq(runToolCalls.runId, runId),
         eq(runToolCalls.toolCallId, toolCallId),
       )).returning({ toolCallId: runToolCalls.toolCallId })

@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { AGENTS_STORE } from "../core/types.js";
-import { AGENT_SCHEDULER_PRIMITIVES, AGENTS_STORE_PRIMITIVES } from "../core/agents/contracts.js";
+import { AGENT_SCHEDULER_PRIMITIVES, AGENTS_STORE_PRIMITIVES, CALL_RELEASE_PRIMITIVES } from "../core/agents/contracts.js";
 import { COMMUNITY_STORE_PRIMITIVES } from "../core/community/primitives.js";
 import { COMMUNITY_STORE } from "../core/community/types.js";
 import { agentScheduleResumptions, agentSchedules, agentScheduleTriggers, agentVersionSkills, agentVersions, agents, approvals, budgets, budgetPeriods, budgetLedger, eventPositions, events, media, operations, policyVersions, posts, proposals, publicationHistory, publications, retentionAttempts, retentionDecisions, revisionMedia, revisionTerms, revisions, runAttempts, runMemory, runSteps, runToolCalls, runs, schedules, skillVersions, skills, termLocalizations, terms, transitions, variants, } from "./schema.js";
@@ -88,7 +88,7 @@ const toProposal = (row) => ({
     decidedBy: row.decidedBy,
     acceptedRevisionId: row.acceptedRevisionId,
 });
-const AGENTS_PRIMITIVES = [...AGENTS_STORE_PRIMITIVES, ...AGENT_SCHEDULER_PRIMITIVES];
+const AGENTS_PRIMITIVES = [...AGENTS_STORE_PRIMITIVES, ...AGENT_SCHEDULER_PRIMITIVES, ...CALL_RELEASE_PRIMITIVES];
 const toAgentProposal = (row) => ({
     id: row.id,
     kind: row.kind,
@@ -168,7 +168,7 @@ const toRunStep = (row) => ({
 const toRunToolCall = (row) => ({
     runId: row.runId, toolCallId: row.toolCallId, tool: row.tool, stepIndex: row.stepIndex, argsHash: row.argsHash,
     situation: row.situation, status: row.status,
-    bytes: row.bytes, createdAt: row.createdAt, updatedAt: row.updatedAt,
+    bytes: row.bytes, createdAt: row.createdAt, updatedAt: row.updatedAt, allowedAttempt: row.allowedAttempt,
 });
 const toApproval = (row) => ({
     id: row.id, runId: row.runId, toolCallId: row.toolCallId, tool: row.tool,
@@ -545,6 +545,10 @@ function agentsPrimitives(tx) {
             if (patch.bytes !== undefined)
                 set.bytes = patch.bytes;
             const rows = await tx.update(runToolCalls).set(set).where(and(eq(runToolCalls.organizationId, organizationId), eq(runToolCalls.runId, runId), eq(runToolCalls.toolCallId, toolCallId))).returning({ toolCallId: runToolCalls.toolCallId });
+            return rows.length === 1;
+        },
+        async markRunToolCallAllowed(organizationId, runId, toolCallId, attempt) {
+            const rows = await tx.update(runToolCalls).set({ allowedAttempt: attempt, updatedAt: sql `clock_timestamp()` }).where(and(eq(runToolCalls.organizationId, organizationId), eq(runToolCalls.runId, runId), eq(runToolCalls.toolCallId, toolCallId))).returning({ toolCallId: runToolCalls.toolCallId });
             return rows.length === 1;
         },
         async insertApproval(organizationId, record) {

@@ -72,6 +72,8 @@ The run ends well when the model stops without asking for a tool. Only proposals
 
 While the model or a tool works, the executor renews the lease. A lost lease, a revocation or the end of the active time aborts the call in flight.
 
+After the abort, `executeExternalTool` has up to 5 seconds to return what it already did, and after a revocation that status and size are [still recorded](agents.md#results-after-a-revocation). Those seconds do not extend the lease: a result that arrives after it is refused. If your handler rejects or stays silent after the signal, nothing is recorded, because nobody knows what it did.
+
 ## Failures of the provider
 
 | No answer because | Charged | Then |

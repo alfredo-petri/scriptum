@@ -660,7 +660,7 @@ export interface AgentsStoreTransaction extends StoreTransaction {
         finishReason: string | null;
         settledAt: Date;
     }): Promise<boolean>;
-    insertRunToolCall(organizationId: string, runId: string, record: Omit<RunToolCallRecord, "runId" | "createdAt" | "updatedAt">): Promise<boolean>;
+    insertRunToolCall(organizationId: string, runId: string, record: Omit<RunToolCallRecord, "runId" | "createdAt" | "updatedAt" | "allowedAttempt">): Promise<boolean>;
     getRunToolCall(organizationId: string, runId: string, toolCallId: string, lock?: boolean): Promise<RunToolCallRecord | null>;
     listRunToolCalls(organizationId: string, runId: string, lock?: boolean): Promise<RunToolCallRecord[]>;
     updateRunToolCall(organizationId: string, runId: string, toolCallId: string, patch: {
@@ -668,6 +668,11 @@ export interface AgentsStoreTransaction extends StoreTransaction {
         status?: RunToolCallRecord["status"];
         bytes?: number | null;
     }): Promise<boolean>;
+    /**
+     * Writes the attempt that allowed a call, which `getRunToolCall` and `listRunToolCalls` then return as `allowedAttempt`.
+     * False when the call does not exist. Optional: stores written for 0.7 do not prove releases.
+     */
+    markRunToolCallAllowed?(organizationId: string, runId: string, toolCallId: string, attempt: number): Promise<boolean>;
     insertApproval(organizationId: string, record: ApprovalRecord): Promise<void>;
     getApproval(organizationId: string, approvalId: string, lock: boolean): Promise<ApprovalRecord | null>;
     findApprovalByToolCall(organizationId: string, runId: string, toolCallId: string, lock: boolean): Promise<ApprovalRecord | null>;
@@ -841,7 +846,10 @@ export interface AgentsRunner {
     /** Settle after every model call; check `run.state` before the next step. */
     settleStep(ctx: Context, input: SettleStepInput): Promise<Result<SettledStep>>;
     callRunTool(ctx: Context, input: CallRunToolInput): Promise<Result<RunToolOutcome>>;
-    /** Concludes a host or MCP call: status and size, never the output. */
+    /**
+     * Concludes a host or MCP call: status and size, never the output. After a revocation ended the run, the executor of its
+     * last attempt may still report, once and until its lease would have expired, a call that this attempt was allowed.
+     */
     recordToolResult(ctx: Context, input: RecordToolResultInput): Promise<Result<RecordedToolResult>>;
     finishRun(ctx: Context, input: FinishRunInput): Promise<Result<FinishedRun>>;
     /** Call before the first `RunMemoryPort.save`, so retention knows that there is memory to remove. */
