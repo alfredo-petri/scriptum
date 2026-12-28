@@ -599,3 +599,59 @@ it("E8 stores: a store that fails to write the release never lets the call go", 
   expect(refusal(await failing.callRunTool(f.worker, send(run, "approved")))).toBe("unavailable")
   expect(await footprint(w, f.org.id)).toEqual(before)
 })
+
+/** Stores over the same tables that do not offer the primitive in full. The column still reaches them in every row. */
+const nameless = (all: readonly string[]) => all.filter(name => name !== release)
+const methodless = () => ({ [release]: undefined as never })
+const partial: Record<string, () => Service> = {
+  "without the name in its mark": () => hosted(() => ({}), nameless),
+  "without the method": () => hosted(methodless),
+  "without either": () => hosted(methodless, nameless),
+}
+
+it.each(Object.keys(partial))("E8 stores: an instance over a store %s refuses a release that another instance proved", async name => {
+  const other = partial[name]!()
+  const f = await fixture(w)
+  const run = await resumed(f, ["approved"])
+  await allow(f, send(run, "approved"))
+  await revokeAndEnd(f, run)
+  expect(await proof(run.runId, "approved")).toBe(2)
+  await refusedTwice(f, () => other.recordToolResult(f.worker, result(run, "approved", 17)), outside, name)
+  // The proof was genuine: the instance that offers the primitive takes the same report, and then both know the result.
+  expect(unwrap(await one.recordToolResult(f.worker, result(run, "approved", 17)))).toEqual(ended("approved", 17))
+  await refusedTwice(f, () => other.recordToolResult(f.worker, result(run, "approved", 18)), ["access_denied:revoked", "conflict"], `${name}, recorded`)
+  restore(f.org, delegator(f.org))
+  expect(unwrap(await other.recordToolResult(f.worker, result(run, "approved", 17)))).toEqual(ended("approved", 17))
+})
+
+it("E8 stores: a field with the same name proves nothing without the primitive, nor without a release in the attempt", async () => {
+  const claims = (attempt: number | null) => (tx: AgentsStoreTransaction): Partial<AgentsStoreTransaction> => ({
+    async getRunToolCall(...args) { const call = await tx.getRunToolCall(...args); return call && { ...call, allowedAttempt: attempt } },
+  })
+  const f = await fixture(w)
+  const run = await resumed(f, ["approved"], ["earlier"])
+  await revokeAndEnd(f, run)
+  // The field names the attempt that ended, but the store never said that it keeps releases.
+  const unmarked = hosted(claims(2), nameless)
+  const unwritten = hosted(tx => ({ ...claims(2)(tx), ...methodless() }))
+  for (const service of [unmarked, unwritten]) await refusedTwice(f, () => service.recordToolResult(f.worker, result(run, "approved")), outside)
+  // The store keeps releases, and this attempt has none.
+  for (const attempt of [null, 1, 3]) await refusedTwice(f, () => hosted(claims(attempt)).recordToolResult(f.worker, result(run, "approved")), outside, String(attempt))
+  await refusedTwice(f, () => hosted(() => ({})).recordToolResult(f.worker, result(run, "earlier")), outside, "earlier attempt")
+})
+
+it("E8 stores: a store without the primitive keeps the other late windows, of the open step and of the archived agent", async () => {
+  for (const make of Object.values(partial)) {
+    const service = make()
+    const f = await fixture(w)
+    const run = await f.open()
+    await revokeAndEnd(f, run)
+    expect(unwrap(await service.settleStep(f.worker, { ...leaseOf(run), stepIndex: 0, ...settled }))).toMatchObject({ costMicros: 200, run: { endReason: "revoked" } })
+    const g = await fixture(w)
+    const archived = await g.open()
+    await allow(g, lookup(archived, "effect"), service)
+    unwrap(await one.archiveAgent(g.editor, { agentId: g.agentId, expectedCurrentVersionId: g.agentVersionId }))
+    expect(refusal(await one.renewLease(g.worker, leaseOf(archived)))).toBe("conflict:agent_archived")
+    expect(unwrap(await service.recordToolResult(g.worker, result(archived, "effect")))).toMatchObject({ run: { endReason: "agent_archived" } })
+  }
+})

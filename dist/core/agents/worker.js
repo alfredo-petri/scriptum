@@ -593,13 +593,19 @@ export function createWorkerCommands(deps) {
         return { ...prepared, revisionId, publishedRevisionId: visible ? revisionId : null, creditRoles: await credits.rolesFor(org, async () => credited) };
     }
     /**
+     * The primitive that proves releases, only if the store both names it in its mark and has it: a wrapper may copy one
+     * without the other. Without it the store neither writes a proof nor vouches for the `allowedAttempt` that it returns.
+     */
+    const releaseProof = (tx) => deps.releasesProven ? tx.markRunToolCallAllowed : undefined;
+    /**
      * Proves, in the transaction that answers `allowed`, that this attempt was allowed the call; an approval or an earlier
-     * attempt does not prove it. A wrapper may copy the mark of a store without its new method, and then keeps no proof.
+     * attempt does not prove it.
      */
     async function proveRelease({ tx, org, run }, toolCallId, call) {
-        if (!deps.releasesProven || !tx.markRunToolCallAllowed || call?.allowedAttempt === run.currentAttempt)
+        const prove = releaseProof(tx);
+        if (!prove || call?.allowedAttempt === run.currentAttempt)
             return;
-        if (!(await tx.markRunToolCallAllowed(org, run.id, toolCallId, run.currentAttempt))) {
+        if (!(await prove.call(tx, org, run.id, toolCallId, run.currentAttempt))) {
             fail("unavailable", "The store could not record that the call was allowed; retry");
         }
     }
@@ -826,7 +832,8 @@ export function createWorkerCommands(deps) {
             }
             // Another write ended the run as revoked while the effect was out. The last lock was the one of the call, so the
             // deadline is compared with the time after it, and nothing else of the revoked access is needed.
-            const revokedLate = run.endReason === "revoked" && call.allowedAttempt === run.currentAttempt && lateLease({ ...scope, at: now() });
+            const revokedLate = run.endReason === "revoked" && releaseProof(tx) !== undefined && call.allowedAttempt === run.currentAttempt
+                && lateLease({ ...scope, at: now() });
             if (!revokedLate) {
                 const archivedLate = run.endReason === "agent_archived";
                 if (scope.revoked ? !leaseHeld(scope) : isFinalRun(run) && !archivedLate) {

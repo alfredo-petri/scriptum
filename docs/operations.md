@@ -24,7 +24,7 @@ Run it as a deploy step, then start the application. v0.2.0 starts from an empty
 Apply `0006_call_release.sql` before deploying 0.8.0, which reads its column. It adds one nullable column to `scriptum_run_tool_calls` and fills nothing in.
 
 1. **Back up and call `migrate(pool)`** from the 0.8.0 tag. From 0.5.0 or 0.6.0, `0005` and `0006` run in one transaction, so follow the [0.7.0 steps](#upgrading-to-070) as well; from 0.4.x, go through 0.5.0 first. The migration waits for the open writes of runs and then holds the writes of runs and every access to their calls until it commits. If it cannot get a lock within `lockTimeoutMs` it rolls everything back, `0005` included; call it again.
-2. **Replace every instance.** 0.5.0 to 0.7.0 instances may stay online meanwhile: they never erase what 0.8.0 wrote. Until the last one is gone, a [result after a revocation](agents.md#results-after-a-revocation) is refused if an older instance receives it, or if an older instance allowed the call.
+2. **Replace every instance.** 0.5.0 to 0.7.0 instances may stay online meanwhile: they never erase what 0.8.0 wrote. Until the last one is gone, a [result after a revocation](agents.md#results-after-a-revocation) is refused if an older instance receives it, or if an older instance allowed the call. The same applies to instances over a [custom store](reference.md#custom-stores) without the new primitive.
 
 Calls allowed before the upgrade have no proof, and none is guessed. A running worker gets it by calling `callRunTool` again on a new instance.
 
