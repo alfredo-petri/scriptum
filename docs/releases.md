@@ -2,7 +2,7 @@
 
 ## 0.8.0
 
-Next release; until its tag exists, install 0.7.0. It records the outcome of external calls that were in flight when access was revoked. One additive migration, `0006`. Code written for 0.7.0 needs no change.
+Records the outcome of external calls that were in flight when access was revoked. One additive migration, `0006`. Code written for 0.7.0 needs no change.
 
 **Upgrade steps**
 

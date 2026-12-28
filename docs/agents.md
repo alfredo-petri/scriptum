@@ -1,6 +1,6 @@
 # Agent integration
 
-Two ways to put a model to work in v0.7.0. Both end in a proposal that a person accepts or rejects; neither can publish.
+Two ways to put a model to work in v0.8.0. Both end in a proposal that a person accepts or rejects; neither can publish.
 
 - **Runs** (since 0.5.0): Scriptum keeps the agent catalog, the budget, approvals and the progress of a run. The ready-made [executor](executor.md) calls the model with the AI SDK, or your own worker drives the [worker protocol](#worker-protocol). [Schedules](#schedules) start runs at an interval.
 - **[Translation operations](#translation-operations)** (since 0.2.0): one request, one result. Your host keeps the agent configuration and pays the model on its own.

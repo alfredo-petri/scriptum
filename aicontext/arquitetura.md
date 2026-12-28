@@ -47,7 +47,7 @@ Escolhas onde a spec era omissa: [registro da implementação](../specs/004-agen
 
 [Emendas](../specs/005-community.md#emendas-da-implementação) e [registro da implementação](../specs/005-community.md#registro-da-implementação-s4).
 
-**0.8.0 ([spec 004, E8](../specs/004-agents.md#emenda-e8-resultado-tardio-depois-de-revoked), migração `0006`, ainda sem tag):**
+**0.8.0 ([spec 004, E8](../specs/004-agents.md#emenda-e8-resultado-tardio-depois-de-revoked), migração `0006`):**
 
 - **Resultado tardio:** com a run já `revoked`, `recordToolResult` ainda fecha uma vez a chamada externa em voo, só com `status` e `bytes`, pelo executor da tentativa encerrada e dentro do prazo dela. Vale só para `revoked`; os outros fins continuam recusando.
 - **Prova por tentativa:** `callRunTool` grava `allowed_attempt` na transação que responde `allowed`. Aprovação humana ou liberação de tentativa anterior não prova. O instante do prazo é lido depois da última trava.

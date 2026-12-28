@@ -1,6 +1,6 @@
 # API reference
 
-Public contract of `@alfredo-petri/scriptum` v0.7.0. Everything not listed here is internal.
+Public contract of `@alfredo-petri/scriptum` v0.8.0. Everything not listed here is internal.
 
 ## Imports
 
