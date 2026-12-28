@@ -4465,6 +4465,23 @@ export declare const runToolCalls: import("drizzle-orm/pg-core").PgTableWithColu
             identity: undefined;
             generated: undefined;
         }, {}, {}>;
+        allowedAttempt: import("drizzle-orm/pg-core").PgColumn<{
+            name: "allowed_attempt";
+            tableName: "scriptum_run_tool_calls";
+            dataType: "number";
+            columnType: "PgInteger";
+            data: number;
+            driverParam: string | number;
+            notNull: false;
+            hasDefault: false;
+            isPrimaryKey: false;
+            isAutoincrement: false;
+            hasRuntimeDefault: false;
+            enumValues: undefined;
+            baseColumn: never;
+            identity: undefined;
+            generated: undefined;
+        }, {}, {}>;
     };
     dialect: "pg";
 }>;
@@ -9676,6 +9693,23 @@ export declare const tables: {
                 driverParam: string;
                 notNull: true;
                 hasDefault: true;
+                isPrimaryKey: false;
+                isAutoincrement: false;
+                hasRuntimeDefault: false;
+                enumValues: undefined;
+                baseColumn: never;
+                identity: undefined;
+                generated: undefined;
+            }, {}, {}>;
+            allowedAttempt: import("drizzle-orm/pg-core").PgColumn<{
+                name: "allowed_attempt";
+                tableName: "scriptum_run_tool_calls";
+                dataType: "number";
+                columnType: "PgInteger";
+                data: number;
+                driverParam: string | number;
+                notNull: false;
+                hasDefault: false;
                 isPrimaryKey: false;
                 isAutoincrement: false;
                 hasRuntimeDefault: false;

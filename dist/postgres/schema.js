@@ -425,6 +425,7 @@ export const runToolCalls = pgTable("scriptum_run_tool_calls", {
     bytes: integer("bytes"),
     createdAt: createdAt("created_at"),
     updatedAt: createdAt("updated_at"),
+    allowedAttempt: integer("allowed_attempt"),
 }, table => [primaryKey({ columns: [table.organizationId, table.runId, table.toolCallId] }),
     check("scriptum_run_tool_calls_step_check", sql `step_index >= 0`),
     check("scriptum_run_tool_calls_situation_check", sql `situation IN ('pending', 'approved', 'allowed', 'executed', 'denied', 'expired', 'cancelled', 'invalid_input')`),

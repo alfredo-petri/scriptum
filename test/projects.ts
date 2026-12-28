@@ -61,6 +61,7 @@ export const shards: Record<ProjectName, readonly (readonly string[])[]> = {
       "test/c06-authoring-parity.test.ts",
       "test/c10-acknowledge.test.ts",
       "test/c11-unpublish.test.ts",
+      "test/e8-migration.test.ts",
       "test/g01-proposal-separation.test.ts",
       "test/g02-budget-worker.test.ts",
       "test/g07-run-approvals.test.ts",

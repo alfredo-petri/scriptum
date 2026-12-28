@@ -864,7 +864,7 @@ O delegante e a delegação não precisam mais autorizar (passo (5) da ordem ún
 
 Aditiva, em uma transação, sem reescrever nem preencher linhas:
 
-1. `LOCK TABLE scriptum_runs IN EXCLUSIVE MODE`. Todo escritor de chamadas trava a run antes, então os que já começaram terminam e nenhum fica no meio do caminho. Sem isso, a fila pela tabela de chamadas poderia cruzar com as travas de orçamento. Leituras comuns de runs seguem; as da tabela de chamadas esperam o commit a partir do passo 2.
+1. `LOCK TABLE scriptum_runs IN EXCLUSIVE MODE`. Todo escritor de chamadas trava a run antes, então os que já começaram terminam e nenhum fica no meio do caminho. Sem isso, a fila pela tabela de chamadas poderia cruzar com as travas de orçamento, e um worker ficaria parado com o orçamento da organização travado até o PostgreSQL perceber o ciclo (`deadlock_timeout`) e reordenar a fila. Leituras comuns de runs seguem; as da tabela de chamadas esperam o commit a partir do passo 2.
 2. `ALTER TABLE scriptum_run_tool_calls ADD COLUMN allowed_attempt integer`, sem valor padrão nem `CHECK`: só muda o catálogo e não percorre a tabela sob trava exclusiva.
 3. `CREATE OR REPLACE FUNCTION scriptum_guard_run_tool_calls`: mantém as regras atuais e recusa apagar ou diminuir `allowed_attempt`, ou mudá-lo depois do resultado. Uma escrita que não toca a coluna passa, como a da `0.7.0`.
 
