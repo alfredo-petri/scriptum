@@ -1,5 +1,22 @@
 # Compatibility
 
+## 0.8.0
+
+Next release; until its tag exists, install 0.7.0. It records the outcome of external calls that were in flight when access was revoked. One additive migration, `0006`. Code written for 0.7.0 needs no change.
+
+**Upgrade steps**
+
+1. From 0.4.x, upgrade to 0.5.0 first. Then back up and apply `0006_call_release.sql` with `migrate(pool)` before deploying; 0.5.0 to 0.7.0 instances may stay online ([operations](operations.md#upgrading-to-080)).
+2. Replace every instance. The new behavior is complete once no older one is left.
+
+**Behavior to review**
+
+- [Results after a revocation](agents.md#results-after-a-revocation): `recordToolResult` now accepts, once, the status and size of a call that `callRunTool` allowed in the attempt that the revocation ended, until its lease expires. Before, the result was lost whenever another write noticed the revocation first.
+- **`getRun` may show a new result after `run.failed`**, without another event. If you audit runs on that event, read them again later, and treat a missing result as unknown.
+- A worker of your own must call `callRunTool` in each attempt before an effect, also for approved calls. The protocol already said so; now it is what proves the call.
+- `cancelRun` still refuses the result of a call in flight. The guide no longer asks you to cancel the runs of a revoked delegation while their worker is alive.
+- [Custom stores](reference.md#custom-stores) keep working. `markRunToolCallAllowed` is optional; without it late results are refused, as in 0.7.0.
+
 ## 0.7.0
 
 Adds [contributors, credits, comments and moderation](community.md), and the erasure of personal data. One additive migration, `0005`. Code written for 0.6.0 needs no change, but review the points below.

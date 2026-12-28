@@ -220,7 +220,7 @@ Scriptum reads the organization's policy version, asks your policy, then perform
 1. Change the grant in your authority and commit it.
 2. Call `await scriptum.advancePolicyVersion(organizationId)`.
 
-From the moment step 2 commits, no write authorized under an older version can commit: in-flight writes either finished before (the advance waits for them) or are re-authorized and denied. Queued commands are re-checked when they run. Your `authorize` must reflect at least the state committed before `policyVersion` was read.
+From the moment step 2 commits, no write authorized under an older version can commit: in-flight writes either finished before (the advance waits for them) or are re-authorized and denied. Queued commands are re-checked when they run. The one thing a worker may still write is the [outcome of work it had already started](agents.md#results-after-a-revocation), which authorizes nothing new. Your `authorize` must reflect at least the state committed before `policyVersion` was read.
 
 Reads that filter instead of failing (`listVariants`, `listPublished`, `getMediaUsage`, `alternates`) ask the policy per item with the current version but do not hold it locked: a revocation that commits while such a read runs applies from the next read. No write is ever authorized this way.
 
@@ -321,6 +321,8 @@ Every definition carries `authoring: true`. Keep it when you wrap a tool, and ne
 ## Custom stores
 
 A store of your own needs only the primitives of the features you use. The optional ones are marked: `AGENTS_STORE` for agents and `COMMUNITY_STORE` for the community. The mark is `{ version: 1, primitives }`, and `primitives` must hold exactly the names that `CommunityStoreTransaction` adds. With any other version or list, the store counts as one without the community. `lockCommenter`, `lockContributors` and `lockPending` must be transaction locks, and `insertEvents` must number its events without gaps. `eraseCommenterContributors` answers only how many rows it changed.
+
+`markRunToolCallAllowed(organizationId, runId, toolCallId, attempt)` is optional (since 0.8.0). `callRunTool` calls it in the transaction that answers `allowed`. To offer it, name it in the `primitives` of `AGENTS_STORE`, store the number with the call, and return it as `allowedAttempt` from `getRunToolCall` and `listRunToolCalls`; answer `false` only if the call does not exist, which refuses the release with `unavailable`. A store without it, or a wrapper that copies the mark but not the method, keeps working as in 0.7.0: calls are allowed, and a result that arrives after a [revocation ended the run](agents.md#results-after-a-revocation) is refused.
 
 ## Taxonomy
 

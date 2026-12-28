@@ -128,6 +128,8 @@ This is what the [executor](executor.md) does for you. The worker is an `agent` 
 
 External effects happen **at least once**: if the worker dies between the effect and `recordToolResult`, the next attempt gets the same call and the same `idempotencyKey`. Deduplicate by it in the target system.
 
+**Call `callRunTool` before every effect of an attempt**, also for a call that a person approved or that an earlier attempt was allowed. Since 0.8.0 each `allowed` is written with the number of its attempt, and an [effect that outlives a revocation](#results-after-a-revocation) can only be recorded with that proof. If you lose the answer, repeat the call: it is authorized again. If the repetition is refused because access was revoked, do not start the effect; if it had already happened, its result can still be recorded.
+
 ### Model errors
 
 `settleStep` with `finishReason: "error"` ends the run as `failed` with `endReason: "worker_failed"`. A `finishRun` after it answers `conflict` with reason `worker_failed`. Use it only when you give up. For a provider failure before any answer:
@@ -183,16 +185,31 @@ These are three different decisions. Change your authority first, then call `adv
 | --- | --- | --- |
 | Stop one worker | the **executor** (`principal.type: "executor"`) | That worker gets a plain `access_denied` and the run goes on: once the lease expires, another worker covered by the delegation claims it. |
 | Move the work to another worker | the old executor, and cover the new one in the **same** delegation | Same as above. A run is bound to the delegation of its first claim, so a new delegation cannot continue it. Take the old worker out of the delegation only after the new one has claimed the run. |
-| Withdraw the authority | the **person**, or the **delegation** | It ends as `revoked` on the next write of its current worker, which answers `access_denied` with reason `revoked`. A settlement or an external result already in flight is still recorded. |
+| Withdraw the authority | the **person**, or the **delegation** | It ends as `revoked` on the next write of its current worker, which answers `access_denied` with reason `revoked`. What was already in flight [can still be recorded](#results-after-a-revocation). |
 
 Refusing the delegation for the `executorId` that holds the current attempt is a revocation, not a way to stop that worker: its next write ends the run.
 
-**When you revoke a delegation, also call `cancelRun` on its open runs.** A denied delegation ends the run only when the executor of the current attempt asks. Without that worker nobody can end it that way:
+**When you revoke a delegation, call `cancelRun` on the open runs that no live worker holds.** A denied delegation ends the run only when the executor of the current attempt asks. Without that worker nobody can end it that way:
 
 - **The worker is gone.** Other claims get a plain `access_denied`, no attempt starts, and the run waits in the queue until `maxRunAgeMs`.
 - **The run was never claimed.** It is not bound to any delegation yet. The revoked one is refused, the run stays `queued`, and any other valid delegation of that person may still claim it. Cancel it if it should not run at all.
 
 Revoking the **person** needs no cancellation: the next claim or write of any covered worker ends the run as `revoked`, also while it is queued.
+
+**A cancelled run refuses the result of an external call in flight.** While the current worker is alive, let its next write end the run as `revoked` if you want that result; the executor renews its lease and so notices by itself. Cancel at once if stopping matters more than the record.
+
+### Results after a revocation
+
+A revocation cannot undo what a worker already started. After it, also when another write has already ended the run as `revoked`, the worker may still report (since 0.8.0 for external calls):
+
+- **the usage of its open step**, with `settleStep`;
+- **the `status` and `bytes` of each external call**, once, with `recordToolResult`, if `callRunTool` answered `allowed` for it in this same attempt. An approval or an `allowed` of an earlier attempt is not enough.
+
+The worker itself must still be allowed, and must report before its last lease expires. The answer is `ok` with `run.endReason: "revoked"`: stop there. The run stays ended, no domain event is emitted, and nothing else is authorized. While access stays denied, a repeated or late report gets `access_denied` with reason `revoked`, which does not say whether the result was stored.
+
+Only `revoked` works this way. A run that ended for another reason refuses the result, except for the [archived agent](#catalog), as before.
+
+`getRun` takes no lock, and a result accepted in time may commit after the lease expires. Finding the result is conclusive; not finding it never proves that nothing happened. **In a run that ended, a call without a result has an unknown outcome**: check the target system by its `idempotencyKey`.
 
 ## Host jobs
 
