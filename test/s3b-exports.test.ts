@@ -115,3 +115,15 @@ it("doubles written for 0.5 still compile", () => {
   const store = (tx: Omit<AgentsStoreTransaction, "listDueAgentSchedules" | "getLatestAgentScheduleTrigger" | "listReapItems">): AgentsStoreTransaction => tx
   expect([reapRuns, progress, store]).toHaveLength(3)
 })
+
+it("doubles written for 0.7 still compile, and a release is never an input of a new call", () => {
+  type Call = NonNullable<Awaited<ReturnType<AgentsStoreTransaction["getRunToolCall"]>>>
+  const store = (tx: Omit<AgentsStoreTransaction, "markRunToolCallAllowed">): AgentsStoreTransaction => tx
+  const call: Call = {
+    runId: "r", toolCallId: "a", tool: "host:a", stepIndex: 0, argsHash: "h", situation: "allowed", status: null, bytes: null, createdAt: new Date(0), updatedAt: new Date(0),
+  }
+  const input: Parameters<AgentsStoreTransaction["insertRunToolCall"]>[2] = { toolCallId: "a", tool: "host:a", stepIndex: 0, argsHash: "h", situation: "allowed", status: null, bytes: null }
+  // @ts-expect-error a store may build its statement from this record, so it never gets a column that it does not know
+  const release: keyof typeof input = "allowedAttempt"
+  expect([store, call, input, release]).toHaveLength(4)
+})

@@ -903,26 +903,26 @@ Aditiva, em uma transação, sem reescrever nem preencher linhas:
 | **A.** Efeito em voo, revogação, chamada paralela percebe primeiro | perde | grava | `g10-executor` |
 | **B.** Efeito em voo, revogação, o resultado chega primeiro | grava e encerra | igual | `g10-executor` |
 | **C.** Chamada paralela já pendente antes da revogação | grava, encerra e cancela a aprovação | igual | `g10-executor` |
-| **D.** Revogação confirmada antes de a chamada ser liberada | nenhum efeito nem linha | igual; registrar depois é `not_allowed` | `g03-run-revocation` |
+| **D.** Revogação confirmada antes de a chamada ser liberada | nenhum efeito nem linha | igual; registrar depois é `not_allowed` | `e8-late-results` |
 | **E.** O resultado trava a política e a revogação espera | grava; a próxima escrita encerra | igual | `g03-run-revocation` |
 | **F.** Uma só chamada, a renovação do lease percebe primeiro | perde | grava | `g10-executor` |
 | **G.** Efeito aprovado por pessoa, liberado e executado na retomada; a renovação percebe primeiro | perde | grava; a aprovação continua `approved` | `g10-executor` |
-| **H.** Dois efeitos em voo: registrar o primeiro encerra a run | perde o segundo | grava os dois, um evento terminal | `g03-run-revocation` |
+| **H.** Dois efeitos em voo: registrar o primeiro encerra a run | perde o segundo | grava os dois, um evento terminal | `e8-late-results` |
 | **Controle.** O mesmo com `archiveAgent` | grava | igual | `g06-run-archive-cancel` |
-| Quem percebe é `reserveStep`, `settleStep`, `finishRun`, `registerMemoryWrite`, ou `claimRun` de outro executor coberto | perde | grava, em cada um | `g03-run-revocation` |
-| Aprovada, retomada e revogada **antes** de `callRunTool` | recusa | recusa | `g03-run-revocation` |
-| Liberada na tentativa 1; a tentativa 2 é revogada sem pedir de novo | recusa | recusa | `g03-run-revocation` |
-| `callRunTool` trava a política antes da revogação | libera; depois perde | libera com prova; depois grava | `g03-run-revocation` |
-| Falha injetada entre a prova e o fim da transação | — | sem `allowed`, sem prova, registro recusado | `g03-run-revocation` |
-| Dois `callRunTool` simultâneos da mesma chamada | mesmo `allowed` | igual, uma gravação da prova | `g03-run-revocation` |
-| Registro decidido, e o executor é negado **antes** de o registro travar a política | — | reavalia e recusa: `access_denied` sem `reason`, sem gravar | `g03-run-revocation` |
-| Registro trava a política **antes** da negação do executor | — | confirma; a nova versão espera; a repetição é `access_denied` sem `reason` | `g03-run-revocation` |
-| Dois registros simultâneos, iguais ou diferentes, com acesso negado | — | um grava; o outro é `access_denied` (`revoked`) nos dois casos | `g03-run-revocation` |
-| Os mesmos dois registros, com acesso devolvido | — | um grava; o igual é `ok` sem regravar, o diferente é `conflict` | `g03-run-revocation` |
-| Registro pedido no prazo espera a trava da chamada até o instante exato do vencimento | — | recusa, sem mudança; um milissegundo antes, grava | `g03-run-revocation` |
-| Liberação confirmada, resposta perdida, repetição recusada por `revoked` | — | a prova permanece e o resultado original é aceito | `g03-run-revocation` |
-| `cancelRun` trava a run antes da escrita que percebe a revogação | recusa | `cancelled`; o resultado é recusado | `g03-run-revocation` |
-| A escrita que percebe a revogação trava antes de `cancelRun` | perde | `revoked`; o resultado é aceito e `cancelRun` é `conflict` | `g03-run-revocation` |
+| Quem percebe é `reserveStep`, `settleStep`, `finishRun`, `registerMemoryWrite`, ou `claimRun` de outro executor coberto | perde | grava, em cada um | `e8-late-results` |
+| Aprovada, retomada e revogada **antes** de `callRunTool` | recusa | recusa | `e8-late-results` |
+| Liberada na tentativa 1; a tentativa 2 é revogada sem pedir de novo | recusa | recusa | `e8-late-results` |
+| `callRunTool` trava a política antes da revogação | libera; depois perde | libera com prova; depois grava | `e8-late-results` |
+| Falha injetada entre a prova e o fim da transação | — | sem `allowed`, sem prova, registro recusado | `e8-late-results` |
+| Dois `callRunTool` simultâneos da mesma chamada | mesmo `allowed` | igual, uma gravação da prova | `e8-late-results` |
+| Registro decidido, e o executor é negado **antes** de o registro travar a política | — | reavalia e recusa: `access_denied` sem `reason`, sem gravar | `e8-late-results` |
+| Registro trava a política **antes** da negação do executor | — | confirma; a nova versão espera; a repetição é `access_denied` sem `reason` | `e8-late-results` |
+| Dois registros simultâneos, iguais ou diferentes, com acesso negado | — | um grava; o outro é `access_denied` (`revoked`) nos dois casos | `e8-late-results` |
+| Os mesmos dois registros, com acesso devolvido | — | um grava; o igual é `ok` sem regravar, o diferente é `conflict` | `e8-late-results` |
+| Registro pedido no prazo espera a trava da chamada até o instante exato do vencimento | — | recusa, sem mudança; um milissegundo antes, grava | `e8-late-results` |
+| Liberação confirmada, resposta perdida, repetição recusada por `revoked` | — | a prova permanece e o resultado original é aceito | `e8-late-results` |
+| `cancelRun` trava a run antes da escrita que percebe a revogação | recusa | `cancelled`; o resultado é recusado | `e8-late-results` |
+| A escrita que percebe a revogação trava antes de `cancelRun` | perde | `revoked`; o resultado é aceito e `cancelRun` é `conflict` | `e8-late-results` |
 
 ### Documentação
 
@@ -949,7 +949,7 @@ A mudança fica em `src/core/agents/worker.ts`: gravar a prova onde `callRunTool
 1. **T0, portão.** Este contrato aprovado. Antes disso, nenhum código ou teste.
 2. **T1, migração.** PostgreSQL real. Novo `test/e8-migration.test.ts`, registrado em `test/projects.ts`: instalação vazia, a partir da `0005` e da `0004`; esquema igual ao de instalação limpa e linhas intactas; regras do gatilho; travas obtidas; esgotamento de prazo sem efeito e repetição, inclusive na trava de chamadas da `0006` depois da `0005`; `migrate` da `0.7.0` recusado sem efeito. Escritores congelados da `0.7.0` em `test/fixtures/writers/0.7.0.ts` (`callRunTool`, `recordToolResult`, `settleStep` com aprovação pendente, que as versões anteriores do apoio não cobrem), provando também que o escritor antigo preserva a prova nova; e os de `0.5.0` e `0.6.0`, nas duas ordens contra a migração e depois dela. Atualizar as listas de arquivos em `a08`, `c04`, `g14` e `m12`.
 3. **T2, prova da liberação.** Esquema Drizzle (`h08`), primitiva e `callRunTool`. Uma prova por linha da tabela de situações, lendo a coluna no banco. Stores: ciclo completo numa store própria que grava e devolve a prova; sem a primitiva, com a marca e sem o método, primitiva que devolve `false`, e dublê da `0.7.0` que compila (`s3b-exports`).
-4. **T3, aceite tardio.** Vermelho com H, quem percebe a revogação e a aprovação antiga liberada na retomada: `access_denied:revoked` onde deveria haver `ok`. Delegante e delegação; `claimRun` de outro executor só com delegante. Cada caso confere a chamada, um só evento terminal e nenhuma outra mudança.
+4. **T3, aceite tardio.** Novo `test/e8-late-results.test.ts`, também com as provas de T2, T4 e T5. Vermelho com H, quem percebe a revogação e a aprovação antiga liberada na retomada: `access_denied:revoked` onde deveria haver `ok`. Delegante e delegação; `claimRun` de outro executor só com delegante. Cada caso confere a chamada, um só evento terminal e nenhuma outra mudança.
 5. **T4, recusas.** Um teste **direto** por linha da tabela de recusas, nas duas colunas, com banco inalterado. Todas as situações inelegíveis, uma a uma: `pending`, `denied`, `expired`, `cancelled`, `invalid_input`, inexistente, ferramenta do Scriptum `executed` e ferramenta do Scriptum aprovada. `pending` só existe com a run ativa, porque o fim da run a cancela. Sem prova: aprovada nunca pedida, liberada só na tentativa anterior e linha nula. Um registro aceito ao lado mostra que o cenário chega à condição testada.
 6. **T5, corridas.** As linhas de concorrência da tabela de ordens, cada desfecho fixado pela ordem da trava.
 7. **T6, executor.** A, F e G; B e C como controle. O teste "an effect in flight when the delegator is revoked is recorded" depende hoje de qual chamada paralela chega primeiro: passa a forçar as **duas** ordens.

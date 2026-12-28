@@ -18,6 +18,8 @@ export interface WorkerDependencies {
         effects: readonly string[];
     };
     enabled: boolean;
+    /** The store names `markRunToolCallAllowed` in its mark. */
+    releasesProven: boolean;
     maxTokensPerStep: number;
     input: ReturnType<typeof schemas>;
     now(): Date;

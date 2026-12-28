@@ -95,6 +95,7 @@ export const shards: Record<ProjectName, readonly (readonly string[])[]> = {
       "test/c04-format-migration.test.ts",
       "test/c08-taxonomy.test.ts",
       "test/c09-schedules.test.ts",
+      "test/e8-late-results.test.ts",
       "test/g03-run-revocation.test.ts",
       "test/g05-run-idempotency.test.ts",
       "test/g06-run-archive-cancel.test.ts",

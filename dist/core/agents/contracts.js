@@ -21,3 +21,5 @@ export const AGENTS_STORE_PRIMITIVES = [
 ];
 /** Added in 0.6.0 for schedules. A store without them keeps every other Automation command. */
 export const AGENT_SCHEDULER_PRIMITIVES = ["listDueAgentSchedules", "getLatestAgentScheduleTrigger", "listReapItems"];
+/** Added in 0.8.0. Without it calls are still allowed, but a result that arrives after a revocation is refused. */
+export const CALL_RELEASE_PRIMITIVES = ["markRunToolCallAllowed"];

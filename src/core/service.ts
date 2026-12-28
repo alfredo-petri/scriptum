@@ -62,7 +62,7 @@ import type {
 import { AGENTS_STORE, ANY_LANGUAGE } from "./types.ts"
 import { markAgentsRunner } from "./agents/capability.ts"
 import {
-  AGENT_SCHEDULER_PRIMITIVES, AGENTS_STORE_PRIMITIVES, type AgentProposalRecord, type AgentVersionRecord, type ReapItemRecord, type RetentionAttemptRecord,
+  AGENT_SCHEDULER_PRIMITIVES, AGENTS_STORE_PRIMITIVES, CALL_RELEASE_PRIMITIVES, type AgentProposalRecord, type AgentVersionRecord, type ReapItemRecord, type RetentionAttemptRecord,
   type RetentionCandidateRecord, type RetentionDecisionRecord, type RunAttemptRecord, type RunRecord, type RunStepRecord,
 } from "./agents/contracts.ts"
 import { AGENT_DEFAULTS, INHERIT_LIMIT_KEYS, MAX_PERIOD_MICROS, MAX_SAFE_BIGINT, MAX_SCHEDULE_INTERVAL_MINUTES, periodOf, safeNumberOrNull, type EffectiveAgentLimits, type EndReason } from "./agents/constants.ts"
@@ -132,8 +132,8 @@ function validAgentsStore(store: Store): AgentsStore | null {
   const marker = (store as Partial<AgentsStore>)[AGENTS_STORE]
   if (!isRecord(marker) || marker.version !== 1 || !Array.isArray(marker.primitives)) return null
   if (!AGENTS_STORE_PRIMITIVES.every(name => marker.primitives.includes(name))) return null
-  // Stores written for 0.5 list only the base primitives; anything outside both lists is an unknown capability.
-  const known: readonly unknown[] = [...AGENTS_STORE_PRIMITIVES, ...AGENT_SCHEDULER_PRIMITIVES]
+  // Stores written for 0.5 list only the base primitives; anything outside these lists is an unknown capability.
+  const known: readonly unknown[] = [...AGENTS_STORE_PRIMITIVES, ...AGENT_SCHEDULER_PRIMITIVES, ...CALL_RELEASE_PRIMITIVES]
   if (new Set(marker.primitives).size !== marker.primitives.length || !marker.primitives.every(name => known.includes(name))) return null
   return typeof (store as AgentsStore).transaction === "function" ? store as AgentsStore : null
 }
@@ -474,6 +474,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
   validateAgentsOptions(options, agentsStore !== null)
   const agentsEnabled = options.agents?.enabled === true
   const schedulesSupported = agentsStore !== null && AGENT_SCHEDULER_PRIMITIVES.every(name => agentsStore[AGENTS_STORE].primitives.includes(name))
+  const releasesProven = agentsStore !== null && CALL_RELEASE_PRIMITIVES.every(name => agentsStore[AGENTS_STORE].primitives.includes(name))
   const registry = options.content
   if (!registry && !blocks) throw new Error("createScriptum needs a block registry (`content`) or a `blocks` schema")
   if (registry) checkDefinition(registry)
@@ -1556,7 +1557,7 @@ export function createScriptum(options: ScriptumOptions): Scriptum & DueRunner &
   })
 
   const { holdLease, ...worker } = createWorkerCommands({
-    store, policy, tools: options.agents?.tools, enabled: agentsEnabled, maxTokensPerStep: agentLimits.maxTokensPerStep,
+    store, policy, tools: options.agents?.tools, enabled: agentsEnabled, releasesProven, maxTokensPerStep: agentLimits.maxTokensPerStep,
     requireApproval: { tools: options.agents?.requireApproval?.tools ?? [], effects: options.agents?.requireApproval?.effects ?? [] },
     input, now, command, parse, validContent, verifyMedia, verifyTerms, contentOf, credits,
   })

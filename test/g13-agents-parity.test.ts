@@ -6,7 +6,7 @@ import {
   createAuthoringTools, type AgentAuthoringToolsOptions, type AgentSchedulerAuthoringToolsOptions, type AuthoringTool, type AuthoringToolDescriptor, type AuthoringToolsOptions,
 } from "../src/mcp/index.ts"
 import {
-  createAgentsWorld, delegation, fixture, footprint, refusal, revokeExecution, settled, unitModel,
+  createAgentsWorld, delegation, delegator, events, fixture, footprint, refusal, revokeExecution, settled, unitModel,
   type AgentsWorld, type Fixture, type Service,
 } from "./support/agents.ts"
 import { blocks, content, unwrap } from "./support/world.ts"
@@ -122,6 +122,48 @@ it("G13: UI and MCP produce the same outcomes and effects for every S3a command,
     "version.missing tool": "invalid_input", "version.stale": "conflict", "start.key conflict": "key_conflict", "start.invalid": "invalid_input",
     "finish again": "conflict:completed", purge: ["alreadyPurged", "purged", "runId"], "purge.memory without port": "unavailable",
   })
+})
+
+it("E8/G13: UI and MCP allow, accept and refuse late results alike, without a domain event", async () => {
+  async function late(channel: Channel, f: Fixture) {
+    const [human, agent] = [channel(f.editor), channel(f.worker)]
+    const { runId, leaseToken } = await f.open()
+    const lease = { runId, leaseToken }
+    const trace: unknown[] = []
+    const step = async (label: string, answer: Promise<Result<unknown>>) => {
+      const value = await answer
+      trace.push([label, value.ok ? JSON.parse(JSON.stringify(value.value).replaceAll(runId, "run")) : refusal(value)])
+    }
+    await step("early", agent("call_run_tool", { ...lease, stepIndex: 0, toolCallId: "early", tool: "host:lookup", args: { term: "x" } }))
+    for (const id of ["asked", "unasked"]) await agent("call_run_tool", { ...lease, stepIndex: 0, toolCallId: id, tool: "mcp:crm/send", args: { note: "x" } })
+    await agent("settle_step", { ...lease, stepIndex: 0, ...settled })
+    const detail = unwrap(await human("get_run", { runId })) as { approvals: { approvalId: string }[] }
+    for (const { approvalId } of detail.approvals) await human("decide_approval", { approvalId, decision: "approved" })
+    const resumed = { runId, leaseToken: (unwrap(await agent("claim_run", { runId })) as { leaseToken: string }).leaseToken }
+    await step("asked", agent("call_run_tool", { ...resumed, stepIndex: 0, toolCallId: "asked", tool: "mcp:crm/send", args: { note: "x" } }))
+    await revokeExecution(w, f.org, delegator(f.org))
+    await step("end", agent("renew_lease", resumed))
+    const count = async () => (await events(w, f.org.id)).length
+    const before = await count()
+    for (const [label, input] of [["unproven", { toolCallId: "unasked" }], ["earlier attempt", { toolCallId: "early" }], ["accepted", { toolCallId: "asked" }], ["again", { toolCallId: "asked" }], ["unknown", { toolCallId: "none" }]] as const) {
+      await step(label, agent("record_tool_result", { ...resumed, ...input, status: "ok", bytes: 3 }))
+    }
+    expect(await count()).toBe(before)
+    const calls = await w.world.db.fresh("SELECT tool_call_id, situation, status, bytes, allowed_attempt FROM scriptum_run_tool_calls WHERE run_id = $1 ORDER BY 1", [runId])
+    return { trace, calls }
+  }
+  const viaUi = await late(ui, await fixture(w))
+  expect(await late(mcp(tools), await fixture(w))).toEqual(viaUi)
+  expect(viaUi.trace.slice(2)).toEqual([
+    ["end", "access_denied:revoked"], ["unproven", "access_denied:revoked"], ["earlier attempt", "access_denied:revoked"],
+    ["accepted", { toolCallId: "asked", status: "ok", bytes: 3, run: { state: "failed", endReason: "revoked" } }],
+    ["again", "access_denied:revoked"], ["unknown", "conflict:not_allowed"],
+  ])
+  expect(viaUi.calls).toEqual([
+    { tool_call_id: "asked", situation: "executed", status: "ok", bytes: 3, allowed_attempt: 2 },
+    { tool_call_id: "early", situation: "allowed", status: null, bytes: null, allowed_attempt: 1 },
+    { tool_call_id: "unasked", situation: "approved", status: null, bytes: null, allowed_attempt: null },
+  ])
 })
 
 it.each([["start_run", "limits"], ["set_budget", "agentId"], ["call_run_tool", "inputError"], ["claim_run", "leaseMs"]])("G13: dropping an argument in %s breaks parity", async (name, key) => {

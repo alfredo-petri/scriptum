@@ -569,15 +569,105 @@ it.each(["revocation", "lost lease", "cancellation without a notice"] as const)(
   } else expect(result).toEqual({ outcome: "cancelled", endReason: "cancelled", steps: 0 })
 })
 
+/** Holds the request of the call `send` until `gate`, and tells how it was answered and how results were recorded. */
+function watchedCalls(gate: Promise<unknown>) {
+  const sent = Promise.withResolvers<string>()
+  const recorded = Promise.withResolvers<void>()
+  const results: string[] = []
+  const [calling, recording] = [one.callRunTool, one.recordToolResult]
+  const spies = [
+    vi.spyOn(one, "callRunTool").mockImplementation(async (ctx, input) => {
+      if (input.toolCallId !== "send") return calling(ctx, input)
+      await gate
+      const result = await calling(ctx, input)
+      sent.resolve(result.ok ? result.value.kind : refusal(result))
+      return result
+    }),
+    vi.spyOn(one, "recordToolResult").mockImplementation(async (ctx, input) => {
+      const result = await recording(ctx, input)
+      results.push(result.ok ? `ok:${result.value.run.endReason}` : refusal(result))
+      recorded.resolve()
+      return result
+    }),
+  ]
+  return { sent: sent.promise, recorded: recorded.promise, results, restore: () => { for (const spy of spies) spy.mockRestore() } }
+}
+
 it("G10: an effect in flight when the delegator is revoked is recorded, and the run ends as revoked", async () => {
+  // The parallel call asks after the revocation and before the result, after both, or before both: one history.
+  for (const order of ["call first", "result first", "call before the revocation"] as const) {
+    const f = await fixture(w)
+    const runId = await f.start()
+    const revoked = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    const seen = watchedCalls(gate.promise)
+    const model = scripted(() => ask(["look", alias(model, "host_lookup"), { term: "a" }], ["send", alias(model, "mcp_crm"), { note: "x" }]))
+    const tool = externalTool(async () => {
+      if (order === "call before the revocation") { gate.resolve(); expect(await seen.sent).toBe("approval_required") }
+      await revokeExecution(w, f.org, delegator(f.org))
+      revoked.resolve()
+      if (order === "call first") { gate.resolve(); expect(await seen.sent).toBe("access_denied:revoked") }
+      return ok("effect")
+    })
+    if (order === "result first") void seen.recorded.then(gate.resolve)
+    try {
+      expect(await execute(w, f, runId, { model, executeExternalTool: tool.handler }), order).toMatchObject({ outcome: "failed", endReason: "revoked", usage: { costMicros: 200 } })
+    } finally { seen.restore() }
+    expect(tool.calls).toHaveLength(1)
+    expect(seen.results, order).toEqual(["ok:revoked"])
+    expect((await calls(f, runId)).find(call => call.toolCallId === "look")).toMatchObject({ situation: "executed", status: "ok", bytes: 6 })
+    expect((await calls(f, runId)).find(call => call.toolCallId === "send")?.situation, order).toBe(order === "call before the revocation" ? "cancelled" : undefined)
+    await expectEnded(w, f.org.id, runId, "failed", "revoked")
+    expect(await budget(w, f.org.id)).toEqual({ settled: 200, reserved: 0 })
+  }
+})
+
+it.each(["host read", "approved call"] as const)("E8: the renewal of the lease learns of the revocation first, and the %s that the host had finished is recorded", async kind => {
   const f = await fixture(w)
   const runId = await f.start()
-  const model = scripted(() => ask(["look", alias(model, "host_lookup"), { term: "a" }], ["send", alias(model, "mcp_crm"), { note: "x" }]))
-  const tool = externalTool(async () => { await revokeExecution(w, f.org, delegator(f.org)); return ok("effect") })
-  expect(await execute(w, f, runId, { model, executeExternalTool: tool.handler })).toMatchObject({ outcome: "failed", endReason: "revoked", usage: { costMicros: 200 } })
-  expect((await calls(f, runId)).find(call => call.toolCallId === "look")).toMatchObject({ situation: "executed", status: "ok", bytes: 6 })
+  const lookup: ReturnType<typeof scripted> = scripted(() => ask(["effect", alias(lookup, "host_lookup"), { term: "a" }]))
+  if (kind === "approved call") {
+    const first: ReturnType<typeof scripted> = scripted(() => ask(["effect", alias(first, "mcp_crm"), { note: "one" }]))
+    expect(await execute(w, f, runId, { model: first })).toMatchObject({ outcome: "awaiting_approval" })
+    await decide(f, runId, "approved")
+  }
+  const seen = watchedCalls(Promise.resolve())
+  const time = controlledTimers()
+  const tool = externalTool(async ({ signal }) => {
+    await revokeExecution(w, f.org, delegator(f.org))
+    const aborted = new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }))
+    time.advance(2_000)
+    await aborted
+    await expectEnded(w, f.org.id, runId, "failed", "revoked")
+    return ok("effect")
+  })
+  try {
+    expect(await execute(w, f, runId, { model: kind === "host read" ? lookup : scripted(), executeExternalTool: tool.handler })).toMatchObject({ outcome: "failed", endReason: "revoked" })
+  } finally { await time.restore(); seen.restore() }
+  expect(tool.calls).toHaveLength(1)
+  expect(seen.results).toEqual(["ok:revoked"])
+  expect(await calls(f, runId)).toMatchObject([{ toolCallId: "effect", situation: "executed", status: "ok", bytes: 6 }])
   await expectEnded(w, f.org.id, runId, "failed", "revoked")
-  expect(await budget(w, f.org.id)).toEqual({ settled: 200, reserved: 0 })
+})
+
+it("E8: a handler that fails after the signal leaves no result, because nobody knows what it did", async () => {
+  const f = await fixture(w)
+  const runId = await f.start()
+  const model: ReturnType<typeof scripted> = scripted(() => ask(["effect", alias(model, "host_lookup"), { term: "a" }]))
+  const seen = watchedCalls(Promise.resolve())
+  const time = controlledTimers()
+  const tool = externalTool(async ({ signal }) => {
+    await revokeExecution(w, f.org, delegator(f.org))
+    const aborted = new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }))
+    time.advance(2_000)
+    await aborted
+    throw new Error("cut off")
+  })
+  try {
+    expect(await execute(w, f, runId, { model, executeExternalTool: tool.handler })).toMatchObject({ outcome: "failed", endReason: "revoked" })
+  } finally { await time.restore(); seen.restore() }
+  expect(seen.results).toEqual([])
+  expect(await calls(f, runId)).toMatchObject([{ situation: "allowed", status: null, bytes: null }])
 })
 
 it("G10: a terminal recordToolResult during resumption stops before reserving or finishing again", async () => {
